@@ -1,15 +1,21 @@
-use crate::command::Command;
+use crate::command::{Command, asks_to_wait};
 use crate::i18n::{fill, tr, trn};
+use crate::platform::Waker;
 use crate::state::{AppState, CoreMut};
 use iron_sheets_core::config::UpdateLinks;
 use iron_sheets_core::index::Index;
 use iron_sheets_core::ops;
 use iron_sheets_core::relink::{self, Plan};
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 const SYNC_NOTES: usize = 1_000;
+const WRITERS: usize = 16;
+const NAMED: usize = 200;
 
 type Kept = Arc<rustc_hash::FxHashSet<(PathBuf, String)>>;
 
@@ -25,8 +31,9 @@ pub enum Over {
 
 pub enum Done {
     Planned(u64, Pending, Option<bool>, bool),
+    PlannedMany(u64, Group, Plan),
     Cleared(u64, Pending, bool, bool, std::io::Result<()>),
-    Rewritten(Report),
+    Rewritten(u64, Report),
     Details(PathBuf, PathBuf, String),
 }
 
@@ -37,6 +44,13 @@ pub struct Report {
     notes: usize,
     failed: Vec<(PathBuf, String)>,
     written: Vec<PathBuf>,
+    incomplete: bool,
+}
+
+pub struct Group {
+    moves: Vec<(PathBuf, PathBuf)>,
+    update: bool,
+    dnd: bool,
     incomplete: bool,
 }
 
@@ -72,6 +86,9 @@ fn changed_range<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
     (p..old.len() - s, &new[p..new.len() - s])
 }
 
+const INDEX_WAIT: Duration = Duration::from_secs(10);
+const INDEX_WAIT_SHOWN: Duration = Duration::from_millis(500);
+
 const SKIPPED: &str =
     crate::tr_noop!("a link was left unchanged: the new name has # | [ ] ^ or < >");
 
@@ -105,6 +122,14 @@ pub fn drop_moves<'a>(
         taken.insert(low(&free));
         to.push((p, free));
     }
+    if to.len() > 1 {
+        let moves = to.into_iter().map(|(from, to)| (from.into(), to));
+        return vec![Command::MoveMany {
+            moves: moves.collect(),
+            links,
+            dnd: true,
+        }];
+    }
     to.into_iter()
         .map(|(from, to)| Command::Move {
             from: from.to_path_buf(),
@@ -134,6 +159,16 @@ pub(crate) fn mv_inner(
     if to.starts_with(&from) {
         return state.status.error(tr("Cannot move a folder into itself"));
     }
+    let again = || Command::Move {
+        from: from.clone(),
+        to: to.clone(),
+        links,
+        dnd,
+        over: over.clone(),
+    };
+    if waits_for_links(state, again) {
+        return;
+    }
     let asked = state.pending_move.take().filter(|p| {
         let same = std::mem::discriminant(&p.over) == std::mem::discriminant(&over);
         p.from == from && p.to == to && links.is_some() && same
@@ -146,10 +181,10 @@ pub(crate) fn mv_inner(
             let free = ops::free_path(&to, from.is_dir());
             over = Over::Kept(std::mem::replace(&mut to, free));
         }
-        Over::No if dnd && name_taken(state, &from, &to, links) => return,
+        Over::No if name_taken(state, &from, &to, links, dnd) => return,
         _ => {}
     }
-    let incomplete = state.indexer.status().scanning;
+    let incomplete = state.indexer.status().scanning || state.copies.index_behind;
     let index = state.indexer.index();
     let keep = links == Some(false)
         || (links.is_none() && state.config.update_links == UpdateLinks::Never);
@@ -175,12 +210,143 @@ pub(crate) fn mv_inner(
     state.status.info(moving(&from));
     let (tx, waker) = (state.relink_tx.clone(), state.waker.clone());
     let runtime = *state.runtime_gen;
+    state.copies.moving += 1;
     std::thread::spawn(move || {
         let plan = make_plan(&index.read(), &from, &to, &over);
         let p = pending(plan, from, to, over);
         let _ = tx.send(Done::Planned(runtime, p, links, dnd));
         waker.wake();
     });
+}
+
+pub(crate) fn mv_many(
+    state: &mut CoreMut<'_>,
+    moves: Vec<(PathBuf, PathBuf)>,
+    links: Option<bool>,
+    dnd: bool,
+) {
+    let Some((first, _)) = moves.first() else {
+        return;
+    };
+    let update = links.unwrap_or(state.config.update_links != UpdateLinks::Never);
+    let text = moving(first);
+    let group = Group {
+        moves,
+        update,
+        dnd,
+        incomplete: false,
+    };
+    if waits_for_links(state, || group.command()) {
+        return;
+    }
+    let group = Group {
+        incomplete: state.indexer.status().scanning || state.copies.index_behind,
+        ..group
+    };
+    if !update {
+        return planned_many(state, group, Plan::default());
+    }
+    let index = state.indexer.index();
+    let small = index.try_read().filter(|g| g.len() <= SYNC_NOTES);
+    if let Some(plan) = small.map(|g| Plan::build(&g, &group.moves)) {
+        return planned_many(state, group, plan);
+    }
+    state.status.info(text);
+    let (tx, waker) = (state.relink_tx.clone(), state.waker.clone());
+    let runtime = *state.runtime_gen;
+    state.copies.moving += 1;
+    std::thread::spawn(move || {
+        let plan = Plan::build(&index.read(), &group.moves);
+        let _ = tx.send(Done::PlannedMany(runtime, group, plan));
+        waker.wake();
+    });
+}
+
+impl Group {
+    fn command(&self) -> Command {
+        Command::MoveMany {
+            moves: self.moves.clone(),
+            links: Some(self.update),
+            dnd: self.dnd,
+        }
+    }
+}
+
+fn planned_many(state: &mut CoreMut<'_>, group: Group, mut plan: Plan) {
+    let saving = |(from, _): &(PathBuf, PathBuf)| {
+        crate::command::wait_for_saves(state, from, group.command())
+    };
+    if group.moves.iter().any(saving) || waits_for_links(state, || group.command()) {
+        return;
+    }
+    let Group {
+        moves,
+        update,
+        dnd,
+        incomplete,
+    } = group;
+    let mut back = Vec::new();
+    for (from, to) in moves {
+        if name_taken(state, &from, &to, Some(update), dnd) {
+            plan.stays(&from);
+        } else if let Err(e) = ops::rename(&from, &to) {
+            plan.stays(&from);
+            cannot_move(state, from, &e);
+        } else {
+            moved(state, &from, &to, dnd);
+            back.push((to, from));
+        }
+    }
+    if back.is_empty() {
+        return;
+    }
+    let done = Report {
+        prefix: trn("Moved {n} item", "Moved {n} items", back.len()),
+        undo: Some(Command::MoveMany {
+            moves: back,
+            links: Some(update),
+            dnd: false,
+        }),
+        links: 0,
+        notes: 0,
+        failed: Vec::new(),
+        written: Vec::new(),
+        incomplete,
+    };
+    update_links(state, Arc::new(plan), update, done);
+}
+
+fn waits_for_links(state: &mut CoreMut<'_>, again: impl FnOnce() -> Command) -> bool {
+    let relinking = state.copies.relinking() || state.copies.moving > 0;
+    index_caught_up(state);
+    if !relinking && !state.copies.index_behind {
+        return false;
+    }
+    if relinking {
+        let text = tr("Waiting until the links of the last move are updated…");
+        state.status.info(text);
+    } else {
+        let since = state.copies.index_wait.get_or_insert_with(Instant::now);
+        let waited = since.elapsed();
+        if waited > INDEX_WAIT {
+            return false;
+        }
+        if waited > INDEX_WAIT_SHOWN {
+            let text = tr("Waiting until the index has read the last changes…");
+            state.status.info(text);
+        }
+        state.waker.wake();
+    }
+    *state.pending_move = None;
+    state.after_saves.push(again());
+    true
+}
+
+fn index_caught_up(state: &mut CoreMut<'_>) {
+    if state.indexer.idle() || state.indexer.status().scanning {
+        state.copies.index_behind = false;
+        state.copies.index_wait = None;
+    }
 }
 
 fn moving(from: &Path) -> String {
@@ -197,14 +363,21 @@ fn tell_apart(from: &Path, to: &Path) {
     }
 }
 
-fn name_taken(state: &mut CoreMut<'_>, from: &Path, to: &Path, links: Option<bool>) -> bool {
+fn name_taken(
+    state: &mut CoreMut<'_>,
+    from: &Path,
+    to: &Path,
+    links: Option<bool>,
+    dnd: bool,
+) -> bool {
     let Some(there) = ops::occupied(to) else {
         return false;
     };
-    if !ops::same_file(from, &there) {
-        let clash = crate::command::Clash::new(from.to_path_buf(), there, Some(links));
-        crate::command::add_clash(state, clash);
+    if ops::same_file(from, &there) {
+        return dnd;
     }
+    let clash = crate::command::Clash::new(from.to_path_buf(), there, Some((links, dnd)));
+    crate::command::add_clash(state, clash);
     true
 }
 
@@ -214,7 +387,7 @@ fn make_plan(
     to: &Path,
     over: &Over,
 ) -> (Plan, rustc_hash::FxHashSet<(PathBuf, String)>) {
-    let mut plan = Plan::build(index, from, to);
+    let mut plan = Plan::build(index, &[(from.into(), to.into())]);
     let mut kept = Default::default();
     match over {
         Over::Replace => kept = Plan::links_to(index, to),
@@ -284,7 +457,7 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
         },
     };
     match &over {
-        Over::No if dnd && name_taken(state, &from, &to, Some(update)) => return,
+        Over::No if name_taken(state, &from, &to, Some(update), dnd) => return,
         Over::Kept(base) if ops::occupied(&to).is_some() => {
             return state.commands.push(Command::Move {
                 from,
@@ -303,6 +476,10 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
         dnd,
         over: over.clone(),
     };
+    if waits_for_links(state, || again.clone()) {
+        return;
+    }
+    let incomplete = incomplete || state.copies.index_behind;
     let replace = matches!(over, Over::Replace) && ops::occupied(&to).is_some();
     if replace && crate::command::refuse_replace(state, &from, &to) {
         return;
@@ -326,6 +503,7 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
             state.waker.clone(),
             *state.runtime_gen,
         );
+        state.copies.moving += 1;
         std::thread::spawn(move || {
             let res = match std::fs::symlink_metadata(&from) {
                 Ok(_) => {
@@ -357,58 +535,40 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
     };
     if let Err(e) = res {
         if replaced {
-            state.commands.push(Command::RestoreFromTrash(to));
+            state.commands.push(Command::RestoreFromTrash(vec![to]));
         }
-        return state.status.error_with(
-            fill(tr("Cannot move: {error}"), &[("error", &e.to_string())]),
-            crate::tr_noop!("Reveal in file manager"),
-            Command::RevealInFileManager(from),
-        );
+        return cannot_move(state, from, &e);
     }
     let reload = replaced && state.docs.get(&from).is_none();
     if replaced && !reload {
         state.docs.remove(&to);
     }
-    state.docs.rename(&from, &to);
+    moved(state, &from, &to, dnd);
     if reload {
         state.docs.reload_discarding(&to, state.waker.clone());
     }
-    crate::change_history::record(
-        state,
-        crate::change_history::FileEvent::Renamed(from.clone(), to.clone()),
-    );
-    state.tabs.rename_path(&from, &to);
-    if !dnd {
-        crate::command::focus_editor_on(state, &to);
-    }
     let parent = |p: &Path| p.parent().map(Path::to_path_buf).unwrap_or_default();
-    state.tree.invalidate(&parent(&from));
-    state.tree.invalidate(&parent(&to));
-    state.indexer.file_changed(from.clone());
-    state.indexer.file_changed(to.clone());
-    state.modules.on_save(&from);
-    state.modules.on_save(&to);
-    let mut done = Report {
-        prefix: String::new(),
-        undo: None,
-        links: 0,
-        notes: 0,
-        failed: Vec::new(),
-        written: Vec::new(),
-        incomplete,
-    };
-    if dnd {
-        state.tree.set_expanded(&parent(&to), true);
-        state.tree.reveal(&to);
-        *state.reveal_request = Some(to.clone());
-        done.prefix = fill(
+    let prefix = if parent(&from) == parent(&to) {
+        fill(
+            tr("Renamed {from} to {to}"),
+            &[("from", &name_of(&from)), ("to", &name_of(&to))],
+        )
+    } else {
+        fill(
             tr("Moved {name} to {folder}"),
             &[
                 ("name", &name_of(&from)),
                 ("folder", &name_of(&parent(&to))),
             ],
-        );
-        done.undo = Some(Command::Move {
+        )
+    };
+    let undo = match over {
+        Over::Restore(_) => {
+            let old = Command::RestoreFromTrash(vec![from]);
+            state.commands.push(old);
+            None
+        }
+        over => Some(Command::Move {
             from: to,
             to: from,
             links: Some(update),
@@ -417,10 +577,57 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
                 Over::Replaced(kept) => Over::Restore(kept),
                 _ => Over::No,
             },
-        });
-    } else if let Over::Restore(_) = over {
-        state.commands.push(Command::RestoreFromTrash(from));
+        }),
+    };
+    let done = Report {
+        prefix,
+        undo,
+        links: 0,
+        notes: 0,
+        failed: Vec::new(),
+        written: Vec::new(),
+        incomplete,
+    };
+    update_links(state, plan, update, done);
+}
+
+fn cannot_move(state: &mut CoreMut<'_>, from: PathBuf, error: &std::io::Error) {
+    state.status.error_with(
+        fill(
+            tr("Cannot move {name}: {error}"),
+            &[("name", &name_of(&from)), ("error", &error.to_string())],
+        ),
+        crate::tr_noop!("Reveal in file manager"),
+        Command::RevealInFileManager(from),
+    );
+}
+
+fn moved(state: &mut CoreMut<'_>, from: &Path, to: &Path, dnd: bool) {
+    state.docs.rename(from, to);
+    crate::change_history::record(
+        state,
+        crate::change_history::FileEvent::Renamed(from.into(), to.into()),
+    );
+    state.tabs.rename_path(from, to);
+    if !dnd {
+        crate::command::focus_editor_on(state, to);
     }
+    let parent = |p: &Path| p.parent().map(Path::to_path_buf).unwrap_or_default();
+    state.tree.invalidate(&parent(from));
+    state.tree.invalidate(&parent(to));
+    state.indexer.file_changed(from.into());
+    state.indexer.file_changed(to.into());
+    state.copies.index_behind = true;
+    state.modules.on_save(from);
+    state.modules.on_save(to);
+    if dnd {
+        state.tree.set_expanded(&parent(to), true);
+        state.tree.reveal(to);
+        *state.reveal_request = Some(to.into());
+    }
+}
+
+fn update_links(state: &mut CoreMut<'_>, plan: Arc<Plan>, update: bool, mut done: Report) {
     let mut closed = Vec::new();
     if update {
         for old in &plan.notes {
@@ -433,6 +640,8 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
                     if let Some(text) = r.text {
                         let (range, insert) = changed_range(&doc.text, &text);
                         if doc.apply_edit(range, insert) {
+                            doc.indexed_version = doc.version;
+                            state.indexer.update_from_text(&doc.path, doc.shared_text());
                             done.links += r.links;
                             done.notes += 1;
                         } else {
@@ -449,25 +658,66 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
     if closed.is_empty() {
         return finish(state, done);
     }
+    let left = state.copies.start_relink(closed.len());
     let (tx, waker) = (state.relink_tx.clone(), state.waker.clone());
+    let runtime = *state.runtime_gen;
     std::thread::spawn(move || {
-        for old in closed {
-            match relink::rewrite_file(&old, &plan) {
+        let write = |note: &Path| relink::rewrite_file(note, &plan);
+        let results = rewrite_all(&closed, &write, &left, &*waker);
+        for (old, res) in closed.iter().zip(results) {
+            match res {
                 Ok((n, skipped)) => {
                     if skipped > 0 {
-                        done.failed.push((plan.new_of(&old), tr(SKIPPED).into()));
+                        done.failed.push((plan.new_of(old), tr(SKIPPED).into()));
                     }
                     if n > 0 {
                         (done.links, done.notes) = (done.links + n, done.notes + 1);
-                        done.written.push(plan.new_of(&old));
+                        done.written.push(plan.new_of(old));
                     }
                 }
-                Err(e) => done.failed.push((plan.new_of(&old), e.to_string())),
+                Err(e) => done.failed.push((plan.new_of(old), e.to_string())),
             }
         }
-        let _ = tx.send(Done::Rewritten(done));
+        let _ = tx.send(Done::Rewritten(runtime, done));
         waker.wake();
     });
+}
+
+type Rewrite = std::io::Result<(usize, usize)>;
+
+fn rewrite_all(
+    notes: &[PathBuf],
+    write: &(dyn Fn(&Path) -> Rewrite + Sync),
+    left: &AtomicUsize,
+    waker: &dyn Waker,
+) -> Vec<Rewrite> {
+    let next = AtomicUsize::new(0);
+    let results: Vec<OnceLock<Rewrite>> = notes.iter().map(|_| OnceLock::new()).collect();
+    let work = |wakes: bool| {
+        let mut woken = Instant::now();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(note) = notes.get(i) else { break };
+            let done = catch_unwind(AssertUnwindSafe(|| write(note)));
+            let _ = results[i]
+                .set(done.unwrap_or_else(|_| Err(std::io::Error::other(tr("internal error")))));
+            left.fetch_sub(1, Ordering::Relaxed);
+            if wakes && woken.elapsed() > Duration::from_millis(100) {
+                woken = Instant::now();
+                waker.wake();
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        for i in 0..WRITERS.min(notes.len()) {
+            let work = &work;
+            s.spawn(move || work(i == 0));
+        }
+    });
+    results
+        .into_iter()
+        .filter_map(OnceLock::into_inner)
+        .collect()
 }
 
 const PREVIEW_NOTES: usize = 8;
@@ -550,11 +800,20 @@ pub fn poll<U>(state: &mut AppState<U>) {
     poll_inner(&mut state.core_mut());
 }
 
-fn poll_inner(state: &mut CoreMut<'_>) {
+pub(crate) fn poll_inner(state: &mut CoreMut<'_>) {
+    index_caught_up(state);
     let mut held = Vec::new();
     while let Ok(done) = state.relink_rx.try_recv() {
+        if matches!(
+            done,
+            Done::Planned(..) | Done::PlannedMany(..) | Done::Cleared(..)
+        ) {
+            state.copies.moving = state.copies.moving.saturating_sub(1);
+        }
         let mut done = match done {
-            Done::Planned(runtime, ..) if runtime != *state.runtime_gen => {
+            Done::Planned(runtime, ..) | Done::PlannedMany(runtime, ..)
+                if runtime != *state.runtime_gen =>
+            {
                 state
                     .status
                     .error(tr("Not moved: the workspace changed meanwhile"));
@@ -569,7 +828,7 @@ fn poll_inner(state: &mut CoreMut<'_>) {
             }
             Done::Cleared(runtime, p, update, dnd, Ok(())) => {
                 if runtime != *state.runtime_gen {
-                    state.commands.push(Command::RestoreFromTrash(p.to));
+                    state.commands.push(Command::RestoreFromTrash(vec![p.to]));
                     state
                         .status
                         .error(tr("Not moved: the workspace changed meanwhile"));
@@ -580,8 +839,18 @@ fn poll_inner(state: &mut CoreMut<'_>) {
                 planned(state, p, Some(update), dnd);
                 continue;
             }
-            Done::Planned(..) if state.dialogs.current.is_some() => {
+            Done::Planned(..)
+                if state.dialogs.current.is_some()
+                    && asks_to_wait(state.dialogs.current.as_ref()).is_none() =>
+            {
                 held.push(done);
+                continue;
+            }
+            Done::PlannedMany(_, group, plan) => {
+                if let Some((first, _)) = group.moves.first() {
+                    state.status.clear(&moving(first));
+                }
+                planned_many(state, group, plan);
                 continue;
             }
             Done::Planned(_, p, links, dnd) => {
@@ -599,9 +868,16 @@ fn poll_inner(state: &mut CoreMut<'_>) {
                 }
                 continue;
             }
-            Done::Rewritten(r) => r,
+            Done::Rewritten(runtime, mut r) => {
+                state.copies.relinked();
+                if runtime != *state.runtime_gen {
+                    r.undo = None;
+                }
+                r
+            }
         };
         for p in std::mem::take(&mut done.written) {
+            state.indexer.file_changed(p.clone());
             match state.docs.get(&p).map(super::super::docs::Doc::is_dirty) {
                 Some(false) => state.docs.reload_async(&p, state.waker.clone()),
                 Some(true) => done.failed.push((
@@ -613,28 +889,34 @@ fn poll_inner(state: &mut CoreMut<'_>) {
         }
         finish(state, done);
     }
+    state.copies.moving += held.len();
     for done in held {
         let _ = state.relink_tx.send(done);
     }
 }
 
 fn finish(state: &mut CoreMut<'_>, done: Report) {
+    state.copies.index_behind |= done.links > 0;
     if !done.failed.is_empty() {
-        let list: Vec<String> = done
+        let mut list: Vec<String> = done
             .failed
             .iter()
-            .take(3)
+            .take(NAMED)
             .map(|(p, e)| format!("{} ({e})", name_of(p)))
             .collect();
-        let more = if done.failed.len() > 3 { ", ..." } else { "" };
-        state.status.error(fill(
+        if let more @ 1.. = done.failed.len() - list.len() {
+            list.push(trn("… and {n} more note", "… and {n} more notes", more));
+        }
+        let text = fill(
             &trn(
                 "Could not update links in {n} note: {list}",
                 "Could not update links in {n} notes: {list}",
                 done.failed.len(),
             ),
-            &[("list", &format!("{}{more}", list.join(", ")))],
-        ));
+            &[("list", &list.join(", "))],
+        );
+        state.copies.failed = Some(text.clone());
+        state.status.error(text);
     }
     let unchecked = done
         .incomplete
@@ -682,6 +964,38 @@ mod tests {
         assert!(!can_drop(p("/r/a"), p("/r/a/b")));
         assert!(can_drop(p("/r/a"), p("/r/ab")));
         assert!(can_drop(p("/r/a/x.md"), p("/r/b")));
+    }
+
+    #[test]
+    fn a_move_waits_for_the_index_with_a_message_but_not_for_ever() {
+        let (_t, mut st) = crate::test_support::state_with(&[("a.md", ""), ("b.md", "")]);
+        assert!(st.indexer.wait_idle(Duration::from_secs(10)));
+        let index = st.indexer.index();
+        let stuck = index.read();
+        let (a, b) = (st.vault_path("a.md"), st.vault_path("b.md"));
+        let (c, d) = (st.vault_path("c.md"), st.vault_path("d.md"));
+        mv(&mut st, a, c.clone(), Some(false), false);
+        assert!(c.exists());
+        let again = |st: &mut AppState, waited: u64| {
+            st.after_saves.clear();
+            st.copies.index_wait = Instant::now().checked_sub(Duration::from_secs(waited));
+            mv(st, b.clone(), d.clone(), Some(false), false);
+        };
+        again(&mut st, 2);
+        assert!(b.exists() && st.after_saves.len() == 1);
+        let text = &st.status.current().unwrap().text;
+        assert_eq!(text, "Waiting until the index has read the last changes…");
+        again(&mut st, 11);
+        assert!(d.exists() && st.after_saves.is_empty());
+        let text = &st.notice.as_ref().unwrap().text;
+        assert!(
+            text.ends_with("Links not checked: still indexing"),
+            "{text}"
+        );
+        drop(stuck);
+        assert!(st.indexer.wait_idle(Duration::from_secs(10)));
+        poll(&mut st);
+        assert!(!st.copies.index_behind && st.copies.index_wait.is_none());
     }
 
     fn pump(st: &mut AppState) {
@@ -747,6 +1061,7 @@ mod tests {
         assert!(new.exists() && !old.exists());
         assert_eq!(std::fs::read_to_string(&linking).unwrap(), "[[new]]");
         st.notice = None;
+        assert!(st.indexer.wait_idle(std::time::Duration::from_secs(10)));
         mv(&mut st, new, old.clone(), Some(false), false);
         assert!(old.exists(), "no links to update, no plan");
     }
@@ -835,6 +1150,76 @@ mod tests {
     }
 
     #[test]
+    fn failed_link_updates_are_listed_in_the_order_of_the_paths() {
+        let files: Vec<(String, &str)> = (10..90)
+            .map(|i| (format!("n{i}.md"), "[[old]]"))
+            .chain([("old.md".into(), "x")])
+            .collect();
+        let refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (&**p, *t)).collect();
+        let (_t, mut st) = crate::test_support::state_with(&refs);
+        for n in [80, 30, 60, 50, 40] {
+            let p = st.vault_path(&format!("n{n}.md"));
+            let mut only = std::fs::metadata(&p).unwrap().permissions();
+            only.set_readonly(true);
+            std::fs::set_permissions(&p, only).unwrap();
+        }
+        st.config.update_links = UpdateLinks::Always;
+        let (old, new) = (st.vault_path("old.md"), st.vault_path("new.md"));
+        mv(&mut st, old, new, None, false);
+        pump(&mut st);
+        let text = st.status.current().unwrap().text.clone();
+        let at = [30, 40, 50, 60, 80].map(|n| text.find(&format!("n{n}.md")).expect("named"));
+        assert!(at.is_sorted(), "{text}");
+        assert_eq!(
+            st.notice.as_ref().unwrap().text,
+            "Renamed old.md to new.md. Updated 75 links in 75 notes"
+        );
+    }
+
+    #[test]
+    fn a_panic_while_a_link_is_updated_is_an_error_of_that_note() {
+        let notes = ["a.md", "b.md", "c.md"].map(PathBuf::from);
+        let write = |p: &Path| match p.to_str() {
+            Some("b.md") => panic!("odd note"),
+            _ => Ok((1, 0)),
+        };
+        let left = AtomicUsize::new(3);
+        let done = rewrite_all(&notes, &write, &left, &crate::test_support::NoopWaker);
+        assert!(done.len() == 3 && done[1].is_err() && done[2].is_ok());
+        assert_eq!(left.into_inner(), 0);
+    }
+
+    #[test]
+    #[ignore = "perf measurement; set TMPDIR to a folder on a real disk"]
+    fn time_to_update_the_links_of_2000_notes() {
+        let files: Vec<(String, String)> = (0..2_000)
+            .map(|i| {
+                (
+                    format!("f{:02}/n{i}.md", i % 50),
+                    format!("# N{i}\n\n[[old]]\n"),
+                )
+            })
+            .collect();
+        let mut refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (&**p, &**t)).collect();
+        refs.push(("old.md", "x"));
+        let (_t, mut st) = crate::test_support::state_with(&refs);
+        st.config.update_links = UpdateLinks::Always;
+        let (old, new) = (st.vault_path("old.md"), st.vault_path("new.md"));
+        let t = std::time::Instant::now();
+        mv(&mut st, old, new, None, false);
+        while st.notice.is_none() {
+            assert!(t.elapsed() < std::time::Duration::from_secs(300));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            poll(&mut st);
+        }
+        println!(
+            "PERF links of 2,000 notes: {:.2} s ({})",
+            t.elapsed().as_secs_f64(),
+            st.notice.as_ref().map_or("", |n| &n.text)
+        );
+    }
+
+    #[test]
     fn ask_never_and_refused_moves() {
         let (_t, mut st) = crate::test_support::state_with(&[
             ("old.md", "x"),
@@ -861,6 +1246,25 @@ mod tests {
         let d = st.vault_path("d");
         mv(&mut st, d.clone(), d.join("x.md"), None, false);
         assert!(d.exists());
+    }
+
+    #[test]
+    fn a_long_list_of_failures_ends_with_their_number() {
+        let (_t, mut st) = crate::test_support::state_with(&[]);
+        let failed = (0..NAMED + 3).map(|i| (format!("n{i}.md").into(), "boom".into()));
+        let done = Report {
+            prefix: String::new(),
+            undo: None,
+            links: 0,
+            notes: 0,
+            failed: failed.collect(),
+            written: vec![],
+            incomplete: false,
+        };
+        finish(&mut st.core_mut(), done);
+        let text = &st.status.current().unwrap().text;
+        assert!(text.contains("in 203 notes") && text.contains("n199.md (boom)"));
+        assert!(text.ends_with("… and 3 more notes") && !text.contains("n200.md"));
     }
 
     #[test]
@@ -908,7 +1312,9 @@ mod tests {
             incomplete: false,
         };
         std::fs::write(&c, "[[new]]").unwrap();
-        st.relink_tx.send(Done::Rewritten(done)).unwrap();
+        st.relink_tx
+            .send(Done::Rewritten(st.runtime_gen, done))
+            .unwrap();
         poll(&mut st);
         let t = std::time::Instant::now();
         while st.docs.reloading() > 0 {

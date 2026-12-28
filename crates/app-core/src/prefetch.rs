@@ -35,11 +35,13 @@ struct OpenEntry {
 
 pub(crate) type Stop = Arc<std::sync::atomic::AtomicBool>;
 
+pub(crate) type Base = Option<(u64, Arc<str>)>;
+
 type Check = (PathBuf, u64, Option<SystemTime>, Arc<dyn Waker>);
 
 #[derive(Default)]
 struct Queue {
-    pending_open: Option<(PathBuf, Arc<dyn Waker>)>,
+    pending_open: Option<(PathBuf, Arc<dyn Waker>, Base)>,
     in_flight_open: Option<PathBuf>,
     in_flight_open_invalidated: bool,
     documents: Vec<(PathBuf, Stop)>,
@@ -160,6 +162,10 @@ impl Prefetch {
     }
 
     pub fn request_open(&self, path: &Path, waker: Arc<dyn Waker>) {
+        self.request_reload(path, waker, None);
+    }
+
+    pub(crate) fn request_reload(&self, path: &Path, waker: Arc<dyn Waker>, base: Base) {
         if self
             .shared
             .cache
@@ -178,13 +184,7 @@ impl Prefetch {
             {
                 return;
             }
-            if let Some((p, w)) = q.pending_open.as_mut() {
-                if p == path {
-                    *w = waker;
-                    return;
-                }
-            }
-            q.pending_open = Some((path.to_path_buf(), waker.clone()));
+            q.pending_open = Some((path.to_path_buf(), waker.clone(), base));
         }
         if !self.start() {
             self.shared.queue.lock().pending_open = None;
@@ -222,7 +222,7 @@ impl Prefetch {
     pub fn has_pending_open(&self, path: &Path) -> bool {
         let q = self.shared.queue.lock();
         (!q.in_flight_open_invalidated && q.in_flight_open.as_deref() == Some(path))
-            || q.pending_open.as_ref().is_some_and(|(p, _)| p == path)
+            || q.pending_open.as_ref().is_some_and(|(p, ..)| p == path)
             || q.documents.iter().any(|(p, _)| p == path)
     }
 
@@ -330,7 +330,7 @@ impl Prefetch {
     pub fn invalidate(&self, path: &Path) {
         let mut q = self.shared.queue.lock();
         q.stop_documents(|p| p == path);
-        if q.pending_open.as_ref().is_some_and(|(p, _)| p == path) {
+        if q.pending_open.as_ref().is_some_and(|(p, ..)| p == path) {
             q.pending_open = None;
         }
         if q.pending_prefetch.as_deref() == Some(path) {
@@ -463,7 +463,7 @@ fn trim(c: &mut Cache) {
 }
 
 enum Work {
-    Open(PathBuf, Arc<dyn Waker>),
+    Open(PathBuf, Arc<dyn Waker>, Base),
     Document(PathBuf, Arc<dyn Waker>, Stop),
     Prefetch(PathBuf),
     Check(PathBuf, u64, Option<SystemTime>, Arc<dyn Waker>),
@@ -482,13 +482,14 @@ fn maybe_parse_markdown(path: &Path, text: &str, cancel: bool) -> Option<(u64, A
     }
 }
 
-fn load_for_open(sh: &Shared, path: &Path, stop: &Stop) -> io::Result<OpenEntry> {
+fn load_for_open(sh: &Shared, path: &Path, stop: &Stop, base: Base) -> io::Result<OpenEntry> {
     if std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
         return Err(io::Error::other(crate::i18n::tr("is a folder")));
     }
     let kind = FileKind::from_path(path);
     let loaded = crate::docs::load_file(path, kind, stop)?;
-    let derived = Derived::of(&loaded.text);
+    let mut derived = Derived::of(&loaded.text);
+    derived.back = base.map(|(v, old)| (v, crate::docs::edit_between(&loaded.text, &old)));
     let newer_open = sh.queue.lock().pending_open.is_some();
     let parse = maybe_parse_markdown(path, &loaded.text, newer_open);
     Ok(OpenEntry {
@@ -517,7 +518,7 @@ fn load_document(sh: &Arc<Shared>, path: PathBuf, waker: Arc<dyn Waker>, stop: S
     let sh = sh.clone();
     let spawned = std::thread::Builder::new()
         .name("iron-sheets-document".into())
-        .spawn(move || done(load_for_open(&sh, &path, &stop)));
+        .spawn(move || done(load_for_open(&sh, &path, &stop, None)));
     if let Err(e) = spawned {
         failed(Err(e));
     }
@@ -532,7 +533,7 @@ fn worker(sh: Arc<Shared>) {
                     return;
                 }
                 if !q.open_paused {
-                    if let Some((path, waker)) = q.pending_open.take() {
+                    if let Some((path, waker, base)) = q.pending_open.take() {
                         if FileKind::from_path(&path) == FileKind::Document {
                             let stop = Stop::default();
                             q.documents.push((path.clone(), stop.clone()));
@@ -542,7 +543,7 @@ fn worker(sh: Arc<Shared>) {
                         q.in_flight_open = Some(path.clone());
                         q.in_flight_open_invalidated = false;
                         sh.busy.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                        break Work::Open(path, waker);
+                        break Work::Open(path, waker, base);
                     }
                 }
                 if let Some(path) = q.pending_prefetch.take() {
@@ -569,9 +570,9 @@ fn worker(sh: Arc<Shared>) {
                 sh.busy.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
             }
             Work::Document(path, waker, stop) => load_document(&sh, path, waker, stop),
-            Work::Open(path, waker) => {
+            Work::Open(path, waker, base) => {
                 let kind = FileKind::from_path(&path);
-                let res = load_for_open(&sh, &path, &Stop::default());
+                let res = load_for_open(&sh, &path, &Stop::default(), base);
                 {
                     let mut q = sh.queue.lock();
                     let invalidated = q.in_flight_open_invalidated;

@@ -698,10 +698,15 @@ impl Tabs {
         self.recent.truncate(RECENT_MAX);
     }
 
-    pub fn forget(&mut self, path: &Path) {
-        self.recent.retain(|r| !r.starts_with(path));
-        self.closed.retain(|c| !c.path.starts_with(path));
-        self.spots.retain(|p, _| !p.starts_with(path));
+    pub fn remembered(&self) -> impl Iterator<Item = &PathBuf> {
+        let closed = self.closed.iter().map(|c| &c.path);
+        self.recent.iter().chain(closed).chain(self.spots.keys())
+    }
+
+    pub fn forget(&mut self, gone: impl Fn(&Path) -> bool) {
+        self.recent.retain(|p| !gone(p));
+        self.closed.retain(|c| !gone(&c.path));
+        self.spots.retain(|p, _| !gone(p));
     }
 
     pub fn rename_path(&mut self, from: &Path, to: &Path) {
@@ -766,7 +771,7 @@ mod tests {
         );
         t.rename_path(&p("b"), &p("c"));
         assert_eq!(t.recent, vec![p("a"), p("c")]);
-        t.forget(&p("c"));
+        t.forget(|q| q == p("c"));
         assert_eq!(t.recent, vec![p("a")], "a deleted note leaves the list");
         t.recent.push(p("c"));
         for i in 0..RECENT_MAX + 5 {
@@ -808,7 +813,7 @@ mod tests {
             t.spots.contains_key(Path::new("/n/b.md"))
                 && !t.spots.contains_key(Path::new("/n/a.md"))
         );
-        t.forget(Path::new("/n/c.md"));
+        t.forget(|p| p == Path::new("/n/c.md"));
         assert_eq!(t.spots.len(), 1);
     }
 

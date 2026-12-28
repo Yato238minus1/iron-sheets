@@ -455,6 +455,10 @@ impl Dock {
         }
     }
 
+    pub(crate) fn in_own_window(&self) -> bool {
+        self.windows.iter().any(|n| n.focused)
+    }
+
     fn move_focus(&mut self, ctx: &Context, state: &mut AppState, tab: TabId) {
         let Some(area) = self.layout.area_of(tab) else {
             return;

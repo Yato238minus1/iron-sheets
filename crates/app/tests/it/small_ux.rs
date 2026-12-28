@@ -303,3 +303,94 @@ fn a_status_error_offers_its_next_action() {
     assert!(st(&mut h).dialogs.current.is_some(), "the action ran");
     assert!(st(&mut h).status.current().is_none(), "the error is gone");
 }
+
+#[test]
+fn using_a_toast_ends_the_same_error_in_the_status_bar() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    settle(&mut h);
+    let text = "Cannot copy a.png";
+    st(&mut h).status.error(text);
+    st(&mut h).notify(text, Some(("Retry", Command::NewTab)), 60);
+    settle(&mut h);
+    h.get_by_label("Retry").click();
+    settle(&mut h);
+    assert!(st(&mut h).status.current().is_none(), "answered");
+    assert_eq!(st(&mut h).status.msgs.len(), 1, "can be read again");
+}
+
+#[test]
+fn recent_messages_can_be_read_again_and_their_actions_run() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    let note = fx.notes().join("Welcome.md");
+    st(&mut h).commands.push(Command::OpenPath {
+        path: note.clone(),
+        new_tab: false,
+        line: None,
+    });
+    settle(&mut h);
+    st(&mut h).focus_editor = true;
+    settle(&mut h);
+    let before = st(&mut h).docs.get(&note).unwrap().text.clone();
+    let open = |h: &mut H| {
+        st(h).commands.push(Command::CommandPalette);
+        settle(h);
+        h.event(egui::Event::Text("show recent messages".into()));
+        settle(h);
+        h.key_press(egui::Key::Enter);
+        settle(h);
+        assert!(st(h).status.listed);
+    };
+    let press = |h: &mut H, key| {
+        h.key_press(key);
+        settle(h);
+    };
+    open(&mut h);
+    h.get_by_label("No messages yet.");
+    press(&mut h, egui::Key::Escape);
+    assert!(!st(&mut h).status.listed);
+
+    let names: Vec<String> = (0..600).map(|i| format!("Note {i}.md (gone)")).collect();
+    let links = format!("Could not update links in 600 notes: {}", names.join(", "));
+    let status = &mut st(&mut h).status;
+    status.error(links.as_str());
+    status.error_with("Cannot open x.md: gone", "Retry", Command::About);
+    status.info("Copied b.png");
+    settle(&mut h);
+    let (links, gone) = (format!("Error: {links}"), "Error: Cannot open x.md: gone");
+    h.get_by_label("Copied b.png");
+    assert!(h.query_by_label(gone).is_none(), "the newest one shows");
+    let copied = st(&mut h).status.msgs.last_mut().expect("message");
+    copied.until = std::time::Instant::now();
+    settle(&mut h);
+    h.get_by_label(gone);
+    h.get_by_label("Dismiss error").click();
+    settle(&mut h);
+    assert!(h.query_by_label(gone).is_none());
+
+    open(&mut h);
+    shot(&mut h, "recent_messages");
+    let top = |h: &H, label: &str| h.get_by_label(label).rect().top();
+    let first = top(&h, gone);
+    assert!(first < top(&h, &links), "newest first");
+    press(&mut h, egui::Key::PageDown);
+    shot(&mut h, "recent_messages_page_down");
+    assert!(top(&h, &links) < first, "scrolled by keyboard");
+    press(&mut h, egui::Key::PageUp);
+    press(&mut h, egui::Key::Enter);
+    assert!(st(&mut h).dialogs.current.is_some(), "the action ran");
+    assert!(!st(&mut h).status.listed);
+    press(&mut h, egui::Key::Escape);
+
+    st(&mut h).status.error(links.as_str());
+    open(&mut h);
+    press(&mut h, egui::Key::Enter);
+    let s = st(&mut h);
+    assert!(
+        !s.status.listed,
+        "no action in sight: Enter closes the list"
+    );
+    assert!(s.dialogs.current.is_none());
+    assert_eq!(s.docs.get(&note).unwrap().text, before);
+}

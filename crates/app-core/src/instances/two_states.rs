@@ -118,8 +118,18 @@ fn a_note_saved_by_another_window_is_never_overwritten_unasked() {
     let d = two.docs.get(&p).unwrap();
     assert!(d.external_change && d.is_dirty(), "the choice is offered");
     run(&mut two, Command::KeepMine(p.clone()));
+    while two.docs.reloading() > 0 {
+        crate::command::poll_open(&mut two);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     assert!(autosave_path(&mut two, &p));
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "two start\n");
+    two.docs.get_mut(&p).unwrap().undo().expect("undo");
+    assert_eq!(
+        two.docs.get(&p).unwrap().text,
+        "one start\n",
+        "what the other window wrote is not lost"
+    );
 }
 
 #[test]
@@ -159,6 +169,11 @@ fn a_workspace_comes_back_with_its_tab_history_and_closed_tabs() {
         let i = st.tabs.active.expect(what);
         assert_eq!(st.tabs.tabs[i].path, b, "{what}");
         assert!(st.tabs.tabs[i].can_back() && st.tabs.tabs[i].can_forward());
+        let t0 = std::time::Instant::now();
+        while st.tabs.closed.len() > 1 && t0.elapsed().as_secs() < 10 {
+            crate::change_history::poll(st);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         let closed: Vec<_> = st.tabs.closed.iter().map(|c| c.path.clone()).collect();
         assert_eq!(closed, std::slice::from_ref(&c), "{what}");
         run(st, Command::HistoryBack);
@@ -189,5 +204,7 @@ fn a_workspace_comes_back_with_its_tab_history_and_closed_tabs() {
     check(&mut st, "after a switch");
     st.flush_session();
     drop(st);
-    check(&mut app(t.path(), "w"), "after a restart");
+    let mut st = app(t.path(), "w");
+    st.check_remembered();
+    check(&mut st, "after a restart");
 }

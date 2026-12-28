@@ -768,6 +768,19 @@ prefetch worker reads it and computes the line starts and counts (`DocStore::rel
 The worst stall per change of a 5 MB note went from 12-14 ms to 2.1 ms; the change is on screen about one frame
 later than with the blocking read.
 
+A reload is an undo step since 2026-12-25. The reader thread compares the texts and hashes the new one, so the longest
+step on the UI thread got shorter (`ui_thread_time_of_the_reload_command_at_5mb`, app-core, perf profile, 5 MB note,
+medians of 3 interleaved runs of 6 reloads each):
+
+|what changed on disk|before|after|
+|-|-|-|
+|nothing|0.33 / 0.30 / 0.32 ms|0.02 / 0.02 / 0.02 ms|
+|a word in the middle|0.27 / 0.33 / 0.32 ms|0.02 / 0.02 / 0.02 ms|
+|every paragraph|0.32 / 0.33 / 0.32 ms|0.02 / 0.02 / 0.02 ms|
+
+Without a snapshot of the old text (edited less than 0.3 s ago, or the second change in a row) the UI thread compares:
+0.50 / 0.52 / 0.41 ms, 0.48 / 0.60 / 0.42 ms and 0.72 / 0.65 / 0.70 ms.
+
 The notes the active note links to are prefetched, one per frame while the reader is idle
 (`docs/adr/appcore-prefetch.md`). A link followed from the cache opens in the frame of the click
 (`editor_perf::link_open_20kb`, `editor_perf::link_open_1mb`, median of 7):
@@ -880,6 +893,10 @@ Outside changes, 5 000 notes in a workspace of 10 000
 |a folder is removed|12.3-12.9 -> 1.9-2.2 ms|14 -> 13.4 ms|
 |5 000 notes changed one by one|0.1-0.6 -> 1.5 ms|119-128 -> 25-26 ms|
 
+The same on the UI thread: 5,000 files of an open folder are removed at once, ten of them open
+(`general::a_frame_with_5000_removed_files`, three interleaved runs), the frame that handles the events: 24 -> 6-7 ms with 100
+remembered positions, 299-312 -> 5-6 ms with 2,000. All of them back within 5 s: 5-7 ms.
+
 One owner per path in the index: 72.5 -> 57.8 MB of live heap after a warm start, 89.4 -> 74.7 MB after a cold one
 (release build, counting allocator in a throwaway program, so no command here);
 repeated on the finished code with other notes and shorter paths, three identical runs: 59.7 -> 49.5 MB and 74.4 -> 64.2 MB.
@@ -888,6 +905,14 @@ Moves and searches (`cargo test -p iron-sheets-app-core --profile perf --lib -- 
 moving a folder of 100 notes takes 22.8-24.8 -> 0.03-0.05 ms on the UI thread before the rename (longest later frame step 0.2-0.4 ms) and is done after 22.8-24.8 -> 18.4-26.0 ms; starting a
 search takes 5.9-7.5 -> 3.1-3.9 ms the first time and 8.5-17.9 -> 0.04-0.12 ms for the next queries. The Reload command on a
 5 MB note takes 10.4-17.3 -> 0.3-0.6 ms in its longest frame step (five reloads per run).
+
+Links of a renamed note, 2,000 linking notes, every write flushed to the disk (NVMe, btrfs; three interleaved runs of
+`TMPDIR=<folder on a real disk> cargo test -p iron-sheets-app-core --profile perf --lib -- --ignored time_to_update --nocapture`):
+one thread 9.15-9.35 s; with 4 threads 3.2-4.5, 8 threads 2.1-2.2, 16 threads (used) 1.1 s.
+
+Dragging 50 selected notes that link to each other into a folder, 2,000 notes (same command with `time_to_drag`, frames 16.7 ms apart,
+three interleaved runs): all moved after 0.02 s and all links right after 0.16-0.20 s, longest frame 3.9-4.6 ms. Before, each note was
+planned from an old index: 77-99 notes with a dead link and 20 errors.
 
 JSON and the index cache, why they stay on `serde_json` and `postcard` (release build, medians, throwaway program with sonic-rs 0.5 and simd-json 0.15):
 
@@ -984,7 +1009,7 @@ Cost, perf profile, sidebar hidden so the column is active (`PERF_NO_SIDEBAR=1`,
 - Delete on a focused tree row sends the same `Trash` command as the menu (confirmation, trash thread). A clicked row now takes the keyboard focus.
 - Selection (`FilesPanel::marked`, now files and folders as `TreeEntry`, plus an anchor): Ctrl+click toggles (`tree_select::toggle`), Shift+click and Shift+Up/Down take the shown rows between anchor and target (`tree_select::range`, no roots, no skeletons); actions use `tree_select::outermost` (nothing inside a selected folder twice). Delete and the menu send one `TrashMany` (one confirmation, then one `TrashConfirmed` per item); a drag of a selected row moves every item with one `Move` each; Ctrl+C keeps the paths in `EguiUi::tree_clip` (shared by every tree window) and on the clipboard as text, Ctrl+V sends `CopyInto` (background copy). A name that is taken, in a drop, a paste or a move inside the tree, asks "Keep both", "Replace", "Rename" or "Cancel" (folders: no "Replace"), once for all names of one drop, with "Decide for each one" and "Always use this option" (setting "Dropped or pasted name already exists", `name_conflict`); [adr](adr/appcore-name-conflicts.md), tests `command::clash::tests::*`, kittest `tree_os_drop::a_taken_name_dropped_on_the_tree_asks_and_the_choice_is_carried_out` (screenshots `tree_drop_name_taken`, `tree_drop_name_taken_rename`, `tree_paste_names_taken`). Ctrl+C / Ctrl+V are read from egui's `Copy` / `Paste` events (what eframe sends for those keys) or the plain key presses.
 - Empty folders: `TreeRow::empty` is set while the rows are built (only when they change) for a closed folder whose cached listing has nothing shown in it; no folder is read for it (`collapsed subdirs must NEVER be read` still holds). Painting it is a stroked instead of a filled chevron.
-- Free space: the scroll area is three row pitches taller than the rows. Tree idle frame (perf profile, `uxperf_file_tree_nested_idle_frame`, 180 rows, 3 runs each): before median 0.18 ms, p90 0.18-0.19 ms; after median 0.18 ms, p90 0.18-0.19 ms. Tests: `tree::tests::a_closed_folder_is_empty_only_when_its_listing_is_known_and_empty`, `tree_select::tests::*`, `command::tests::trash_many_asks_once_for_all`, kittest `tree_select::*` (screenshots `tree_select_marked`, `tree_select_range`, `tree_select_drag`, `tree_select_menu_paste`, `tree_select_trash_confirm`, `tree_empty_folder`, `tree_free_space`). Limits: [issues/tree-selection-clipboard.md](issues/tree-selection-clipboard.md).
+- Free space: the scroll area is three row pitches taller than the rows. Tree idle frame (perf profile, `uxperf_file_tree_nested_idle_frame`, 180 rows, 3 runs each): before median 0.18 ms, p90 0.18-0.19 ms; after median 0.18 ms, p90 0.18-0.19 ms. Tests: `tree::tests::a_closed_folder_is_empty_only_when_its_listing_is_known_and_empty`, `tree_select::tests::*`, `command::tests::trash_many_asks_once_for_all`, kittest `tree_select::*` (screenshots `tree_select_marked`, `tree_select_range`, `tree_select_drag`, `tree_select_menu_paste`, `tree_select_trash_confirm`, `tree_empty_folder`, `tree_free_space`).
 - "Folder indent (px)" (4-40, default 14) is read every frame; nothing is cached by it.
 
 Nothing on the frame path changed beyond one config read per frame, so no timing was taken. Limits: [issues/tree-os-hidden-reveal-delete.md](issues/tree-os-hidden-reveal-delete.md). Tests: `tree::tests::collapse_all_in_focus_closes_only_the_shown_folders_and_leaving_restores`, `tree::tests::os_hidden_means_the_hidden_or_system_attribute`, `command::tests::file_uri_percent_encodes_everything_but_path_characters`, kittest `tree_menu::*` (screenshots `tree_delete_key`, `tree_focus_collapsed`, `tree_indent_32`).

@@ -11,19 +11,13 @@ pub(super) fn apply_trash_result(state: &mut CoreMut<'_>, path: PathBuf, res: st
                 crate::change_history::FileEvent::Trashed(path.clone()),
             );
             state.tree.invalidate(&parent_of(&path));
-            state.tabs.forget(&path);
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
+            state.tabs.forget(|p| p.starts_with(&path));
             state.modules.on_save(&path);
-            state.indexer.file_changed(path);
-            if state.notice.as_ref().is_none_or(|n| n.action.is_none()) {
-                state.notify(
-                    fill(tr("Moved {name} to trash"), &[("name", &name)]),
-                    None,
-                    4,
-                );
+            state.indexer.file_changed(path.clone());
+            if !state.tabs.is_untitled(&path) {
+                state.copies.trashed.push(path);
+            } else if state.notice.as_ref().is_none_or(|n| n.action.is_none()) {
+                state.notify(moved_to_trash(&[path]), None, 4);
             }
         }
         Err(e) => {
@@ -41,6 +35,32 @@ pub(super) fn apply_trash_result(state: &mut CoreMut<'_>, path: PathBuf, res: st
                 state.status.error(msg);
             }
         }
+    }
+    let mut queued = state.commands.iter().chain(state.after_saves.iter());
+    if *state.pending_trash > 0
+        || queued.any(|c| matches!(c, Command::TrashConfirmed(_) | Command::TrashUnsaved(_)))
+    {
+        return;
+    }
+    let gone = std::mem::take(&mut state.copies.trashed);
+    if !gone.is_empty() {
+        let text = moved_to_trash(&gone);
+        let undo = Command::RestoreFromTrash(gone);
+        state.notify(text, Some((tr("Undo"), undo)), 8);
+    }
+}
+
+fn moved_to_trash(paths: &[PathBuf]) -> String {
+    match paths {
+        [path] => fill(
+            tr("Moved {name} to trash"),
+            &[("name", &super::copy::name_of(path))],
+        ),
+        _ => crate::i18n::trn(
+            "Moved {n} item to trash",
+            "Moved {n} items to trash",
+            paths.len(),
+        ),
     }
 }
 
@@ -351,22 +371,36 @@ pub(super) fn trash(state: &mut CoreMut<'_>, paths: Vec<PathBuf>) {
     }
 }
 
-pub(super) fn trash_confirmed(state: &mut CoreMut<'_>, path: PathBuf) {
-    if super::save::wait_for_saves(state, &path, Command::TrashConfirmed(path.clone())) {
+pub(super) fn trash_confirmed(state: &mut CoreMut<'_>, path: PathBuf, discard: bool) {
+    let again = if discard {
+        Command::TrashUnsaved(path.clone())
+    } else {
+        Command::TrashConfirmed(path.clone())
+    };
+    let asked = state.dialogs.current.as_ref();
+    if state.dialogs.picking || (asked.is_some() && super::asks_to_wait(asked).is_none()) {
+        return state.after_saves.push(again);
+    }
+    if super::save::wait_for_saves(state, &path, again)
+        || (!discard && super::save::cannot_save_below(state, &path))
+    {
         return;
     }
     for j in (0..state.tabs.tabs.len()).rev() {
         if state.tabs.tabs[j].path.starts_with(&path) {
-            let p = state.tabs.tabs[j].path.clone();
             if state.config.keep_tab_on_delete {
                 state.tabs.blank(j);
             } else {
                 do_close(state, j, true);
             }
-            state.docs.remove(&p);
         }
     }
-    state.tabs.forget(&path);
+    let docs = state.docs.iter().map(|d| d.path.clone());
+    let gone: Vec<PathBuf> = docs.filter(|p| p.starts_with(&path)).collect();
+    for p in gone {
+        state.docs.remove(&p);
+    }
+    state.tabs.forget(|p| p.starts_with(&path));
     send_to_trash(state, path);
 }
 

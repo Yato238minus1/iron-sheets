@@ -639,6 +639,128 @@ fn trash_confirmed_runs_in_background_and_polls_completion() {
 }
 
 #[test]
+fn one_undo_brings_all_trashed_notes_back() {
+    let names = ["a.md", "b.md", "c.md"];
+    let files = names.map(|n| (n, "text"));
+    let (_d, mut state) = crate::test_support::state_with(&files);
+    state.config.confirm_trash = false;
+    let paths = names.map(|n| state.vault_path(n));
+    state.docs.open(&paths[1]).unwrap();
+    state.docs.get_mut(&paths[1]).unwrap().apply_edit(0..0, "x");
+    let there = |n: usize| paths[..n].iter().filter(|p| p.exists()).count();
+    for (n, told) in [(3, "Moved 3 items to trash"), (1, "Moved a.md to trash")] {
+        state.commands.push(Command::TrashMany(paths[..n].to_vec()));
+        let t0 = std::time::Instant::now();
+        while state.notice.is_none() {
+            assert!(t0.elapsed().as_secs() < 10, "no notice");
+            poll_saves(&mut state);
+            run_queued(&mut state);
+            poll_trash(&mut state);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(there(n), 0);
+        let notice = state.notice.take().unwrap();
+        assert_eq!(notice.text, told);
+        state.commands.push(notice.action.expect("undo").1);
+        run_queued(&mut state);
+        while state.journal.restoring > 0 {
+            assert!(t0.elapsed().as_secs() < 10, "not restored");
+            crate::change_history::poll(&mut state);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(there(n), n);
+        let text = std::fs::read_to_string(&paths[1]).unwrap();
+        assert_eq!(text, "xtext", "what was typed last is there too");
+    }
+    let said = state.status.msgs.iter().rev().map(|m| m.text.as_str());
+    let said: Vec<_> = said.filter(|t| t.starts_with("Restored")).collect();
+    assert_eq!(
+        said,
+        [
+            "Restored a.md from the trash",
+            "Restored 3 items from the trash"
+        ]
+    );
+}
+
+#[test]
+fn a_delete_never_drops_text_that_cannot_be_saved_without_asking() {
+    let (_d, mut state, p) = dirty_doc(&[("d/a.md", "hello"), ("d/b.md", "b")], "d/a.md", "X");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&p, "theirs").unwrap();
+    let dir = p.parent().unwrap().to_path_buf();
+    let cmd = Command::TrashConfirmed(dir.clone());
+    let _ = execute(&mut state, &mut TestPlatform, cmd);
+    assert!(dir.exists() && !state.has_pending_trash());
+    assert_eq!(state.docs.get(&p).unwrap().text, "Xhello");
+    let Some(Dialog::Unsaved {
+        message,
+        save,
+        discard,
+    }) = state.dialogs.current.take()
+    else {
+        panic!("asks");
+    };
+    assert!(message.ends_with("\na.md"), "{message}");
+    assert!(matches!(&save[..], [Command::SaveAs { path, .. }] if *path == p));
+    for c in discard {
+        let _ = execute(&mut state, &mut TestPlatform, c);
+    }
+    assert!(state.has_pending_trash() && state.docs.get(&p).is_none());
+    files::finish_trash(&mut state.core_mut());
+    assert!(!dir.exists());
+}
+
+#[test]
+fn each_deleted_note_that_cannot_be_saved_gets_its_question() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "a"), ("b.md", "b")]);
+    let notes = ["a.md", "b.md"].map(|n| state.vault_path(n));
+    for p in &notes {
+        state.docs.open(p).unwrap().apply_edit(0..0, "X");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    for p in &notes {
+        std::fs::write(p, "theirs").unwrap();
+        state.commands.push(Command::TrashConfirmed(p.clone()));
+    }
+    for p in &notes {
+        frames(&mut state, |s| s.dialogs.current.is_some());
+        let Some(Dialog::Unsaved { discard, .. }) = state.dialogs.current.take() else {
+            panic!("asks");
+        };
+        assert!(matches!(&discard[..], [Command::TrashUnsaved(q)] if q == p));
+        state.commands.extend(discard);
+    }
+    run_queued(&mut state);
+    files::finish_trash(&mut state.core_mut());
+    assert!(notes.iter().all(|p| !p.exists()));
+}
+
+#[test]
+fn a_delete_of_notes_that_are_gone_keeps_their_text_and_asks_nothing_about_pictures() {
+    let (_d, mut state) = crate::test_support::state_with(&[("d/a.md", "text")]);
+    let (a, pic) = (state.vault_path("d/a.md"), state.vault_path("d/pic.png"));
+    std::fs::write(&pic, "x").unwrap();
+    for p in [&a, &pic] {
+        state.docs.open(p).unwrap();
+        std::fs::remove_file(p).unwrap();
+        state.docs.get_mut(p).unwrap().deleted = true;
+    }
+    let cmd = Command::TrashConfirmed(state.vault_path("d"));
+    let _ = execute(&mut state, &mut TestPlatform, cmd);
+    assert!(state.dialogs.current.is_none() && state.has_pending_trash());
+    files::finish_trash(&mut state.core_mut());
+    state
+        .commands
+        .push(Command::RestoreFromTrash(vec![state.vault_path("d")]));
+    run_queued(&mut state);
+    while state.journal.restoring > 0 {
+        crate::change_history::poll(&mut state);
+    }
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "text");
+}
+
+#[test]
 fn trashing_an_open_note_keeps_its_tab_as_an_empty_tab_when_set() {
     let (_d, mut state) = crate::test_support::state_with(&[("a.md", "hello"), ("b.md", "x")]);
     let a = state.vault_path("a.md");
@@ -721,7 +843,7 @@ fn copy_into_copies_in_background_and_offers_retry_on_failure() {
     );
     run(&mut state, vec![src]);
     assert!(state.vault_path("a (3).md").exists());
-    assert!(state.status.current().is_some_and(|m| !m.error));
+    assert!(state.status.msgs.last().is_some_and(|m| !m.error));
 }
 
 fn wait_saves(state: &mut crate::state::AppState, p: &Path) {
@@ -888,6 +1010,37 @@ fn write_errors_surface_as_before() {
         state.status.current().and_then(|m| m.action.as_ref()),
         Some(("Retry", Command::SaveAll))
     ));
+}
+
+fn make_read_only(p: &Path) {
+    let mut only = std::fs::metadata(p).unwrap().permissions();
+    only.set_readonly(true);
+    std::fs::set_permissions(p, only).unwrap();
+}
+
+#[test]
+fn a_read_only_file_keeps_its_text_and_the_message_leads_to_save_as() {
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "hello")], "a.md", "X");
+    make_read_only(&p);
+    autosave_async(&mut state, &p);
+    wait_saves(&mut state, &p);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "hello");
+    let d = state.docs.get(&p).unwrap();
+    assert!(d.is_dirty() && d.text == "Xhello");
+    let msg = state.status.current().expect("a message");
+    let (label, cmd) = msg.action.clone().expect("a way out");
+    assert!(msg.error && label == "Save as...", "{} {label}", msg.text);
+    let _ = execute(&mut state, &mut TestPlatform, cmd);
+    assert_eq!(state.tabs.active_path(), Some(p.as_path()), "shown again");
+    let Some(Dialog::Prompt { action, .. }) = &state.dialogs.current else {
+        panic!("Save as asks for a name");
+    };
+    let submit = Command::PromptSubmit(action.clone(), "copy".into());
+    let _ = execute(&mut state, &mut TestPlatform, submit);
+    let copy = state.vault_path("copy.md");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "Xhello");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "hello");
+    assert!(!state.docs.get(&copy).unwrap().is_dirty());
 }
 
 #[test]
@@ -1175,6 +1328,501 @@ fn the_reload_command_discards_edits_without_reading_on_the_ui_thread() {
     assert!(d.is_dirty() && d.external_change);
 }
 
+fn wait_reloads(state: &mut AppState) {
+    let t0 = std::time::Instant::now();
+    while state.docs.reloading() > 0 || state.docs.any_saving() || state.docs.checks_pending() > 0 {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(30));
+        poll_open(state);
+        poll_saves(state);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn after_a_reload_undo_brings_my_version_back() {
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one\ntwo\nthree")], "a.md", "mine ");
+    std::fs::write(&p, "one\nTWO theirs\nthree").unwrap();
+    state.docs.verify(&p);
+    wait_reloads(&mut state);
+    assert!(state.docs.get(&p).unwrap().external_change);
+    let _ = execute(&mut state, &mut TestPlatform, Command::ReloadDoc(p.clone()));
+    wait_reloads(&mut state);
+    let d = state.docs.get_mut(&p).unwrap();
+    assert_eq!(d.text, "one\nTWO theirs\nthree");
+    assert!(!d.is_dirty() && !d.external_change);
+    d.undo().expect("the reload is a step");
+    assert_eq!(d.text, "mine one\ntwo\nthree");
+    assert!(d.is_dirty());
+    d.redo().expect("and back");
+    assert_eq!(d.text, "one\nTWO theirs\nthree");
+    assert!(!d.is_dirty());
+    d.undo().expect("undo");
+    d.undo().expect("my own step is still there");
+    assert_eq!(d.text, "one\ntwo\nthree");
+}
+
+#[test]
+fn after_keep_mine_undo_shows_the_version_on_disk() {
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one\ntwo\nthree")], "a.md", "mine ");
+    std::fs::write(&p, "one\nTWO theirs\nthree").unwrap();
+    state.docs.verify(&p);
+    wait_reloads(&mut state);
+    let d = state.docs.get(&p).unwrap();
+    d.counts();
+    let runs = d.full_count_runs();
+    let _ = execute(&mut state, &mut TestPlatform, Command::KeepMine(p.clone()));
+    wait_reloads(&mut state);
+    let d = state.docs.get(&p).unwrap();
+    assert_eq!(d.text, "mine one\ntwo\nthree");
+    assert!(d.is_dirty() && !d.external_change);
+    d.counts();
+    assert_eq!(d.full_count_runs(), runs, "my text was not counted again");
+    assert!(save_path(&mut state, &p, false));
+    let disk = |p: &std::path::Path| std::fs::read_to_string(p).unwrap();
+    assert_eq!(disk(&p), "mine one\ntwo\nthree");
+    let d = state.docs.get_mut(&p).unwrap();
+    d.undo().expect("their version is one step away");
+    assert_eq!(d.text, "one\nTWO theirs\nthree");
+    assert!(save_path(&mut state, &p, false));
+    assert_eq!(disk(&p), "one\nTWO theirs\nthree");
+    let d = state.docs.get_mut(&p).unwrap();
+    d.undo().expect("mine again");
+    assert_eq!(d.text, "mine one\ntwo\nthree");
+    d.undo().expect("my own step");
+    assert_eq!(d.text, "one\ntwo\nthree");
+}
+
+#[test]
+fn a_clean_note_reloaded_after_an_outside_write_keeps_its_undo_steps() {
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one\ntwo")], "a.md", "1 ");
+    state.docs.wait_undo();
+    assert!(state.docs.get_mut(&p).unwrap().apply_edit(0..0, "2 "));
+    assert!(save_path(&mut state, &p, false));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&p, "2 1 one\ntwo\nfrom the sync client").unwrap();
+    state.docs.verify(&p);
+    wait_reloads(&mut state);
+    let d = state.docs.get_mut(&p).unwrap();
+    assert_eq!(d.text, "2 1 one\ntwo\nfrom the sync client");
+    assert!(!d.is_dirty() && d.history_dropped.is_none());
+    for text in ["2 1 one\ntwo", "1 one\ntwo", "one\ntwo"] {
+        d.undo().expect("a step");
+        assert_eq!(d.text, text);
+    }
+}
+
+#[test]
+fn a_reload_never_trades_my_text_for_a_damaged_file() {
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one")], "a.md", "mine ");
+    std::fs::write(&p, b"caf\xe9").unwrap();
+    let _ = execute(&mut state, &mut TestPlatform, Command::ReloadDoc(p.clone()));
+    wait_reloads(&mut state);
+    let d = state.docs.get(&p).unwrap();
+    assert_eq!(d.text, "mine one");
+    assert!(d.is_dirty() && d.external_change && !d.read_only);
+    let m = state.status.current().expect("a message");
+    assert!(m.error && m.text.contains("UTF-8"), "{}", m.text);
+}
+
+#[test]
+fn keep_mine_and_save_at_once_writes_my_version() {
+    for (theirs, all) in [
+        (&b"theirs"[..], false),
+        (b"\0 not text", false),
+        (b"theirs", true),
+    ] {
+        let (_d, mut state, p) = dirty_doc(&[("a.md", "one")], "a.md", "mine ");
+        std::fs::write(&p, theirs).unwrap();
+        state.docs.verify(&p);
+        wait_reloads(&mut state);
+        state.docs.prefetch.set_open_paused(true);
+        let _ = execute(&mut state, &mut TestPlatform, Command::KeepMine(p.clone()));
+        if all {
+            save_all_force(&mut state);
+        } else {
+            save_path_async(&mut state, &p, true);
+        }
+        state.docs.prefetch.set_open_paused(false);
+        wait_reloads(&mut state);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "mine one");
+        let d = state.docs.get(&p).unwrap();
+        assert!(!d.is_dirty() && !d.external_change && d.save_error.is_none());
+    }
+}
+
+fn in_conflict_and_keeping_mine(state: &mut AppState, p: &Path) {
+    std::fs::write(p, "theirs").unwrap();
+    state.docs.verify(p);
+    wait_reloads(state);
+    assert!(state.docs.get(p).unwrap().external_change);
+    state.docs.prefetch.set_open_paused(true);
+    let _ = execute(state, &mut TestPlatform, Command::KeepMine(p.to_path_buf()));
+}
+
+#[test]
+fn quitting_while_keep_mine_reads_does_not_drop_an_untitled_note() {
+    let (_d, mut state) = crate::test_support::state_with(&[]);
+    assert!(state.config.restore_session && state.start_untitled("mine"));
+    let p = state.tabs.active_path().unwrap().to_path_buf();
+    assert!(save_path(&mut state, &p, false));
+    state.docs.get_mut(&p).unwrap().apply_edit(0..0, "still ");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    in_conflict_and_keeping_mine(&mut state, &p);
+    let _ = execute(&mut state, &mut TestPlatform, Command::Quit);
+    run_queued(&mut state);
+    assert!(!state.quit_ok);
+    assert!(matches!(
+        state.dialogs.current,
+        Some(Dialog::Unsaved { .. })
+    ));
+    state.docs.prefetch.set_open_paused(false);
+    wait_reloads(&mut state);
+    let _ = execute(&mut state, &mut TestPlatform, Command::Quit);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "still mine");
+}
+
+#[test]
+fn a_tab_closed_while_keep_mine_reads_is_still_saved() {
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one")], "a.md", "mine ");
+    state.tabs.push_tab(p.clone(), ViewMode::Source, true);
+    in_conflict_and_keeping_mine(&mut state, &p);
+    let close = Command::CloseTabByPath {
+        path: p.clone(),
+        discard: false,
+    };
+    let _ = execute(&mut state, &mut TestPlatform, close);
+    assert!(!state.tabs.is_open(&p));
+    state.docs.prefetch.set_open_paused(false);
+    wait_reloads(&mut state);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "mine one");
+}
+
+#[test]
+fn a_renamed_note_still_keeps_mine() {
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one")], "a.md", "mine ");
+    in_conflict_and_keeping_mine(&mut state, &p);
+    let to = state.vault_path("b.md");
+    std::fs::rename(&p, &to).unwrap();
+    state.docs.rename(&p, &to);
+    state.docs.prefetch.set_open_paused(false);
+    wait_reloads(&mut state);
+    assert!(!state.docs.get(&to).unwrap().external_change);
+    assert!(save_path(&mut state, &to, false));
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), "mine one");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_version_that_cannot_be_read_is_not_overwritten_by_keep_mine() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one")], "a.md", "mine ");
+    in_conflict_and_keeping_mine(&mut state, &p);
+    let mode = |m| std::fs::set_permissions(&p, PermissionsExt::from_mode(m)).unwrap();
+    mode(0o200);
+    if std::fs::read(&p).is_ok() {
+        return;
+    }
+    save_path_async(&mut state, &p, true);
+    state.docs.prefetch.set_open_paused(false);
+    wait_reloads(&mut state);
+    mode(0o600);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "theirs");
+    assert!(state.docs.get(&p).unwrap().external_change);
+    let told = state.status.current().is_some_and(|m| m.error);
+    assert!(told);
+}
+
+#[test]
+fn a_failed_reload_of_an_unsaved_note_leaves_autosave_on() {
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one")], "a.md", "mine ");
+    let content = std::fs::read(&p).unwrap();
+    for bad in [None, Some(&b"\0 not text"[..])] {
+        match bad {
+            None => std::fs::remove_file(&p).unwrap(),
+            Some(b) => std::fs::write(&p, b).unwrap(),
+        }
+        for _ in 0..2 {
+            state.docs.reload_discarding(&p, state.waker.clone());
+        }
+        wait_reloads(&mut state);
+        assert!(!state.docs.get(&p).unwrap().external_change);
+        assert_eq!(state.docs.get(&p).unwrap().text, "mine one");
+    }
+    std::fs::write(&p, content).unwrap();
+}
+
+#[test]
+fn a_locked_file_on_windows_leads_to_retry_and_a_read_only_one_to_save_as() {
+    use std::io::{Error, ErrorKind};
+    let own = Error::new(ErrorKind::PermissionDenied, "read-only file");
+    let system = Error::from_raw_os_error(if cfg!(windows) { 5 } else { 13 });
+    assert_eq!(system.kind(), ErrorKind::PermissionDenied);
+    let on = |windows| [&own, &system].map(|e| save::needs_another_place(e, windows));
+    assert_eq!((on(true), on(false)), ([true, false], [true, true]));
+}
+
+#[test]
+fn a_note_in_conflict_saved_under_a_new_name_is_an_ordinary_note() {
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one")], "a.md", "mine ");
+    state.tabs.push_tab(p.clone(), ViewMode::Source, true);
+    let d = state.docs.get_mut(&p).unwrap();
+    (d.external_change, d.deleted) = (true, true);
+    let to = state.vault_path("b.md");
+    let cmd = Command::SaveAsTo {
+        from: p,
+        to: to.clone(),
+        after: AfterSave::Nothing,
+    };
+    let _ = execute(&mut state, &mut TestPlatform, cmd);
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), "mine one");
+    assert!(!state.docs.get(&to).unwrap().is_stuck());
+}
+
+#[test]
+fn a_note_that_is_not_saved_any_more_says_so_once() {
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one"), ("b.md", "two")], "a.md", "mine ");
+    tell_stuck(&mut state);
+    assert!(state.status.current().is_none(), "only unsaved: no message");
+    let conflict = |state: &mut AppState, text: &str| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&p, text).unwrap();
+        state.docs.verify(&p);
+        wait_reloads(state);
+        assert!(state.docs.get(&p).unwrap().external_change);
+        state.status.msgs.clear();
+        tell_stuck(state);
+        tell_stuck(state);
+        state.status.msgs.len()
+    };
+    assert_eq!(conflict(&mut state, "theirs"), 1);
+    let m = state.status.current().expect("a message");
+    assert!(m.error && m.text.starts_with("a.md "), "{}", m.text);
+    assert_eq!(conflict(&mut state, "theirs again"), 0, "already told");
+    let _ = execute(&mut state, &mut TestPlatform, Command::KeepMine(p.clone()));
+    wait_reloads(&mut state);
+    tell_stuck(&mut state);
+    assert_eq!(conflict(&mut state, "a new conflict"), 1);
+    let b = state.vault_path("b.md");
+    open_and_wait(&mut state, &b);
+    state.docs.get_mut(&p).unwrap().external_change = false;
+    tell_stuck(&mut state);
+    state.docs.get_mut(&p).unwrap().deleted = true;
+    tell_stuck(&mut state);
+    let m = state.status.current().expect("a message");
+    assert!(m.text.contains("deleted"), "{}", m.text);
+    let (_, show) = m
+        .action
+        .clone()
+        .expect("a way to the note in the background");
+    let _ = execute(&mut state, &mut TestPlatform, show);
+    assert_eq!(state.tabs.active_path(), Some(p.as_path()));
+    assert_eq!(state.tabs.tabs.len(), 2);
+}
+
+#[test]
+fn a_rescan_checks_the_open_notes_too() {
+    let files = [("a.md", "one"), ("dir/b.md", "two"), ("c.md", "three")];
+    let (_d, mut state) = crate::test_support::state_with(&files);
+    let [a, b, c] = files.map(|f| state.vault_path(f.0));
+    for p in [&a, &b, &c] {
+        state.docs.open(p).unwrap();
+    }
+    assert!(state.start_untitled("x"));
+    let new = state.tabs.active_path().unwrap().to_path_buf();
+    save_path(&mut state, &new, false);
+    assert!(new.exists());
+    state.docs.get_mut(&new).unwrap().apply_edit(0..1, "");
+    save_path(&mut state, &new, false);
+    assert!(!new.exists(), "an empty untitled note has no file");
+    let mut rescan = |text: &str| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&a, text).unwrap();
+        let _ = execute(&mut state, &mut TestPlatform, Command::Rescan);
+        wait_reloads(&mut state);
+        assert_eq!(state.docs.get(&a).unwrap().text, text);
+        [&a, &b, &c, &new].map(|p| state.docs.get(p).unwrap().deleted)
+    };
+    let dir = b.parent().unwrap();
+    std::fs::rename(dir, dir.with_file_name("moved")).unwrap();
+    assert_eq!(rescan("from git"), [false, true, false, false]);
+    std::fs::rename(dir.with_file_name("moved"), dir).unwrap();
+    assert_eq!(rescan("again"), [false; 4], "the file is back");
+}
+
+#[test]
+fn a_rescue_keeps_every_unsaved_text_and_leaves_the_files_alone() {
+    let files = [
+        ("typed.md", "one"),
+        ("conflict.md", "two"),
+        ("deleted.md", "three"),
+        ("saved.md", "four"),
+    ];
+    let (d, mut state) = crate::test_support::state_with(&files);
+    let paths = files.map(|f| state.vault_path(f.0));
+    for p in &paths {
+        state.docs.open(p).unwrap();
+    }
+    for p in &paths[..2] {
+        state.docs.get_mut(p).unwrap().apply_edit(0..0, "new ");
+    }
+    std::fs::write(&paths[1], "theirs").unwrap();
+    state.docs.get_mut(&paths[1]).unwrap().external_change = true;
+    std::fs::remove_file(&paths[2]).unwrap();
+    state.docs.get_mut(&paths[2]).unwrap().deleted = true;
+    assert!(state.start_untitled("draft"));
+    let draft = state.tabs.active_path().unwrap().to_path_buf();
+    let message = rescue(&mut state);
+    let on_disk = |p: &PathBuf| std::fs::read_to_string(p).unwrap_or_default();
+    assert_eq!(paths.each_ref().map(on_disk), ["one", "theirs", "", "four"]);
+    assert!(!paths[2].exists() && !draft.exists());
+    let dir = state.tabs.untitled_dir.clone();
+    let mut kept: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| on_disk(&e.unwrap().path()))
+        .collect();
+    kept.sort();
+    assert_eq!(kept, ["draft", "new one", "new two", "three"]);
+    for name in ["typed.md", "conflict.md", "deleted.md", "Untitled"] {
+        assert!(message.contains(name), "{message}");
+    }
+    assert!(!message.contains("saved.md"));
+    drop(state);
+    let locks = iron_sheets_core::paths::AppDirs::at(&d.path().join("home")).locks();
+    let none = std::collections::HashMap::new();
+    let offered = iron_sheets_core::instance::idle_notes(&dir, &locks, 2, None, Some(&none));
+    assert_eq!(offered.iter().filter(|n| n.lost).count(), 4);
+}
+
+#[test]
+fn a_rescue_that_cannot_write_says_so_and_nothing_unsaved_means_no_message() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "one")]);
+    let p = state.vault_path("a.md");
+    state.docs.open(&p).unwrap();
+    assert_eq!(rescue(&mut state), "");
+    state.docs.get_mut(&p).unwrap().apply_edit(0..0, "new ");
+    let dir = state.tabs.untitled_dir.clone();
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::write(&dir, "a file in the way").unwrap();
+    let message = rescue(&mut state);
+    assert!(
+        message.contains("Cannot save") && message.contains("a.md"),
+        "{message}"
+    );
+}
+
+#[test]
+fn save_again_on_a_deleted_note_keeps_its_undo_steps() {
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one")], "a.md", "1");
+    state.docs.wait_undo();
+    save_path(&mut state, &p, false);
+    std::fs::remove_file(&p).unwrap();
+    state.docs.get_mut(&p).unwrap().deleted = true;
+    let _ = execute(&mut state, &mut TestPlatform, Command::SaveAgain(p.clone()));
+    wait_saves(&mut state, &p);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "1one");
+    let doc = state.docs.get_mut(&p).unwrap();
+    assert!(!doc.is_dirty() && !doc.deleted);
+    doc.apply_edit(0..0, "2");
+    assert!(doc.undo().is_some() && doc.undo().is_some());
+    assert_eq!(doc.text, "one");
+}
+
+#[test]
+fn a_viewed_file_that_is_deleted_is_not_called_unsaved() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "one")]);
+    let pic = state.vault_path("pic.png");
+    std::fs::write(&pic, "x").unwrap();
+    state.docs.open(&pic).unwrap();
+    state.docs.get_mut(&pic).unwrap().deleted = true;
+    tell_stuck(&mut state);
+    assert!(state.status.current().is_none());
+    assert!(!state.docs.get(&pic).unwrap().is_stuck());
+}
+
+#[test]
+fn a_repeated_autosave_error_is_told_once_and_an_explicit_save_always_answers() {
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one")], "a.md", "mine ");
+    make_read_only(&p);
+    let mut told = Vec::new();
+    for explicit in [false, false, true, true] {
+        state.status.msgs.clear();
+        if explicit {
+            save_path_async(&mut state, &p, true);
+        } else {
+            autosave_async(&mut state, &p);
+        }
+        wait_saves(&mut state, &p);
+        told.push(state.status.msgs.len());
+    }
+    assert_eq!(told, [1, 0, 1, 1]);
+}
+
+#[test]
+fn a_save_that_works_again_ends_the_error_about_the_note() {
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one")], "a.md", "mine ");
+    let shown = |state: &mut AppState| {
+        tell_stuck(state);
+        state.status.current().map(|m| (m.error, m.text.clone()))
+    };
+    let before = std::fs::metadata(&p).unwrap().permissions();
+    make_read_only(&p);
+    save_path_async(&mut state, &p, true);
+    wait_saves(&mut state, &p);
+    let (error, text) = shown(&mut state).expect("told");
+    assert!(error && text.contains("Cannot save"), "{text}");
+    std::fs::set_permissions(&p, before).unwrap();
+    save_path_async(&mut state, &p, true);
+    wait_saves(&mut state, &p);
+    assert_eq!(shown(&mut state), Some((false, "Saved".into())));
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&p, "theirs").unwrap();
+    state.docs.get_mut(&p).unwrap().apply_edit(0..0, "more ");
+    state.docs.verify(&p);
+    wait_reloads(&mut state);
+    let (error, text) = shown(&mut state).expect("told");
+    assert!(error && text.contains("changed on disk"), "{text}");
+    let _ = execute(&mut state, &mut TestPlatform, Command::KeepMine(p.clone()));
+    wait_reloads(&mut state);
+    save_path_async(&mut state, &p, true);
+    wait_saves(&mut state, &p);
+    assert_eq!(shown(&mut state), Some((false, "Saved".into())));
+}
+
+#[test]
+fn a_conflict_can_be_solved_from_the_palette() {
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one")], "a.md", "mine ");
+    open_and_wait(&mut state, &p);
+    let make = |state: &AppState, id: &str| {
+        let c = all_commands().iter().find(|c| c.id == id).expect(id);
+        (c.make)(&state.tabs)
+    };
+    let keep = make(&state, "file.keep_mine").expect("offered");
+    let _ = execute(&mut state, &mut TestPlatform, keep.clone());
+    assert_eq!(state.docs.reloading(), 0, "nothing to decide");
+    assert!(state.status.current().is_some_and(|m| !m.error));
+    std::fs::write(&p, "theirs").unwrap();
+    state.docs.verify(&p);
+    wait_reloads(&mut state);
+    let _ = execute(&mut state, &mut TestPlatform, keep);
+    wait_reloads(&mut state);
+    assert_eq!(state.docs.get(&p).unwrap().text, "mine one");
+    let reload = make(&state, "file.reload").expect("offered");
+    let _ = execute(&mut state, &mut TestPlatform, reload);
+    wait_reloads(&mut state);
+    assert_eq!(state.docs.get(&p).unwrap().text, "theirs");
+    std::fs::remove_file(&p).unwrap();
+    state.docs.get_mut(&p).unwrap().deleted = true;
+    let again = make(&state, "file.save_again").expect("offered");
+    let _ = execute(&mut state, &mut TestPlatform, again);
+    wait_saves(&mut state, &p);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "theirs");
+    let _ = execute(&mut state, &mut TestPlatform, Command::NewTab);
+    for id in ["file.keep_mine", "file.reload", "file.save_again"] {
+        assert!(make(&state, id).is_none(), "{id} needs a note");
+    }
+}
+
 #[test]
 fn keeping_or_saving_the_edits_cancels_a_reload_still_being_read() {
     for (cmd, autosave) in [("keep", false), ("save", false), ("save first", false)] {
@@ -1274,27 +1922,46 @@ fn the_index_holds_the_disk_text_after_a_reload() {
 #[test]
 #[ignore = "perf measurement"]
 fn ui_thread_time_of_the_reload_command_at_5mb() {
-    let text = "A paragraph with some words in it and a bit more text.\n\n".repeat(93_000);
+    let para = "A paragraph with some words in it and a bit more text.\n\n";
+    let text = para.repeat(93_000);
     let (_d, mut state) = crate::test_support::state_with(&[("a.md", text.as_str())]);
     let a = state.vault_path("a.md");
     open_and_wait(&mut state, &a);
-    let worst = [(); 5].map(|()| {
-        let t = std::time::Instant::now();
-        let _ = execute(&mut state, &mut TestPlatform, Command::ReloadDoc(a.clone()));
-        state.docs.get_mut(&a).expect("doc").line_index();
-        let _ = state.docs.get(&a).expect("doc").counts();
-        let mut worst = t.elapsed();
-        while state.docs.reloading() > 0 {
-            let t = std::time::Instant::now();
-            poll_open(&mut state);
-            state.docs.get_mut(&a).expect("doc").line_index();
-            let _ = state.docs.get(&a).expect("doc").counts();
-            worst = worst.max(t.elapsed());
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        worst.as_secs_f64() * 1000.0
-    });
-    println!("PERF reload command, 5 MB note: longest UI thread step {worst:.2?} ms");
+    let word = |w: &str| {
+        let half = para.repeat(46_500);
+        format!("{half}{w}\n{half}")
+    };
+    let all = |w: &str| text.replace("bit", w);
+    let cases = [
+        ("same text", [text.clone(), text.clone()]),
+        ("a word in the middle", [word("one"), word("two")]),
+        ("every paragraph", [all("lot"), all("tad")]),
+    ];
+    for (what, texts) in cases {
+        let worst = [0, 1, 0, 1, 0, 1].map(|k| {
+            std::fs::write(&a, &texts[k]).expect("write");
+            let _ = state.docs.get(&a).expect("doc").shared_text();
+            let step = |state: &mut AppState<()>, f: &dyn Fn(&mut AppState<()>)| {
+                let t = std::time::Instant::now();
+                f(state);
+                state.docs.get_mut(&a).expect("doc").line_index();
+                let _ = state.docs.get(&a).expect("doc").counts();
+                t.elapsed()
+            };
+            let mut worst = step(&mut state, &|state| {
+                let _ = execute(state, &mut TestPlatform, Command::ReloadDoc(a.clone()));
+            });
+            while state.docs.reloading() > 0 {
+                worst = worst.max(step(&mut state, &|state| {
+                    poll_open(state);
+                }));
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(state.docs.get(&a).expect("doc").text == texts[k]);
+            worst.as_secs_f64() * 1000.0
+        });
+        println!("PERF reload command, 5 MB note, {what}: longest UI thread step {worst:.2?} ms");
+    }
 }
 
 #[test]
@@ -3469,4 +4136,416 @@ fn quitting_saves_the_link_of_a_file_whose_copy_was_still_running() {
     assert!(state.has_pending_copies());
     let _ = execute(&mut state, &mut TestPlatform, Command::Quit);
     assert_eq!(std::fs::read_to_string(&note).unwrap(), "a![[pic.png]]b");
+}
+
+fn linking_notes(n: usize) -> (tempfile::TempDir, AppState, Vec<PathBuf>) {
+    let files: Vec<(String, String)> = (0..n)
+        .map(|i| (format!("n{i}.md"), "[[old]]".into()))
+        .collect();
+    let mut refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (&**p, &**t)).collect();
+    refs.push(("old.md", "x"));
+    let (d, mut state) = crate::test_support::state_with(&refs);
+    state.config.update_links = iron_sheets_core::config::UpdateLinks::Always;
+    let notes = files.iter().map(|(p, _)| state.vault_path(p)).collect();
+    (d, state, notes)
+}
+
+fn rename_old(state: &mut AppState) {
+    let (from, to) = (state.vault_path("old.md"), state.vault_path("new.md"));
+    let mv = Command::Move {
+        from,
+        to,
+        links: None,
+        dnd: false,
+        over: crate::sidebar::moves::Over::No,
+    };
+    let _ = execute(state, &mut TestPlatform, mv);
+}
+
+fn dead_links(notes: &[PathBuf]) -> usize {
+    let text = |p: &PathBuf| std::fs::read_to_string(p).unwrap();
+    notes.iter().filter(|p| text(p) != "[[new]]").count()
+}
+
+fn frames(state: &mut AppState, until: impl Fn(&AppState) -> bool) {
+    let t = std::time::Instant::now();
+    while !until(state) {
+        assert!(t.elapsed() < std::time::Duration::from_secs(20));
+        poll_saves(state);
+        poll_copies(state);
+        crate::sidebar::moves::poll(state);
+        run_queued(state);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn quitting_waits_for_the_links_of_a_renamed_note_and_a_switch_does_not() {
+    for cmd in [Command::Quit, Command::QuitNow] {
+        let (_d, mut state, notes) = linking_notes(400);
+        rename_old(&mut state);
+        let _ = execute(&mut state, &mut TestPlatform, cmd.clone());
+        frames(&mut state, |s| s.quit_ok);
+        assert_eq!(dead_links(&notes), 0, "{cmd:?} leaves dead links");
+    }
+    let (_d, mut state, notes) = linking_notes(400);
+    state.status.error("Cannot save /home/anna/lawyer.md");
+    rename_old(&mut state);
+    let held = (state.vault_path("new.md"), state.vault_path("newer.md"));
+    state.commands.push(Command::Move {
+        from: held.0,
+        to: held.1.clone(),
+        links: None,
+        dnd: false,
+        over: crate::sidebar::moves::Over::No,
+    });
+    run_queued(&mut state);
+    let switch = Command::SwitchWorkspace("Default".into());
+    let _ = execute(&mut state, &mut TestPlatform, switch);
+    assert!(state.workspace.name == "Default" && state.dialogs.current.is_none());
+    let said: Vec<&str> = state.status.msgs.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(said[0], "Not moved: the workspace changed meanwhile");
+    assert!(!said.iter().any(|t| t.contains("lawyer")), "{said:?}");
+    frames(&mut state, |s| !s.copies.relinking());
+    assert!(dead_links(&notes) == 0 && !held.1.exists());
+}
+
+#[test]
+fn quitting_waits_for_a_rename_that_is_still_planned() {
+    let (_t, mut state) = crate::test_support::state_with_many(1_001);
+    let from = state.vault_path("f000/Note Ünï 00000.md");
+    let to = state.vault_path("f000/new.md");
+    state.commands.push(Command::Move {
+        from: from.clone(),
+        to: to.clone(),
+        links: None,
+        dnd: false,
+        over: crate::sidebar::moves::Over::No,
+    });
+    run_queued(&mut state);
+    assert!(from.exists(), "planned on a thread");
+    let _ = execute(&mut state, &mut TestPlatform, Command::Quit);
+    assert!(to.exists() && !from.exists());
+}
+
+fn confirm(state: &mut AppState) -> (String, Vec<Command>) {
+    match state.dialogs.current.take() {
+        Some(Dialog::Confirm { message, on_ok, .. }) => (message, on_ok),
+        _ => panic!("no question"),
+    }
+}
+
+#[test]
+fn a_job_that_fails_while_quitting_is_told_with_a_way_to_quit() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "a"), ("file", "")]);
+    let copy = Command::CopyInto {
+        dir: state.vault_path("file"),
+        paths: vec![state.vault_path("a.md")],
+        how: CopyHow::Drop,
+    };
+    let _ = execute(&mut state, &mut TestPlatform, copy);
+    let _ = execute(&mut state, &mut TestPlatform, Command::Quit);
+    assert!(!state.quit_ok && state.commands.is_empty());
+    let Some(Dialog::Confirm { details, .. }) = &state.dialogs.current else {
+        panic!("no question");
+    };
+    assert!(details.contains("Cannot copy a.md"), "{details}");
+    let (message, on_ok) = confirm(&mut state);
+    assert_eq!(message, "Not everything could be done.");
+    state.commands.extend(on_ok);
+    run_queued(&mut state);
+    assert!(matches!(state.commands[..], [Command::QuitNow]));
+}
+
+#[cfg(unix)]
+#[test]
+fn quitting_asks_after_a_second_and_goes_on_by_itself_when_the_links_are_done() {
+    let (_d, mut state, notes) = linking_notes(3);
+    std::fs::remove_file(&notes[1]).unwrap();
+    let fifo = std::process::Command::new("mkfifo").arg(&notes[1]).status();
+    assert!(fifo.unwrap().success());
+    rename_old(&mut state);
+    state.config.autosave = true;
+    let q = state.vault_path("new.md");
+    state.docs.open(&q).unwrap().apply_edit(0..0, "typed ");
+    let t = std::time::Instant::now();
+    let _ = execute(&mut state, &mut TestPlatform, Command::Quit);
+    assert!(t.elapsed().as_millis() < 2500, "the window is not frozen");
+    let typed = std::fs::read_to_string(&q).unwrap();
+    assert_eq!(typed, "typed x", "saved before the wait");
+    assert!(!state.quit_ok && state.commands.is_empty());
+    let (message, on_ok) = confirm(&mut state);
+    assert!(message.contains("1 note left"), "{message}");
+    state.config.autosave = false;
+    state.docs.get_mut(&q).unwrap().apply_edit(0..0, "X");
+    for c in on_ok {
+        let _ = execute(&mut state, &mut TestPlatform, c);
+    }
+    let unsaved = |s: &AppState| matches!(s.dialogs.current, Some(Dialog::Unsaved { .. }));
+    assert!(unsaved(&state), "unsaved notes are still asked about");
+    poll_copies(&mut state);
+    assert!(state.copies.leave, "the answer holds for this quit");
+    state.dialogs.current = None;
+    poll_copies(&mut state);
+    let _ = execute(&mut state, &mut TestPlatform, Command::Quit);
+    assert!(
+        asks_to_wait(state.dialogs.current.as_ref()).is_some(),
+        "a later quit waits and asks again"
+    );
+    poll_copies(&mut state);
+    assert!(state.dialogs.current.is_some());
+    std::fs::write(&notes[1], "").unwrap();
+    frames(&mut state, unsaved);
+    assert!(!state.copies.relinking());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_workspace_switch_does_not_wait_for_links() {
+    let (_d, mut state, notes) = linking_notes(3);
+    std::fs::remove_file(&notes[1]).unwrap();
+    let fifo = std::process::Command::new("mkfifo").arg(&notes[1]).status();
+    assert!(fifo.unwrap().success());
+    rename_old(&mut state);
+    let switch = Command::SwitchWorkspace("Default".into());
+    let _ = execute(&mut state, &mut TestPlatform, switch);
+    assert!(state.workspace.name == "Default" && state.dialogs.current.is_none());
+    assert!(
+        state.copies.relinking(),
+        "the links are still being written"
+    );
+    std::fs::write(&notes[1], "").unwrap();
+    frames(&mut state, |s| !s.copies.relinking());
+}
+
+#[test]
+fn a_moved_note_with_links_moves_with_the_note_it_links_to() {
+    let files = [("a/x.md", "[[a/y]]"), ("a/y.md", ""), ("b/z.md", "")];
+    let (_t, mut st) = crate::test_support::state_with(&files);
+    st.config.update_links = iron_sheets_core::config::UpdateLinks::Always;
+    let (x, y, b) = (
+        st.vault_path("a/x.md"),
+        st.vault_path("a/y.md"),
+        st.vault_path("b"),
+    );
+    let both = [(&*x, "x.md"), (&*y, "y.md")];
+    let drag = crate::sidebar::moves::drop_moves(both.into_iter(), &b, None);
+    run_moves(&mut st, drag);
+    let text = std::fs::read_to_string(b.join("x.md")).unwrap();
+    assert_eq!(text, "[[b/y]]");
+    assert!(st.status.msgs.iter().all(|m| !m.error));
+}
+
+#[test]
+fn a_drag_of_several_notes_is_one_move_with_one_undo() {
+    let old = [
+        ("a/x.md", "[[a/y]] [[a/z]] [z](z.md)"),
+        ("a/y.md", "[[a/x]]"),
+        ("a/z.md", "[[a/x]]"),
+        ("b/z.md", "taken"),
+        ("n.md", "[[a/x]] [[a/y]] [[a/z]]"),
+    ];
+    let (_t, mut st) = crate::test_support::state_with(&old);
+    st.config.update_links = iron_sheets_core::config::UpdateLinks::Always;
+    let from = ["x.md", "y.md", "z.md"].map(|n| (st.vault_path("a").join(n), n));
+    let items = from.iter().map(|(p, n)| (&**p, *n));
+    let b = st.vault_path("b");
+    let drag = crate::sidebar::moves::drop_moves(items, &b, None);
+    run_moves(&mut st, drag);
+    let read = |st: &AppState, p: &str| std::fs::read_to_string(st.vault_path(p)).unwrap();
+    assert_eq!(read(&st, "b/x.md"), "[[b/y]] [[a/z]] [z](../a/z.md)");
+    assert_eq!(read(&st, "b/y.md"), "[[b/x]]");
+    assert_eq!(read(&st, "a/z.md"), "[[b/x]]", "its name is taken");
+    assert_eq!(read(&st, "b/z.md"), "taken");
+    assert_eq!(read(&st, "n.md"), "[[b/x]] [[b/y]] [[a/z]]");
+    poll_copies(&mut st);
+    assert!(st.dialogs.current.take().is_some(), "asks about z");
+    let notice = st.notice.take().unwrap();
+    assert!(notice.text.starts_with("Moved 2 items. Updated"));
+    let undo = notice.action.unwrap().1;
+    run_moves(&mut st, vec![undo]);
+    for (p, text) in old {
+        assert_eq!(read(&st, p), text, "{p}");
+    }
+}
+
+#[test]
+fn a_drag_with_a_folder_and_a_failing_item_covers_what_moved() {
+    let old = [
+        ("a/x.md", "[[d/in]] [[a/y]]"),
+        ("d/in.md", "[[a/x]] [[a/y]]"),
+        ("n.md", "[[a/x]] [[a/y]] [[d/in]]"),
+    ];
+    let (_t, mut st) =
+        crate::test_support::state_with(&[old[0], old[1], old[2], ("a/y.md", ""), ("b/z.md", "")]);
+    st.config.update_links = iron_sheets_core::config::UpdateLinks::Always;
+    std::fs::remove_file(st.vault_path("a/y.md")).unwrap();
+    let from = [("a/x.md", "x.md"), ("a/y.md", "y.md"), ("d", "d")];
+    let from = from.map(|(p, n)| (st.vault_path(p), n));
+    let items = from.iter().map(|(p, n)| (&**p, *n));
+    let drag = crate::sidebar::moves::drop_moves(items, &st.vault_path("b"), None);
+    run_moves(&mut st, drag);
+    let read = |st: &AppState, p: &str| std::fs::read_to_string(st.vault_path(p)).unwrap();
+    assert_eq!(read(&st, "b/x.md"), "[[b/d/in]] [[a/y]]");
+    assert_eq!(read(&st, "b/d/in.md"), "[[b/x]] [[a/y]]");
+    assert_eq!(read(&st, "n.md"), "[[b/x]] [[a/y]] [[b/d/in]]");
+    let named = |m: &crate::state::StatusMsg| m.error && m.text.starts_with("Cannot move y.md: ");
+    assert!(st.status.msgs.iter().any(named));
+    let notice = st.notice.take().unwrap();
+    assert!(notice.text.starts_with("Moved 2 items."), "{}", notice.text);
+    let undo = notice.action.unwrap().1;
+    let Command::MoveMany { moves, .. } = &undo else {
+        panic!("one Undo for the group");
+    };
+    assert_eq!(moves.len(), 2);
+    run_moves(&mut st, vec![undo]);
+    for (p, text) in old {
+        assert_eq!(read(&st, p), text, "{p}");
+    }
+}
+
+fn run_moves(st: &mut AppState, moves: Vec<Command>) {
+    st.commands.extend(moves);
+    let t = std::time::Instant::now();
+    while !st.commands.is_empty() || !st.after_saves.is_empty() || st.copies.relinking() {
+        assert!(t.elapsed() < std::time::Duration::from_secs(20));
+        run_queued(st);
+        crate::sidebar::moves::poll(st);
+        poll_saves(st);
+        std::thread::sleep(std::time::Duration::from_micros(200));
+    }
+}
+
+#[test]
+fn two_moves_at_once_update_both_links_of_a_note() {
+    let names: Vec<String> = (0..40).map(|i| format!("i{i:02}.md")).collect();
+    let mut files: Vec<(&str, &str)> = names
+        .iter()
+        .map(|n| (&**n, "[x](x.md) [y](y.md)"))
+        .collect();
+    files.extend([("x.md", ""), ("y.md", ""), ("sub/z.md", "")]);
+    let (_t, mut st) = crate::test_support::state_with(&files);
+    st.config.update_links = iron_sheets_core::config::UpdateLinks::Always;
+    let (x, y, sub) = (
+        st.vault_path("x.md"),
+        st.vault_path("y.md"),
+        st.vault_path("sub"),
+    );
+    for (p, name) in [(&x, "x.md"), (&y, "y.md")] {
+        let one = std::iter::once((&**p, name));
+        let drag = crate::sidebar::moves::drop_moves(one, &sub, None);
+        st.commands.extend(drag);
+    }
+    run_queued(&mut st);
+    assert!(!x.exists() && y.exists(), "one after the other");
+    run_moves(&mut st, Vec::new());
+    for n in &names {
+        let text = std::fs::read_to_string(st.vault_path(n)).unwrap();
+        assert_eq!(text, "[x](sub/x.md) [y](sub/y.md)", "{n}");
+    }
+    assert!(st.status.msgs.iter().all(|m| !m.error));
+}
+
+#[test]
+fn an_undo_at_once_brings_every_link_back() {
+    let names: Vec<String> = (0..400).map(|i| format!("i{i:03}.md")).collect();
+    let mut files: Vec<(&str, &str)> = names.iter().map(|n| (&**n, "[[old]]")).collect();
+    files.push(("old.md", ""));
+    let (_t, mut st) = crate::test_support::state_with(&files);
+    st.config.update_links = iron_sheets_core::config::UpdateLinks::Always;
+    let (old, new) = (st.vault_path("old.md"), st.vault_path("new.md"));
+    st.docs.open(&st.vault_path("i000.md")).unwrap();
+    let mv = |from: &Path, to: &Path| Command::Move {
+        from: from.into(),
+        to: to.into(),
+        links: None,
+        dnd: false,
+        over: crate::sidebar::moves::Over::No,
+    };
+    run_moves(&mut st, vec![mv(&old, &new), mv(&new, &old)]);
+    assert!(old.exists() && !new.exists());
+    let open = &st.docs.get(&st.vault_path("i000.md")).unwrap().text;
+    assert_eq!(open, "[[old]]");
+    for n in &names {
+        let text = std::fs::read_to_string(st.vault_path(n)).unwrap();
+        assert_eq!(text, "[[old]]", "{n}");
+    }
+}
+
+#[test]
+#[ignore = "perf measurement; set TMPDIR to a folder on a real disk"]
+fn time_to_drag_50_linked_notes() {
+    const DRAGGED: usize = 50;
+    let name = |i: usize| format!("m{i:02}.md");
+    let mut files: Vec<(String, String)> = (0..DRAGGED)
+        .map(|i| {
+            let (a, b) = ((i + 1) % DRAGGED, (i + 7) % DRAGGED);
+            (
+                format!("a/m{i:02}.md"),
+                format!("[[a/m{a:02}]] [x](m{b:02}.md)\n"),
+            )
+        })
+        .collect();
+    files.extend((DRAGGED..2_000).map(|i| {
+        let text = match i % 10 {
+            0 => format!("[[a/m{:02}]]\n", i / 10 % DRAGGED),
+            _ => format!("note {i}\n"),
+        };
+        (format!("f{:02}/n{i}.md", i % 40), text)
+    }));
+    files.push(("b/z.md".into(), String::new()));
+    let refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (&**p, &**t)).collect();
+    let (_t, mut st) = crate::test_support::state_with(&refs);
+    st.config.update_links = iron_sheets_core::config::UpdateLinks::Always;
+    st.docs.open(&st.vault_path("a/m00.md")).unwrap();
+    assert!(st.indexer.wait_idle(std::time::Duration::from_secs(20)));
+    let dragged: Vec<(PathBuf, String)> = (0..DRAGGED)
+        .map(|i| (st.vault_path(&format!("a/{}", name(i))), name(i)))
+        .collect();
+    let to = st.vault_path("b");
+    let items = dragged.iter().map(|(p, n)| (&**p, &**n));
+    let start = std::time::Instant::now();
+    st.commands = crate::sidebar::moves::drop_moves(items, &to, None);
+    let (mut longest, mut moved) = (0.0f64, None);
+    let wrong = |st: &AppState| {
+        let bad = |p: PathBuf, own: bool| {
+            let text = match st.docs.get(&p) {
+                Some(d) => d.text.clone(),
+                None => std::fs::read_to_string(&p).unwrap_or_default(),
+            };
+            usize::from(text.contains("[[a/") || (own && !text.contains("[[b/")))
+                + usize::from(own && text.contains("../a/"))
+        };
+        let own = (0..DRAGGED).map(|i| bad(to.join(name(i)), true));
+        let others = files[DRAGGED..].iter().step_by(10);
+        own.sum::<usize>()
+            + others
+                .map(|(p, _)| bad(st.vault_path(p), false))
+                .sum::<usize>()
+    };
+    let mut frames = 0;
+    let done = loop {
+        let frame = std::time::Instant::now();
+        poll_saves(&mut st);
+        poll_copies(&mut st);
+        crate::sidebar::moves::poll(&mut st);
+        run_queued(&mut st);
+        frames += 1;
+        let took = frame.elapsed();
+        longest = longest.max(took.as_secs_f64() * 1000.0);
+        if moved.is_none() && dragged.iter().all(|(p, _)| !p.exists()) {
+            moved = Some(start.elapsed().as_secs_f64());
+        }
+        let at = start.elapsed().as_secs_f64();
+        if (moved.is_some() && wrong(&st) == 0) || at > 20.0 {
+            break at;
+        }
+        std::thread::sleep(std::time::Duration::from_micros(16_667).saturating_sub(took));
+    };
+    let errors = st.status.msgs.iter().filter(|m| m.error).count();
+    println!(
+        "PERF drag of 50 notes: moved after {:.2} s, links right after {done:.2} s, {frames} frames, longest {longest:.1} ms, {} wrong, {errors} errors",
+        moved.unwrap_or(f64::NAN),
+        wrong(&st)
+    );
 }

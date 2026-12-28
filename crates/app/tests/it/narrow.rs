@@ -208,6 +208,7 @@ fn dialogs_and_popups_fit_a_narrow_window() {
         ("export", Command::Export),
         ("about", Command::About),
         ("regex_help", Command::RegexHelp),
+        ("recent_messages", Command::RecentMessages),
         (
             "trash",
             Command::Trash {

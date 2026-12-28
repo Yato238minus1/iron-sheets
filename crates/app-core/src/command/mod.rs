@@ -34,7 +34,8 @@ mod workspace;
 
 pub use clash::Clash;
 pub(crate) use clash::{add as add_clash, refuse_replace};
-pub use copy::{CopyHow, CopyJobs, attachment_dir, poll_copies};
+pub(crate) use copy::asks_to_wait;
+pub use copy::{CopyHow, CopyJobs, attachment_dir, finish_jobs, poll_copies};
 use edit::apply_transaction;
 pub use edit::nth_line_start;
 pub(crate) use files::focus_editor_on;
@@ -47,8 +48,8 @@ pub use nav::{
 };
 use nav::{create_linked_note, open_hit, open_link, open_path};
 pub use save::{
-    after_save, autosave_async, autosave_path, fix_cursors, poll_saves, save_all, save_all_async,
-    save_all_force, save_one, save_path, save_path_async,
+    after_save, autosave_async, autosave_path, fix_cursors, poll_saves, rescue, save_all,
+    save_all_async, save_all_force, save_one, save_path, save_path_async, stuck_text, tell_stuck,
 };
 use save::{
     autosave_active, autosave_path_inner, fix_cursors_parts, save_all_force_inner, save_all_inner,
@@ -175,6 +176,11 @@ pub enum Command {
         dnd: bool,
         over: crate::sidebar::moves::Over,
     },
+    MoveMany {
+        moves: Vec<(PathBuf, PathBuf)>,
+        links: Option<bool>,
+        dnd: bool,
+    },
     Trash {
         path: PathBuf,
     },
@@ -228,7 +234,7 @@ pub enum Command {
         version: u64,
         count: usize,
     },
-    RestoreFromTrash(PathBuf),
+    RestoreFromTrash(Vec<PathBuf>),
     ToggleSidebar,
     FocusSidebar,
     ToggleWrap,
@@ -348,6 +354,7 @@ pub enum Command {
     SpellFix,
     PromptSubmit(PromptAction, String),
     TrashConfirmed(PathBuf),
+    TrashUnsaved(PathBuf),
     DropUntitled(PathBuf),
     SetConfirmTrash(bool),
     SetConfirmDropFolder(bool),
@@ -366,6 +373,8 @@ pub enum Command {
     KeepMine(PathBuf),
     SaveAgain(PathBuf),
     QuitNow,
+    LeaveJobs,
+    RecentMessages,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -430,6 +439,10 @@ fn active_text(s: &Tabs) -> Option<PathBuf> {
     s.active_path()
         .filter(|p| !FileKind::from_path(p).is_viewed())
         .map(Path::to_path_buf)
+}
+
+fn real_text(s: &Tabs) -> Option<PathBuf> {
+    active_text(s).filter(|p| !s.is_untitled(p))
 }
 
 pub const TITLE_ALIASES: &[(&str, &str)] = &[
@@ -618,6 +631,27 @@ static COMMANDS: &[CommandInfo] = &[
         Some("File"),
         None,
         |_| Some(Command::SaveAll)
+    ),
+    cmd!(
+        "file.reload",
+        crate::tr_noop!("Reload from disk"),
+        None,
+        None,
+        |s| real_text(s).map(Command::ReloadDoc)
+    ),
+    cmd!(
+        "file.keep_mine",
+        crate::tr_noop!("Keep my version"),
+        None,
+        None,
+        |s| real_text(s).map(Command::KeepMine)
+    ),
+    cmd!(
+        "file.save_again",
+        crate::tr_noop!("Save again"),
+        None,
+        None,
+        |s| real_text(s).map(Command::SaveAgain)
     ),
     cmd!(
         "file.rename",
@@ -1540,6 +1574,13 @@ static COMMANDS: &[CommandInfo] = &[
         |_| Some(Command::ToggleFullscreen)
     ),
     cmd!(
+        "view.messages",
+        crate::tr_noop!("Show recent messages"),
+        None,
+        None,
+        |_| Some(Command::RecentMessages)
+    ),
+    cmd!(
         "view.perf",
         crate::tr_noop!("Performance overlay"),
         Some("View"),
@@ -1960,7 +2001,7 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
             version,
             count,
         } => crate::change_history::redo_steps(state, &path, version, count),
-        RestoreFromTrash(path) => state.journal.restore(path, state.waker),
+        RestoreFromTrash(paths) => state.journal.restore(paths, state.waker),
         ReopenClosedTab => {
             if let Some(c) = state.tabs.closed.pop() {
                 open_path(state, c.path.clone(), true, None);
@@ -2012,6 +2053,8 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         KeepMine(p) => save::keep_mine(state, &p),
         Quit => save::quit(state),
         QuitNow => save::quit_now(state, platform),
+        LeaveJobs => state.copies.leave = true,
+        RecentMessages => state.status.listed = true,
         NewNote { dir } => files::new_note_prompt(state, dir),
         NewFolder { parent } => files::new_folder_prompt(state, parent),
         Rename { .. } if state.dialogs.current.is_some() => {}
@@ -2023,6 +2066,9 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
             dnd,
             over,
         } => crate::sidebar::moves::mv_inner(state, from, to, links, dnd, over),
+        MoveMany { moves, links, dnd } => {
+            crate::sidebar::moves::mv_many(state, moves, links, dnd);
+        }
         Trash { path } => files::trash(state, vec![path]),
         TrashMany(paths) => files::trash(state, paths),
         CopyInto { dir, paths, how } => copy::copy_into(state, dir, paths, how, None),
@@ -2056,7 +2102,8 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         }
         NoteExt(ext) => files::note_ext(state, &ext, true),
         AddNoteExt(ext) => files::note_ext(state, &ext, false),
-        TrashConfirmed(path) => files::trash_confirmed(state, path),
+        TrashConfirmed(path) => files::trash_confirmed(state, path, false),
+        TrashUnsaved(path) => files::trash_confirmed(state, path, true),
         DropUntitled(path) => tabs::drop_written(state, &path),
         RevealInFileManager(p) => files::reveal(state, p),
         OpenExternal(p) => files::open_external(state, &p),

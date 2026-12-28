@@ -182,6 +182,7 @@ impl Dock {
                 .hash(&mut h);
             if let Some(d) = state.docs.get(&t.path) {
                 (d.version, d.is_dirty(), d.deleted, d.read_only).hash(&mut h);
+                (d.external_change, d.save_error.is_some()).hash(&mut h);
             }
         }
         h.finish()

@@ -91,6 +91,7 @@ struct Title {
     tab: TabId,
     name: String,
     unsaved: bool,
+    stuck: bool,
     shared: bool,
     galley: Arc<Galley>,
     width: f32,
@@ -130,22 +131,18 @@ fn title(ui: &Ui, state: &AppState, tab: TabId, font: &FontId) -> Title {
     let name = name_of(state, tab);
     let shown = shown_name_of(state, tab);
     let mut shown = std::borrow::Cow::Borrowed(shown.as_str());
-    let mut unsaved = false;
     let note = state.tabs.tabs.iter().find(|t| t.id == tab);
+    let doc = note
+        .filter(|t| !t.is_empty())
+        .and_then(|t| state.docs.get(&t.path));
+    let (unsaved, stuck) = doc.map_or((false, false), |d| (d.is_dirty(), d.is_stuck()));
+    if stuck || unsaved {
+        shown = format!("{shown} {}", if stuck { '!' } else { '*' }).into();
+    }
     #[cfg(feature = "collab")]
     let shared = note.is_some_and(|t| crate::collab::session_of(state, &t.path).is_some());
     #[cfg(not(feature = "collab"))]
     let shared = false;
-    if let Some(t) = note {
-        unsaved = !t.is_empty()
-            && state
-                .docs
-                .get(&t.path)
-                .is_some_and(iron_sheets_app_core::docs::Doc::is_dirty);
-        if unsaved {
-            shown = format!("{shown} *").into();
-        }
-    }
     let galley = crate::elide::title_galley(
         ui.painter(),
         &shown,
@@ -159,6 +156,7 @@ fn title(ui: &Ui, state: &AppState, tab: TabId, font: &FontId) -> Title {
         tab,
         name,
         unsaved,
+        stuck,
         shared,
         galley,
         width,
@@ -543,6 +541,7 @@ impl Dock {
         resp.widget_info(|| {
             let mut label = match view {
                 Some(_) => fill(tr("{view} panel"), &[("view", &t.name)]),
+                None if t.stuck => fill(tr("{title}, not saved any more"), &[("title", &t.name)]),
                 None if t.unsaved => format!("{} (unsaved)", t.name),
                 None => t.name.clone(),
             };
@@ -788,13 +787,21 @@ fn tab_tip(resp: &egui::Response, state: &AppState, i: usize) {
     if t.is_empty() {
         return;
     }
+    let stuck = |ui: &mut Ui| {
+        if let Some(why) = state.docs.get(&t.path).and_then(crate::command::stuck_text) {
+            ui.label(why);
+        }
+    };
     if state.tabs.is_untitled(&t.path) {
-        resp.clone()
-            .on_hover_text(tr("Not saved to a folder yet (Ctrl+S)"));
+        resp.clone().on_hover_ui(|ui| {
+            ui.label(tr("Not saved to a folder yet (Ctrl+S)"));
+            stuck(ui);
+        });
         return;
     }
     resp.clone().on_hover_ui(|ui| {
         crate::theme::tip_label(ui, t.path.display().to_string());
+        stuck(ui);
         #[cfg(feature = "collab")]
         if let Some(tip) = crate::collab::tab_tip(state, &t.path) {
             ui.label(tip);

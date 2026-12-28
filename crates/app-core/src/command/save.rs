@@ -1,4 +1,6 @@
 use super::*;
+use crate::docs::Doc;
+use std::io;
 
 pub fn after_save<U>(state: &mut AppState<U>, path: &Path) {
     after_save_parts(
@@ -29,15 +31,107 @@ fn cannot_save(path: &Path, error: &str) -> String {
     )
 }
 
-fn save_failed(state: &mut CoreMut<'_>, path: &Path, error: &str) {
-    let msg = cannot_save(path, error);
-    if state.docs.get(path).is_some_and(|d| d.external_change) {
-        state.status.error(msg);
+pub fn stuck_text(d: &Doc) -> Option<String> {
+    let text = if !d.is_stuck() {
+        return None;
+    } else if d.deleted {
+        tr("{name} was deleted on disk and is not saved any more")
+    } else if d.external_change {
+        tr("{name} changed on disk and is not saved any more")
     } else {
-        state
-            .status
-            .error_with(msg, crate::tr_noop!("Retry"), Command::SaveAll);
+        return d.save_error.as_ref().map(|e| cannot_save(&d.path, e));
+    };
+    Some(fill(text, &[("name", &super::copy::name_of(&d.path))]))
+}
+
+pub fn tell_stuck<U>(state: &mut AppState<U>) {
+    if state.journal.pairing > 0 {
+        return;
     }
+    let mut news: Vec<(PathBuf, String)> = Vec::new();
+    for d in state.docs.iter_mut() {
+        let blocked = d.autosave_blocked();
+        if blocked && !d.told_stuck {
+            news.extend(stuck_text(d).map(|text| (d.path.clone(), text)));
+        }
+        d.told_stuck = blocked;
+    }
+    news.sort();
+    for (path, text) in news {
+        if state.tabs.active_path() == Some(path.as_path()) {
+            state.status.error(text);
+        } else {
+            let show = Command::OpenPath {
+                path: path.clone(),
+                new_tab: true,
+                line: None,
+            };
+            state.status.error_with(text, crate::tr_noop!("Show"), show);
+        }
+        state.status.about(path);
+    }
+    let docs = &state.docs;
+    let solved = |p: &Path| docs.get(p).is_some_and(|d| !d.is_stuck());
+    state.status.end(|m| m.note.as_deref().is_some_and(solved));
+}
+
+pub fn rescue<U>(state: &mut AppState<U>) -> String {
+    let state = &mut state.core_mut();
+    let unsaved = |d: &&Doc| {
+        let ours = !d.read_only && !d.kind.is_viewed() && !d.text.is_empty();
+        ours && (d.is_dirty() || d.deleted)
+    };
+    let notes = state.docs.iter().filter(unsaved);
+    let notes: Vec<_> = notes.map(|d| (d.path.clone(), d.text.clone())).collect();
+    let (mut kept, mut lost) = (Vec::new(), String::new());
+    for (path, text) in notes {
+        let to = state.next_untitled();
+        let dir = std::fs::create_dir_all(&state.tabs.untitled_dir);
+        match dir.and_then(|()| iron_sheets_core::textio::write_new(&to, text.as_bytes())) {
+            Ok(()) => kept.push(path),
+            Err(e) => {
+                lost.push('\n');
+                lost.push_str(&cannot_save(&path, &e.to_string()));
+            }
+        }
+    }
+    let mut message = String::new();
+    if !kept.is_empty() {
+        message.push_str(tr(
+            "Unsaved text is kept as untitled notes, offered at the next start:",
+        ));
+        add_names(state, &mut message, kept.iter());
+    }
+    message + &lost
+}
+
+pub(super) fn needs_another_place(error: &io::Error, windows: bool) -> bool {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => !windows || error.raw_os_error().is_none(),
+        io::ErrorKind::ReadOnlyFilesystem => true,
+        _ => false,
+    }
+}
+
+fn save_failed(state: &mut CoreMut<'_>, path: &Path, error: &io::Error) {
+    let msg = cannot_save(path, &error.to_string());
+    if let Some(d) = state.docs.get_mut(path).filter(|d| d.external_change) {
+        d.told_stuck = true;
+        state.status.error(msg);
+        state.status.about(path.to_path_buf());
+        return;
+    }
+    let (label, cmd) = if needs_another_place(error, cfg!(windows)) {
+        let save_as = Command::SaveAs {
+            path: path.to_path_buf(),
+            after: AfterSave::Nothing,
+        };
+        (crate::tr_noop!("Save as..."), save_as)
+    } else {
+        (crate::tr_noop!("Retry"), Command::SaveAll)
+    };
+    state.status.error_with(msg, label, cmd);
+    state.status.about(path.to_path_buf());
 }
 
 pub fn save_path<U>(state: &mut AppState<U>, path: &Path, announce: bool) -> bool {
@@ -59,7 +153,7 @@ pub(super) fn save_path_inner(state: &mut CoreMut<'_>, path: &Path, announce: bo
         }
         Ok(false) => true,
         Err(e) => {
-            save_failed(state, path, &e.to_string());
+            save_failed(state, path, &e);
             false
         }
     }
@@ -189,7 +283,11 @@ pub(super) fn poll_saves_inner(state: &mut CoreMut<'_>) {
                 }
             }
             Some(e) => {
-                save_failed(state, &f.path, &e);
+                let conflict = |d: &Doc| d.external_change;
+                let known = f.repeated || state.docs.get(&f.path).is_some_and(conflict);
+                if f.announce || f.reopen || !known {
+                    save_failed(state, &f.path, &e);
+                }
                 if f.reopen {
                     state.commands.push(Command::OpenPath {
                         path: f.path,
@@ -306,12 +404,7 @@ fn write_copy(state: &mut CoreMut<'_>, from: &Path, to: &Path) -> bool {
         return false;
     }
     let bytes = iron_sheets_core::textio::encode_text(&doc.text, doc.line_ending, doc.bom);
-    let made = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(to)
-        .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes));
-    if let Err(e) = made {
+    if let Err(e) = iron_sheets_core::textio::write_new(to, &bytes) {
         state.status.error(cannot_save(to, &e.to_string()));
         return false;
     }
@@ -408,6 +501,8 @@ pub(super) fn save_untitled_as(state: &mut CoreMut<'_>, from: &Path, to: &Path, 
         d.indexed_version = d.version;
         d.disk_mtime = std::fs::metadata(to).and_then(|m| m.modified()).ok();
         d.save_error = None;
+        d.external_change = false;
+        d.deleted = false;
     }
     let dir = parent_of(to);
     state.tree.invalidate(&dir);
@@ -466,7 +561,10 @@ pub(super) fn prompt_save_as(
 ) {
     let untitled = state.tabs.is_untitled(&path);
     if !untitled && !state.tabs.is_open(&path) {
-        return;
+        if state.docs.get(&path).is_none() {
+            return;
+        }
+        open_path(state, path.clone(), true, None);
     }
     let want = state
         .tabs
@@ -601,10 +699,10 @@ pub(super) fn save_again(state: &mut CoreMut<'_>, p: &Path) {
 }
 
 pub(super) fn keep_mine(state: &mut CoreMut<'_>, p: &Path) {
-    state.docs.cancel_reload(p);
-    if let Some(d) = state.docs.get_mut(p) {
-        d.external_change = false;
-        d.disk_mtime = std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    if state.docs.get(p).is_some_and(|d| d.external_change) {
+        state.docs.keep_mine(p, state.waker.clone());
+    } else {
+        state.status.info(tr("This note did not change on disk"));
     }
 }
 
@@ -637,6 +735,35 @@ fn add_names<'a>(
     if notes.next().is_some() {
         message.push_str("\n…");
     }
+}
+
+fn cannot_save_now(state: &mut CoreMut<'_>, path: &Path) -> bool {
+    !save_path_inner(state, path, false) || state.docs.get(path).is_some_and(Doc::is_dirty)
+}
+
+pub(super) fn cannot_save_below(state: &mut CoreMut<'_>, path: &Path) -> bool {
+    let ours = |d: &&mut Doc| d.path.starts_with(path) && !d.read_only && !d.kind.is_viewed();
+    for d in state.docs.iter_mut().filter(ours) {
+        d.mark_unsaved_if_clean_when_deleted();
+    }
+    let mut unsaved = state.docs.dirty_paths();
+    unsaved.retain(|p| p.starts_with(path));
+    unsaved.retain(|p| cannot_save_now(state, p));
+    unsaved.sort();
+    let Some(first) = unsaved.first() else {
+        return false;
+    };
+    let mut message = tr("These notes could not be saved. Save your text under another name before moving them to the trash?").to_string();
+    add_names(state, &mut message, unsaved.iter());
+    state.dialogs.current = Some(Dialog::Unsaved {
+        message,
+        save: vec![Command::SaveAs {
+            path: first.clone(),
+            after: AfterSave::Nothing,
+        }],
+        discard: vec![Command::TrashUnsaved(path.to_path_buf())],
+    });
+    true
 }
 
 fn is_stuck(docs: &DocStore, path: &Path) -> bool {
@@ -678,7 +805,12 @@ pub(super) fn ask_unsaved(
 
 pub(super) fn quit(state: &mut CoreMut<'_>) {
     state.instance.save_told = false;
-    super::copy::finish_copies(state);
+    if state.config.autosave {
+        save_all_inner(state);
+    }
+    if !super::copy::wait_for_jobs(state, Command::Quit) {
+        return;
+    }
     if state.config.autosave {
         save_all_inner(state);
     }
@@ -689,7 +821,7 @@ pub(super) fn quit(state: &mut CoreMut<'_>) {
         let loaded: Vec<PathBuf> = state.docs.iter().map(|d| d.path.clone()).collect();
         at_risk = loaded
             .into_iter()
-            .filter(|p| state.tabs.is_untitled(p) && !save_path_inner(state, p, false))
+            .filter(|p| state.tabs.is_untitled(p) && cannot_save_now(state, p))
             .collect();
     }
     let dirty = state.docs.dirty_paths();
@@ -750,6 +882,9 @@ pub(super) fn quit(state: &mut CoreMut<'_>) {
 }
 
 pub(super) fn quit_now(state: &mut CoreMut<'_>, platform: &mut dyn Platform) {
+    if !super::copy::wait_for_jobs(state, Command::QuitNow) {
+        return;
+    }
     if !state.instance.save_told && !state.flush_session() {
         state.instance.save_told = true;
         super::workspace::ask_unstored(state, tr("Quit anyway"), Command::QuitNow);
@@ -757,7 +892,6 @@ pub(super) fn quit_now(state: &mut CoreMut<'_>, platform: &mut dyn Platform) {
     }
     state.docs.drop_chains();
     state.docs.flush();
-    super::copy::finish_copies(state);
     if !session_kept(state) {
         for i in (0..state.tabs.tabs.len()).rev() {
             if state.tabs.is_untitled(&state.tabs.tabs[i].path) {

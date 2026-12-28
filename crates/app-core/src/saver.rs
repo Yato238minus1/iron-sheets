@@ -1,5 +1,6 @@
 use crate::platform::Waker;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
+use iron_sheets_core::instance::{locked, save_lock};
 use iron_sheets_core::textio::{self, LineEnding};
 use iron_sheets_core::untitled::remove_empty;
 use std::cell::Cell;
@@ -17,7 +18,7 @@ pub(crate) struct SaveJob {
     pub mkdir: bool,
     pub remove: bool,
     pub expect: Option<Expect>,
-    pub lock: Option<Box<Path>>,
+    pub locks: Option<Box<Path>>,
     pub hist: Option<Box<crate::undo_store::HistJob>>,
 }
 
@@ -60,8 +61,8 @@ pub(crate) fn hash_text(s: &str) -> u64 {
 }
 
 fn write(job: &SaveJob, conflict: &Cell<bool>) -> io::Result<Option<SystemTime>> {
-    let check = || {
-        conflict.set(job.expect.is_some_and(|e| e.changed(&job.path)));
+    let check = |file: &Path| {
+        conflict.set(job.expect.is_some_and(|e| e.changed(file)));
         if conflict.get() {
             return Err(io::Error::other(crate::i18n::tr(
                 "the file was changed by another program",
@@ -85,8 +86,11 @@ fn write(job: &SaveJob, conflict: &Cell<bool>) -> io::Result<Option<SystemTime>>
 
 pub(crate) fn run(job: SaveJob) -> SaveDone {
     let conflict = Cell::new(false);
-    let result = match &job.lock {
-        Some(l) => iron_sheets_core::instance::locked(l, || write(&job, &conflict)),
+    let result = match &job.locks {
+        Some(dir) => {
+            let file = textio::follow_links(&job.path).unwrap_or_else(|_| job.path.clone());
+            locked(&save_lock(dir, &file), || write(&job, &conflict))
+        }
         None => write(&job, &conflict),
     };
     let hist_error = match (&job.hist, &result) {
@@ -113,7 +117,7 @@ pub(crate) enum Job {
 
 pub(crate) enum Done {
     Saved(SaveDone),
-    Checked(PathBuf, Option<SystemTime>, bool),
+    Checked(PathBuf, io::Result<SystemTime>, bool),
 }
 
 #[derive(Default)]
@@ -153,7 +157,7 @@ impl Saver {
                         let done = match job {
                             Job::Save(j) => Done::Saved(run(j)),
                             Job::Check(p, expect) => {
-                                let m = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+                                let m = std::fs::metadata(&p).and_then(|m| m.modified());
                                 let changed = expect.is_none_or(|e| e.changed(&p));
                                 Done::Checked(p, m, changed)
                             }
@@ -201,19 +205,22 @@ mod tests {
     #[test]
     fn of_two_windows_that_save_at_once_one_wins_and_one_is_told() {
         let t = tempfile::tempdir().unwrap();
-        let p = t.path().join("n.md");
+        let (p, locks) = (t.path().join("n.md"), t.path().join("locks"));
+        let other = t.path().join(if cfg!(unix) { "link.md" } else { "n.md" });
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("n.md", &other).unwrap();
         for _ in 0..40 {
             std::fs::write(&p, "base").unwrap();
             let gate = std::sync::Barrier::new(2);
-            let save = |text: &str| {
+            let save = |path: &Path, text: &str| {
                 let job = SaveJob {
                     expect: Some(Expect {
                         mtime: None,
                         len: 4,
                         hash: hash_text("base"),
                     }),
-                    lock: Some(t.path().join("lock").into()),
-                    path: p.clone(),
+                    locks: Some(locks.as_path().into()),
+                    path: path.into(),
                     text: text.into(),
                     ending: LineEnding::Lf,
                     bom: false,
@@ -226,14 +233,16 @@ mod tests {
                 run(job)
             };
             let (a, b) = std::thread::scope(|s| {
-                let a = s.spawn(|| save("one"));
-                let b = s.spawn(|| save("two"));
+                let a = s.spawn(|| save(&p, "one"));
+                let b = s.spawn(|| save(&other, "two"));
                 (a.join().unwrap(), b.join().unwrap())
             });
             assert!(a.conflict != b.conflict && a.result.is_ok() != b.result.is_ok());
             let kept = if b.conflict { "one" } else { "two" };
             assert_eq!(std::fs::read_to_string(&p).unwrap(), kept);
         }
+        let used = std::fs::read_dir(&locks).unwrap().count();
+        assert_eq!(used, 1, "a note and a link to it share their lock");
     }
 
     #[cfg(unix)]

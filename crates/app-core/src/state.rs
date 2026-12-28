@@ -121,11 +121,13 @@ pub struct StatusMsg {
     pub error: bool,
     pub until: Instant,
     pub action: Option<(&'static str, Command)>,
+    pub note: Option<PathBuf>,
 }
 
 #[derive(Default)]
 pub struct Status {
     pub msgs: Vec<StatusMsg>,
+    pub listed: bool,
 }
 
 fn notify_inner(
@@ -154,29 +156,61 @@ impl<U> AppState<U> {
 
 impl Status {
     pub fn info(&mut self, text: impl Into<String>) {
-        self.push(text.into(), false, 4);
+        self.push(text.into(), None, false, 4);
     }
 
     pub fn error(&mut self, text: impl Into<String>) {
-        self.push(text.into(), true, 8);
+        self.push(text.into(), None, true, 8);
     }
 
     pub fn error_with(&mut self, text: impl Into<String>, label: &'static str, cmd: Command) {
-        self.push(text.into(), true, 12);
-        if let Some(m) = self.msgs.last_mut() {
-            m.action = Some((label, cmd));
+        self.push(text.into(), Some((label, cmd)), true, 12);
+    }
+
+    pub fn error_once(&mut self, text: String) {
+        let now = Instant::now();
+        let told = |m: &StatusMsg| m.text == text && m.until + REMIND_AFTER > now;
+        if !self.msgs.iter().any(told) {
+            self.error(text);
         }
     }
 
-    fn push(&mut self, text: String, error: bool, secs: u64) {
+    fn push(
+        &mut self,
+        text: String,
+        action: Option<(&'static str, Command)>,
+        error: bool,
+        secs: u64,
+    ) {
+        let same = |m: &StatusMsg| {
+            (&m.text, m.error) == (&text, error)
+                && format!("{:?}", m.action) == format!("{action:?}")
+        };
+        if self.msgs.last().is_some_and(same) {
+            self.msgs.pop();
+        }
         self.msgs.push(StatusMsg {
             text,
             error,
             until: Instant::now() + Duration::from_secs(secs),
-            action: None,
+            action,
+            note: None,
         });
         if self.msgs.len() > 20 {
             self.msgs.remove(0);
+        }
+    }
+
+    pub fn about(&mut self, note: PathBuf) {
+        if let Some(m) = self.msgs.last_mut() {
+            m.note = Some(note);
+        }
+    }
+
+    pub fn end(&mut self, over: impl Fn(&StatusMsg) -> bool) {
+        let now = Instant::now();
+        for m in self.msgs.iter_mut().filter(|m| m.until > now && over(m)) {
+            m.until = now;
         }
     }
 
@@ -190,12 +224,8 @@ impl Status {
     }
 
     pub fn next_expiry(&self) -> Option<Duration> {
-        let now = Instant::now();
-        self.msgs
-            .iter()
-            .filter(|m| m.until > now)
-            .map(|m| m.until - now)
-            .max()
+        let until = self.current()?.until;
+        Some(until.saturating_duration_since(Instant::now()))
     }
 }
 
@@ -214,6 +244,7 @@ pub struct RemovedRoot {
 }
 
 const SAVE_RETRY: Duration = Duration::from_secs(30);
+const REMIND_AFTER: Duration = Duration::from_secs(600);
 
 pub struct AppOptions {
     pub dirs: AppDirs,
@@ -1223,7 +1254,17 @@ impl CoreMut<'_> {
         self.docs.flush();
         let drops = |c: &mut Command| matches!(c, Command::DropUntitled(_));
         self.commands.extend(self.after_saves.extract_if(.., drops));
+        self.status.msgs.clear();
+        if self
+            .after_saves
+            .iter()
+            .any(|c| matches!(c, Command::Move { .. } | Command::MoveMany { .. }))
+        {
+            self.status
+                .error(tr("Not moved: the workspace changed meanwhile"));
+        }
         self.after_saves.clear();
+        self.copies.trashed.clear();
         *self.pending_move = None;
         *self.docs = DocStore::new(untitled_dir.clone());
         self.docs.undo_gate = gate;
@@ -1262,6 +1303,12 @@ impl CoreMut<'_> {
         self.config.last_workspace = Some(self.workspace.name.clone());
         *self.config_dirty_at = Some(Instant::now());
         *self.session_sig = self.compute_session_sig();
+        self.check_remembered();
+    }
+
+    pub(crate) fn check_remembered(&mut self) {
+        let all = self.tabs.remembered().cloned().collect();
+        self.journal.check(all, self.waker);
     }
 
     pub(crate) fn start_runtime(&mut self) {
@@ -1339,14 +1386,7 @@ impl CoreMut<'_> {
             right: None,
             trees: Vec::new(),
         });
-        self.tabs.recent = self
-            .workspace
-            .session
-            .recent
-            .iter()
-            .filter(|p| p.exists())
-            .cloned()
-            .collect();
+        self.tabs.recent.clone_from(&self.workspace.session.recent);
         let kept = self.config.restore_session && !self.instance.session_elsewhere;
         let stored = kept.then(|| self.workspace.session.clone());
         let s = match (self.instance.parked.remove(&self.workspace.name), stored) {
@@ -1354,7 +1394,7 @@ impl CoreMut<'_> {
             (Some(s), None) | (None, Some(s)) => s,
             (None, None) => return,
         };
-        self.tabs.closed = s.closed.into_iter().filter(|c| c.path.exists()).collect();
+        self.tabs.closed = s.closed;
         let mut ids = Vec::with_capacity(s.tabs.len());
         for t in &s.tabs {
             if let Some(n) = iron_sheets_core::untitled::number_of(&self.tabs.untitled_dir, &t.path)
@@ -1421,7 +1461,7 @@ impl CoreMut<'_> {
         self.tabs.ensure_one();
     }
 
-    fn next_untitled(&mut self) -> PathBuf {
+    pub(crate) fn next_untitled(&mut self) -> PathBuf {
         let dir = &self.tabs.untitled_dir;
         let n = iron_sheets_core::untitled::next_number(dir, |n| {
             self.tabs
@@ -1639,7 +1679,7 @@ impl CoreMut<'_> {
             (*self.session_dirty_at, *self.config_dirty_at) = (at, at);
         }
         for e in errs {
-            self.status.error(e);
+            self.status.error_once(e);
         }
     }
 
@@ -1748,6 +1788,10 @@ impl<U> AppState<U> {
 
     pub fn load_workspace(&mut self, ws: Workspace) {
         self.core_mut().load_workspace(ws);
+    }
+
+    pub fn check_remembered(&mut self) {
+        self.core_mut().check_remembered();
     }
 
     pub fn start_runtime(&mut self) {
@@ -1921,6 +1965,59 @@ mod tests {
         assert_eq!(SidebarView::Search.tab_id(), SidebarView::TAB_BASE + 1);
         assert_eq!(SidebarView::from_tab_id(7), None);
         assert_eq!(SidebarView::from_tab_id(u64::MAX), None);
+    }
+
+    #[test]
+    fn a_newer_info_shows_for_its_time_and_then_the_error_again() {
+        let mut s = Status::default();
+        s.error_with("Cannot open a.md", "Retry", Command::About);
+        s.error("Cannot copy b.png");
+        for _ in 0..30 {
+            s.info("Saved");
+        }
+        assert_eq!(s.current().unwrap().text, "Saved");
+        assert!(s.next_expiry().unwrap() <= Duration::from_secs(4));
+        s.msgs.last_mut().unwrap().until = Instant::now();
+        assert_eq!(s.current().unwrap().text, "Cannot copy b.png");
+        let left = s.next_expiry().unwrap();
+        assert!(
+            left > Duration::from_secs(6) && left <= Duration::from_secs(8),
+            "looked at again when the shown error ends: {left:?}"
+        );
+        for m in s.msgs.iter_mut().filter(|m| m.error) {
+            m.until = Instant::now();
+        }
+        assert!(s.current().is_none());
+        let texts = |s: &Status| s.msgs.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            texts(&s),
+            ["Cannot open a.md", "Cannot copy b.png", "Saved"]
+        );
+        for file in ["a", "a", "b"] {
+            let show = Command::RevealInFileManager(file.into());
+            s.error_with("Cannot move: denied", "Show", show);
+        }
+        assert_eq!(texts(&s).len(), 5, "equal only with the same action");
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_written_is_told_once_not_at_every_retry() {
+        let (_d, mut st) = crate::test_support::state_with(&[]);
+        st.save_config_now();
+        let file = st.dirs.config.join("config.json");
+        let mut only = std::fs::metadata(&file).unwrap().permissions();
+        only.set_readonly(true);
+        std::fs::set_permissions(&file, only).unwrap();
+        st.config.tab_width += 1;
+        for _ in 0..3 {
+            st.touch_config();
+            st.core_mut().save_config_async();
+            st.wait_persist_idle();
+            st.poll_persist();
+            assert!(st.config_dirty_at.is_some(), "tried again later");
+        }
+        let told = |m: &&StatusMsg| m.error && m.text.contains("read-only file");
+        assert_eq!(st.status.msgs.iter().filter(told).count(), 1);
     }
 
     #[test]
@@ -2360,8 +2457,15 @@ mod tests {
         );
         drop(st);
         std::fs::remove_file(&a).unwrap();
-        let st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
-        assert_eq!(st.tabs.recent, vec![b]);
+        let mut st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        assert_eq!(st.tabs.recent.len(), 2, "no wait for the disk at the start");
+        st.check_remembered();
+        let t = Instant::now();
+        while st.tabs.recent.len() == 2 && t.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
+            crate::change_history::poll(&mut st);
+        }
+        assert_eq!(st.tabs.recent, vec![b], "a deleted note leaves the list");
     }
 
     #[test]

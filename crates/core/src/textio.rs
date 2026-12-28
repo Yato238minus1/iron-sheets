@@ -1,4 +1,5 @@
 use std::fmt;
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -73,7 +74,7 @@ fn initial_capacity(len: u64) -> usize {
 }
 
 pub fn load_text(path: &Path) -> io::Result<LoadedText> {
-    let mut file = std::fs::File::open(path)?;
+    let mut file = File::open(path)?;
     let meta = file.metadata()?;
     let mtime = meta.modified().ok();
     let mut bytes = Vec::with_capacity(initial_capacity(meta.len()));
@@ -82,13 +83,13 @@ pub fn load_text(path: &Path) -> io::Result<LoadedText> {
 }
 
 pub fn load_text_bounded(path: &Path, max_bytes: u64) -> Result<LoadedText, BoundedLoadError> {
-    let file = std::fs::File::open(path)?;
+    let file = File::open(path)?;
     let meta = file.metadata()?;
     load_text_from_file_bounded(file, &meta, max_bytes)
 }
 
 pub fn load_text_from_file_bounded(
-    file: std::fs::File,
+    file: File,
     meta: &std::fs::Metadata,
     max_bytes: u64,
 ) -> Result<LoadedText, BoundedLoadError> {
@@ -189,50 +190,99 @@ pub fn save_text(
     ending: LineEnding,
     bom: bool,
 ) -> io::Result<Option<SystemTime>> {
-    write_checked(path, &encode_text(text, ending, bom), || Ok(()))
+    write_checked(path, &encode_text(text, ending, bom), |_| Ok(()))
 }
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+const MAX_LINKS: usize = 64;
+
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_checked(path, bytes, || Ok(())).map(drop)
+    write_checked(path, bytes, |_| Ok(())).map(drop)
 }
 
 pub fn write_checked(
     path: &Path,
     bytes: &[u8],
-    check: impl FnOnce() -> io::Result<()>,
+    check: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<Option<SystemTime>> {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()));
-    let res = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all().ok();
-        let mtime = f.metadata().and_then(|m| m.modified()).ok();
-        drop(f);
-        if let Ok(meta) = std::fs::metadata(path) {
-            let _ = std::fs::set_permissions(&tmp, meta.permissions());
-        }
-        check()?;
-        std::fs::rename(&tmp, path)?;
-        Ok(mtime)
-    })();
+    swap_in(path, bytes, check, File::sync_all)
+}
+
+pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    create(path, bytes, File::sync_all).map(drop)
+}
+
+pub fn follow_links(path: &Path) -> io::Result<PathBuf> {
+    let mut at = path.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        let Ok(to) = std::fs::read_link(&at) else {
+            return Ok(at);
+        };
+        at = at.parent().unwrap_or(Path::new("")).join(to);
+    }
+    Err(io::Error::other("too many symbolic links"))
+}
+
+pub(crate) fn cannot_flush(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+    ) || (cfg!(windows) && matches!(e.raw_os_error(), Some(1 | 50)))
+}
+
+fn create(
+    path: &Path,
+    bytes: &[u8],
+    sync: impl FnOnce(&File) -> io::Result<()>,
+) -> io::Result<Option<SystemTime>> {
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let res = f.write_all(bytes).and_then(|()| match sync(&f) {
+        Err(e) if !cannot_flush(&e) => Err(e),
+        _ => Ok(f.metadata().and_then(|m| m.modified()).ok()),
+    });
+    drop(f);
     if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(path);
     }
     res
+}
+
+fn swap_in(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce(&Path) -> io::Result<()>,
+    sync: impl FnOnce(&File) -> io::Result<()>,
+) -> io::Result<Option<SystemTime>> {
+    let path = &follow_links(path)?;
+    let old = std::fs::metadata(path).ok();
+    if old.as_ref().is_some_and(|m| !m.is_file()) {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let old = old.map(|m| m.permissions());
+    if old.as_ref().is_some_and(std::fs::Permissions::readonly) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "read-only file",
+        ));
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name: String = name.chars().take(40).collect();
+    let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
+    let mtime = create(&tmp, bytes, sync)?;
+    if let Some(p) = old {
+        let _ = std::fs::set_permissions(&tmp, p);
+    }
+    check(path)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
+    Ok(mtime)
 }
 
 pub fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
@@ -311,15 +361,118 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let p = t.path().join("a.md");
         std::fs::write(&p, "old").unwrap();
-        let r = write_checked(&p, b"mine", || {
+        let r = write_checked(&p, b"mine", |_| {
             std::fs::write(&p, "theirs").unwrap();
             Err(io::Error::other("changed"))
         });
         assert!(r.is_err());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "theirs");
         assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
-        let m = write_checked(&p, b"mine", || Ok(())).unwrap();
+        let m = write_checked(&p, b"mine", |_| Ok(())).unwrap();
         assert_eq!(m, std::fs::metadata(&p).unwrap().modified().ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_goes_through_links_to_the_real_file() {
+        use std::os::unix::fs::symlink;
+        let t = tempfile::tempdir().unwrap();
+        let (notes, shared) = (t.path().join("notes"), t.path().join("shared"));
+        std::fs::create_dir(&notes).unwrap();
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::write(shared.join("todo.md"), "old").unwrap();
+        symlink("../shared/todo.md", notes.join("link.md")).unwrap();
+        symlink(notes.join("link.md"), notes.join("chain.md")).unwrap();
+        symlink("../shared/new.md", notes.join("dangling.md")).unwrap();
+        for (link, real) in [
+            ("link.md", "todo.md"),
+            ("chain.md", "todo.md"),
+            ("dangling.md", "new.md"),
+        ] {
+            let p = notes.join(link);
+            let m = write_checked(&p, link.as_bytes(), |real_file| {
+                assert!(!real_file.is_symlink() && real_file.ends_with(real));
+                Ok(())
+            })
+            .unwrap();
+            assert!(std::fs::symlink_metadata(&p).unwrap().is_symlink());
+            assert_eq!(std::fs::read_to_string(shared.join(real)).unwrap(), link);
+            assert_eq!(m, std::fs::metadata(&p).unwrap().modified().ok());
+        }
+        let count = |d: &Path| std::fs::read_dir(d).unwrap().count();
+        assert_eq!((count(&notes), count(&shared)), (3, 2), "no temp files");
+        symlink("b.md", notes.join("a.md")).unwrap();
+        symlink("a.md", notes.join("b.md")).unwrap();
+        assert!(save_text(&notes.join("a.md"), "x", LineEnding::Lf, false).is_err());
+        assert!(
+            ["a.md", "b.md"]
+                .iter()
+                .all(|n| notes.join(n).symlink_metadata().unwrap().is_symlink()),
+            "a loop is refused, not replaced"
+        );
+    }
+
+    #[test]
+    fn a_read_only_file_is_refused_and_kept() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        std::fs::write(&p, "old").unwrap();
+        let mut only = std::fs::metadata(&p).unwrap().permissions();
+        only.set_readonly(true);
+        std::fs::set_permissions(&p, only).unwrap();
+        let e = save_text(&p, "new", LineEnding::Lf, false).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "old");
+        assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_failed_flush_keeps_the_old_file_unless_the_file_system_cannot_flush() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        let save = |e: io::Error| {
+            std::fs::write(&p, "old").unwrap();
+            let r = swap_in(&p, b"new", |_| Ok(()), |_| Err(e));
+            assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
+            (r.is_ok(), std::fs::read_to_string(&p).unwrap())
+        };
+        assert_eq!(
+            save(io::ErrorKind::StorageFull.into()),
+            (false, "old".into())
+        );
+        assert_eq!(
+            save(io::ErrorKind::Unsupported.into()),
+            (true, "new".into())
+        );
+        #[cfg(target_os = "linux")]
+        for (code, ok) in [
+            (5, false),
+            (28, false),
+            (122, false),
+            (22, true),
+            (38, true),
+            (95, true),
+        ] {
+            let text = if ok { "new" } else { "old" };
+            let e = io::Error::from_raw_os_error(code);
+            assert_eq!(save(e), (ok, text.into()), "os error {code}");
+        }
+        let copy = t.path().join("copy.md");
+        let full = |_: &File| Err(io::ErrorKind::StorageFull.into());
+        assert!(create(&copy, b"half", full).is_err());
+        assert!(!copy.exists(), "nothing is left behind");
+        write_new(&copy, b"whole").unwrap();
+        assert!(write_new(&copy, b"other").is_err());
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "whole");
+    }
+
+    #[test]
+    fn a_name_near_the_length_limit_saves() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join(format!("{}.md", "ä".repeat(125)));
+        std::fs::write(&p, "old").unwrap();
+        save_text(&p, "new", LineEnding::Lf, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
     }
 
     #[test]

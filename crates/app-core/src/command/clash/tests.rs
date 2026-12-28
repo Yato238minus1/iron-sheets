@@ -18,6 +18,7 @@ impl Platform for P {
 fn pump(st: &mut AppState, until: impl Fn(&AppState) -> bool) {
     let t = Instant::now();
     loop {
+        crate::command::poll_saves(st);
         crate::sidebar::moves::poll(st);
         poll_copies(st);
         crate::change_history::poll(st);
@@ -36,7 +37,10 @@ fn pump(st: &mut AppState, until: impl Fn(&AppState) -> bool) {
 fn run(st: &mut AppState, c: Command) {
     st.commands.push(c);
     let idle = |st: &AppState| {
-        st.commands.is_empty() && !st.has_pending_copies() && st.docs.reloading() == 0
+        st.commands.is_empty()
+            && st.after_saves.is_empty()
+            && !st.has_pending_copies()
+            && st.docs.reloading() == 0
     };
     pump(st, idle);
     pump(st, idle);
@@ -50,6 +54,20 @@ fn drag(st: &AppState, from: &str, to: &str) -> Command {
         dnd: true,
         over: Over::No,
     }
+}
+
+fn rename(st: &mut AppState, from: &str, name: &str) {
+    st.notice = None;
+    let action = PromptAction::Rename {
+        path: st.vault_path(from),
+    };
+    run(st, Command::PromptSubmit(action, name.into()));
+}
+
+fn undo(st: &mut AppState) {
+    let (_, undo) = st.notice.take().and_then(|n| n.action).expect("undo");
+    run(st, undo);
+    pump(st, |st| st.journal.restoring == 0);
 }
 
 fn copy(st: &AppState, paths: Vec<PathBuf>, dir: &str, how: CopyHow) -> Command {
@@ -72,7 +90,8 @@ fn press(st: &mut AppState, label: &str, always: bool) {
     else {
         panic!("no question");
     };
-    let (_, ok_remember, alts) = dont_ask.expect("remembers");
+    let (_, ok_remember, mut alts) = dont_ask.unwrap_or_default();
+    alts.resize(alt.len(), Vec::new());
     let mut buttons = vec![(ok_label, on_ok, ok_remember)];
     buttons.extend(alt.into_iter().zip(alts).map(|((l, c), r)| (l, c, r)));
     buttons.extend(link.map(|(l, c)| (l, c, Vec::new())));
@@ -134,6 +153,80 @@ fn a_move_onto_a_taken_name_asks_and_can_keep_both() {
     pump(&mut st, |st| st.notice.is_some());
     assert!(!asked(&st), "the choice was remembered");
     assert_eq!(read(&st, "d/a (3).md"), "third");
+}
+
+#[test]
+fn a_rename_onto_a_taken_name_asks_like_a_drag_and_can_be_undone() {
+    let (_t, mut st) = state_with(&[("a.md", "new"), ("b.md", "old"), ("x.md", "[n](a.md)")]);
+    st.config.update_links = iron_sheets_core::config::UpdateLinks::Always;
+    let files = |st: &AppState| ["a.md", "b.md", "b (2).md", "x.md"].map(|n| read(st, n));
+    let before = ["new", "old", "-", "[n](a.md)"];
+    rename(&mut st, "a.md", "b");
+    assert_eq!(labels(&st), ["Keep both", "Replace", "Rename"]);
+    assert_eq!(files(&st), before);
+    press(&mut st, "Keep both", false);
+    pump(&mut st, |st| st.notice.is_some());
+    assert_eq!(files(&st), ["-", "old", "new", "[n](b%20%282%29.md)"]);
+    let told = st.notice.as_ref().map(|n| n.text.clone());
+    assert_eq!(
+        told.as_deref(),
+        Some("Renamed a.md to b (2).md. Updated 1 link in 1 note")
+    );
+    let indexed = |st: &AppState| assert!(st.indexer.wait_idle(Duration::from_secs(10)));
+    indexed(&st);
+    undo(&mut st);
+    pump(&mut st, |st| st.notice.is_some());
+    assert_eq!(files(&st), before);
+    indexed(&st);
+    rename(&mut st, "a.md", "b");
+    press(&mut st, "Replace", false);
+    pump(&mut st, |st| st.notice.is_some());
+    assert_eq!(files(&st), ["-", "new", "-", "[n](b.md)"]);
+    indexed(&st);
+    undo(&mut st);
+    pump(&mut st, |st| read(st, "b.md") == "old");
+    assert_eq!(files(&st), before);
+}
+
+#[test]
+fn a_rename_and_its_undo_ask_even_when_an_answer_is_remembered() {
+    let (_t, mut st) = state_with(&[("a.md", "new"), ("b.md", "old")]);
+    st.config.name_conflict = NameConflict::Replace;
+    rename(&mut st, "a.md", "b");
+    assert_eq!(labels(&st), ["Keep both", "Replace", "Rename"]);
+    let Some(Dialog::Confirm { dont_ask, .. }) = st.dialogs.current.take() else {
+        panic!("asks");
+    };
+    assert!(dont_ask.is_none(), "nothing to remember here");
+    assert_eq!(
+        (read(&st, "a.md"), read(&st, "b.md")),
+        ("new".into(), "old".into())
+    );
+    rename(&mut st, "a.md", "c");
+    std::fs::write(st.vault_path("a.md"), "made meanwhile").unwrap();
+    undo(&mut st);
+    assert!(asked(&st));
+    assert_eq!(read(&st, "a.md"), "made meanwhile");
+}
+
+#[test]
+fn a_rename_that_only_changes_the_case_asks_nothing() {
+    let (_t, mut st) = state_with(&[("a.md", "one")]);
+    rename(&mut st, "a.md", "A");
+    assert!(!asked(&st));
+    assert_eq!(
+        (read(&st, "a.md"), read(&st, "A.md")),
+        ("-".into(), "one".into())
+    );
+    #[cfg(unix)]
+    {
+        std::fs::hard_link(st.vault_path("A.md"), st.vault_path("same.md")).unwrap();
+        rename(&mut st, "A.md", "same");
+        assert!(
+            st.status.current().is_some_and(|m| m.error),
+            "not swallowed"
+        );
+    }
 }
 
 #[test]
@@ -442,6 +535,46 @@ fn large(files: &[(&str, &str)]) -> (tempfile::TempDir, AppState) {
     let mut all = files.to_vec();
     all.extend(many.iter().map(|n| (n.as_str(), "")));
     state_with(&all)
+}
+
+#[test]
+fn two_replacing_moves_never_use_a_plan_from_before_the_other() {
+    let (_t, mut st) = state_with(&[
+        ("a/x.md", "[[a/y]]"),
+        ("a/y.md", "[[a/x]]"),
+        ("b/x.md", "old"),
+        ("b/y.md", "old"),
+    ]);
+    st.config.update_links = iron_sheets_core::config::UpdateLinks::Always;
+    let c = tree_drag(&st, &["a/x.md", "a/y.md"], "b");
+    st.commands.extend(c);
+    pump(&mut st, asked);
+    press(&mut st, "Replace", false);
+    while !st.commands.is_empty() {
+        for c in std::mem::take(&mut st.commands) {
+            assert!(execute(&mut st, &mut P, c).is_none());
+        }
+    }
+    let first = st.relink_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let late = st.relink_rx.recv_timeout(Duration::from_millis(200)).ok();
+    let _ = st.relink_tx.send(first);
+    let left = |st: &AppState| {
+        let there = |p: &&str| st.vault_path(p).exists();
+        ["a/x.md", "a/y.md"].iter().filter(|p| there(p)).count()
+    };
+    if let Some(late) = late {
+        pump(&mut st, |st| {
+            left(st) == 1 && !st.copies.relinking() && !st.copies.index_behind
+        });
+        let _ = st.relink_tx.send(late);
+    }
+    pump(&mut st, |st| {
+        left(st) == 0 && !st.copies.relinking() && st.copies.moving == 0
+    });
+    assert_eq!(
+        (read(&st, "b/x.md"), read(&st, "b/y.md")),
+        ("[[b/y]]".into(), "[[b/x]]".into())
+    );
 }
 
 #[test]

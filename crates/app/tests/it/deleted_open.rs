@@ -251,3 +251,260 @@ fn save_again_keeps_the_cue_when_the_write_fails() {
         "cue stays after a failed write"
     );
 }
+
+#[test]
+fn a_background_tab_shows_that_its_note_is_not_saved_any_more() {
+    let fx = Fx::new();
+    let mut opts = fx.opts(vec![fx.notes()]);
+    opts.config.autosave = false;
+    let mut h = harness(opts);
+    let [a, b] = ["Welcome.md", "Ideas.md"].map(|n| fx.notes().join(n));
+    for path in [&a, &b] {
+        h.state_mut()
+            .app()
+            .state
+            .commands
+            .push(iron_sheets::command::Command::OpenPath {
+                path: path.clone(),
+                new_tab: true,
+                line: None,
+            });
+        settle(&mut h);
+    }
+    let titles = |h: &egui_kittest::Harness<'static, Slot>| {
+        [
+            "Welcome.md",
+            "Welcome.md (unsaved)",
+            "Welcome.md, not saved any more",
+        ]
+        .map(|l| {
+            h.query_by_role_and_label(egui::accesskit::Role::Tab, l)
+                .is_some()
+        })
+    };
+    assert_eq!(titles(&h), [true, false, false]);
+    let docs = &mut h.state_mut().app().state.docs;
+    docs.get_mut(&a).expect("doc").apply_edit(0..0, "mine ");
+    h.step();
+    assert_eq!(titles(&h), [false, true, false]);
+    std::fs::write(&a, "# From the sync client\n").expect("write");
+    assert!(
+        steps(&mut h, |h| h
+            .state_mut()
+            .app()
+            .state
+            .docs
+            .get(&a)
+            .is_some_and(|d| d.external_change)),
+        "the conflict is noticed"
+    );
+    h.step();
+    assert_eq!(titles(&h), [false, false, true]);
+    let s = shot(&mut h, "not_saved_any_more");
+    eprintln!("screenshot {}", s.display());
+    h.get_by_label("Show").click();
+    settle(&mut h);
+    assert_eq!(
+        h.state_mut().app().state.tabs.active_path(),
+        Some(a.as_path())
+    );
+    h.get_by_label("Keep mine").click();
+    assert!(
+        steps(&mut h, |h| titles(h) == [false, true, false]),
+        "solved"
+    );
+}
+
+fn open_all(h: &mut egui_kittest::Harness<'static, Slot>, paths: &[&std::path::Path]) {
+    for p in paths {
+        let state = &mut h.state_mut().app().state;
+        state
+            .commands
+            .push(iron_sheets::command::Command::OpenPath {
+                path: p.to_path_buf(),
+                new_tab: true,
+                line: None,
+            });
+        settle(h);
+    }
+}
+
+#[test]
+fn open_notes_follow_a_rename_and_a_moved_folder_outside() {
+    let fx = Fx::new();
+    let mut opts = fx.opts(vec![fx.notes()]);
+    opts.config.autosave = false;
+    let mut h = harness(opts);
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(20));
+    let [note, plan] = ["Welcome.md", "Projects/Plan.md"].map(|n| fx.notes().join(n));
+    open_all(&mut h, &[&plan, &note]);
+    let docs = &mut h.state_mut().app().state.docs;
+    docs.get_mut(&note).expect("doc").apply_edit(0..0, "typed ");
+    let to = [
+        fx.notes().join("Start.md"),
+        fx.notes().join("Archive/Work/Plan.md"),
+    ];
+    std::fs::rename(&note, &to[0]).expect("rename outside");
+    std::fs::create_dir(fx.notes().join("Archive")).expect("mkdir");
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(50));
+        h.step();
+    }
+    std::fs::rename(fx.notes().join("Projects"), fx.notes().join("Archive/Work"))
+        .expect("move outside");
+    assert!(
+        steps(&mut h, |h| to.iter().all(|p| h
+            .state_mut()
+            .app()
+            .state
+            .docs
+            .get(p)
+            .is_some())),
+        "the open notes are followed"
+    );
+    let state = &mut h.state_mut().app().state;
+    assert!(to.iter().all(|p| state.tabs.is_open(p)));
+    assert!(!state.tabs.is_open(&note) && !state.tabs.is_open(&plan));
+    assert!(state.docs.iter().all(|d| !d.deleted));
+    let told = |s: &iron_sheets::state::AppState| s.status.msgs.iter().any(|m| m.error);
+    assert!(!told(state), "nothing is called deleted");
+    assert!(state.docs.get(&to[0]).expect("doc").is_dirty());
+    state.commands.push(iron_sheets::command::Command::Save);
+    let first = to[0].clone();
+    assert!(
+        steps(&mut h, |_| std::fs::read_to_string(&first)
+            .is_ok_and(|t| t.starts_with("typed "))),
+        "saved under the new name"
+    );
+    assert!(!note.exists());
+}
+
+#[test]
+fn a_rescan_reads_open_notes_again_and_marks_missing_ones() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    let [a, b] = ["Welcome.md", "Projects/Plan.md"].map(|n| fx.notes().join(n));
+    open_all(&mut h, &[&a, &b]);
+    h.state_mut().app().state.watcher = None;
+    for (round, text) in ["from git", "from the menu"].into_iter().enumerate() {
+        std::thread::sleep(Duration::from_millis(30));
+        std::fs::write(&a, text).expect("write");
+        if round == 0 {
+            std::fs::remove_dir_all(fx.notes().join("Projects")).expect("remove");
+            iron_sheets::App::handle_fs(
+                &mut h.state_mut().app().state,
+                vec![iron_sheets_core::watch::FsEvent::Rescan],
+            );
+        } else {
+            let state = &mut h.state_mut().app().state;
+            state.commands.push(iron_sheets::command::Command::Rescan);
+        }
+        assert!(
+            steps(&mut h, |h| {
+                let docs = &h.state_mut().app().state.docs;
+                docs.get(&a).is_some_and(|d| d.text == text)
+                    && docs.get(&b).is_some_and(|d| d.deleted)
+            }),
+            "round {round}"
+        );
+    }
+}
+
+#[test]
+fn a_folder_removed_and_created_again_in_one_batch_keeps_its_notes() {
+    use iron_sheets_core::watch::FsEvent;
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.state_mut().app().state.watcher = None;
+    let dir = fx.notes().join("Projects");
+    let [back, gone] = ["back.md", "gone.md"].map(|n| dir.join(n));
+    for p in [&back, &gone] {
+        std::fs::write(p, "text\n").expect("write");
+    }
+    open_all(&mut h, &[&back, &gone]);
+    std::fs::remove_dir_all(&dir).expect("remove");
+    std::fs::create_dir(&dir).expect("mkdir");
+    std::fs::write(&back, "made anew\n").expect("write");
+    let state = &mut h.state_mut().app().state;
+    state.tabs.recent = vec![back.clone(), gone.clone()];
+    state.tabs.closed = vec![gone.clone().into(), back.clone().into()];
+    let evs = vec![FsEvent::Removed(gone.clone()), FsEvent::Removed(dir)];
+    iron_sheets::App::handle_fs(state, evs);
+    let deleted = |p| state.docs.get(p).map(|d| d.deleted);
+    assert_eq!((deleted(&back), deleted(&gone)), (Some(false), Some(true)));
+    assert!(
+        steps(&mut h, |h| h.state_mut().app().state.tabs.closed.len() == 1),
+        "the note that is gone leaves the closed tabs"
+    );
+    let read = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        let docs = &h.state_mut().app().state.docs;
+        docs.get(&back).is_some_and(|d| d.text == "made anew\n")
+    };
+    assert!(steps(&mut h, read), "the new content is read");
+    let tabs = &h.state_mut().app().state.tabs;
+    assert_eq!(tabs.closed[0].path, back);
+    assert!(tabs.recent.contains(&back));
+}
+
+#[test]
+fn a_panic_keeps_the_unsaved_text() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let fx = Fx::new();
+    let mut opts = fx.opts(vec![fx.notes()]);
+    opts.config.autosave = false;
+    let mut h = harness(opts);
+    let path = fx.notes().join("Welcome.md");
+    open_all(&mut h, &[&path]);
+    let mut app = h.state_mut().app.take().expect("app");
+    let doc = app.state.docs.get_mut(&path).expect("doc");
+    doc.apply_edit(0..0, "typed ");
+    let dir = app.state.tabs.untitled_dir.clone();
+    let frame = AssertUnwindSafe(move || {
+        let _running = app;
+        panic!("broken frame");
+    });
+    catch_unwind(frame).expect_err("still a panic");
+    let told = iron_sheets::app::take_rescued();
+    assert!(told.contains("Welcome.md"), "{told}");
+    let kept: Vec<_> = std::fs::read_dir(dir).expect("folder").flatten().collect();
+    assert_eq!(kept.len(), 1);
+    let text = std::fs::read_to_string(kept[0].path()).expect("read");
+    assert!(text.starts_with("typed "));
+    let on_disk = std::fs::read_to_string(&path).expect("read");
+    assert!(!on_disk.starts_with("typed "), "the file is left alone");
+}
+
+#[test]
+fn typing_without_a_pause_costs_one_write_per_interval() {
+    let fx = Fx::new();
+    let mut opts = fx.opts(vec![fx.notes()]);
+    opts.config.autosave = true;
+    opts.config.autosave_delay_ms = 60_000;
+    let path = fx.notes().join("Welcome.md");
+    std::fs::write(&path, "a line of text\n".repeat(400_000)).expect("write");
+    let mut h = harness(opts);
+    open_all(&mut h, &[&path]);
+    let long_ago = std::time::Instant::now()
+        .checked_sub(Duration::from_secs(120))
+        .expect("up for two minutes");
+    let mut typed = |text: &str| {
+        let docs = &mut h.state_mut().app().state.docs;
+        let doc = docs.get_mut(&path).expect("doc");
+        doc.apply_edit(0..0, text);
+        doc.unsaved_since = long_ago;
+        h.step();
+        h.state_mut().app().state.docs.is_saving(&path)
+    };
+    assert!(typed("first "), "the limit is over");
+    typed("second ");
+    let docs = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        !h.state_mut().app().state.docs.is_saving(&path)
+    };
+    assert!(steps(&mut h, docs), "written");
+    let on_disk = std::fs::read_to_string(&path).expect("read");
+    assert!(on_disk.starts_with("first "), "{}", &on_disk[..20]);
+}

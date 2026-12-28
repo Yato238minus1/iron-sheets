@@ -259,6 +259,37 @@ fn active_name(h: &mut H) -> Option<String> {
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
 }
 
+#[cfg(unix)]
+#[test]
+fn quitting_during_a_link_update_asks_and_goes_on_by_itself() {
+    let (fx, mut h) = setup();
+    let (reading, slow) = (fx.notes().join("Reading.md"), fx.notes().join("slow.md"));
+    let st = &mut h.state_mut().app().state;
+    st.watcher = None;
+    std::fs::write(&slow, "[[Reading]]").expect("write");
+    st.indexer.file_changed(slow.clone());
+    assert!(st.indexer.wait_idle(Duration::from_secs(10)));
+    std::fs::remove_file(&slow).expect("remove");
+    let fifo = std::process::Command::new("mkfifo").arg(&slow).status();
+    assert!(fifo.expect("mkfifo").success());
+    st.commands.push(Command::Move {
+        from: reading,
+        to: fx.notes().join("Later.md"),
+        links: Some(true),
+        dnd: false,
+        over: iron_sheets_app_core::sidebar::moves::Over::No,
+    });
+    st.commands.push(Command::Quit);
+    wait_for(&mut h, "the question", |h| {
+        h.query_by_label("Quit anyway").is_some()
+    });
+    settle(&mut h);
+    shot(&mut h, "quit_during_link_update");
+    assert!(!h.state_mut().app().state.quit_ok);
+    std::fs::write(&slow, "").expect("the update ends");
+    wait_for(&mut h, "the quit", |h| h.state_mut().app().state.quit_ok);
+}
+
 #[test]
 fn a_release_away_from_the_pressed_row_is_not_a_click() {
     let (fx, mut h) = setup();

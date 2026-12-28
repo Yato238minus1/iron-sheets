@@ -8,14 +8,14 @@ use iron_sheets_core::config::NameConflict;
 pub struct Clash {
     from: PathBuf,
     to: PathBuf,
-    moved: Option<Option<bool>>,
+    moved: Option<(Option<bool>, bool)>,
     files: bool,
     alone: bool,
     rename: bool,
 }
 
 impl Clash {
-    pub(crate) fn new(from: PathBuf, to: PathBuf, moved: Option<Option<bool>>) -> Clash {
+    pub(crate) fn new(from: PathBuf, to: PathBuf, moved: Option<(Option<bool>, bool)>) -> Clash {
         Clash {
             files: !from.is_dir() && !to.is_dir(),
             from,
@@ -25,6 +25,10 @@ impl Clash {
             rename: false,
         }
     }
+
+    fn remembers(&self) -> bool {
+        self.moved.is_none_or(|(_, dnd)| dnd)
+    }
 }
 
 fn go(state: &mut CoreMut<'_>, group: Vec<Clash>, over: &Over, how: CopyHow) {
@@ -32,11 +36,11 @@ fn go(state: &mut CoreMut<'_>, group: Vec<Clash>, over: &Over, how: CopyHow) {
     let mut dir = PathBuf::new();
     for c in group {
         match c.moved {
-            Some(links) => state.commands.push(Command::Move {
+            Some((links, dnd)) => state.commands.push(Command::Move {
                 from: c.from,
                 to: c.to,
                 links,
-                dnd: true,
+                dnd,
                 over: over.clone(),
             }),
             None => {
@@ -77,14 +81,15 @@ pub(super) fn poll(state: &mut CoreMut<'_>) {
             .into_iter()
             .partition(|c| {
                 let a = &group[0];
-                (c.files, c.alone, c.rename, c.to.parent())
-                    == (a.files, a.alone, a.rename, a.to.parent())
+                (c.files, c.alone, c.rename, c.remembers(), c.to.parent())
+                    == (a.files, a.alone, a.rename, a.remembers(), a.to.parent())
             });
         state.copies.clashes = rest;
         group.extend::<Vec<Clash>>(same);
     }
     match state.config.name_conflict {
         NameConflict::Ask => ask(state, group),
+        _ if !group[0].remembers() => ask(state, group),
         NameConflict::Replace if !group[0].files => ask(state, group),
         c => answer(state, group, Some(c)),
     }
@@ -134,6 +139,11 @@ fn ask(state: &mut CoreMut<'_>, group: Vec<Clash>) {
         choice(NameConflict::Rename),
         remember(NameConflict::Rename),
     );
+    if !group[0].remembers()
+        && let Some(Dialog::Confirm { dont_ask, .. }) = &mut state.dialogs.current
+    {
+        *dont_ask = None;
+    }
     if many {
         state.dialogs.set_link(
             tr("Decide for each one"),

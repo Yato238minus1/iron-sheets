@@ -6,7 +6,8 @@ use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_app_core::layout::Area;
 use iron_sheets_core::config::WindowGeom;
 use iron_sheets_core::watch::FsEvent;
-use std::path::PathBuf;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -73,6 +74,22 @@ pub struct App {
     md_shown: u64,
     zoom_last: f64,
     pending_anchor: Option<(ScrollAnchor, u8)>,
+}
+
+static RESCUED: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
+pub fn take_rescued() -> String {
+    std::mem::take(&mut *RESCUED.lock())
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let kept = catch_unwind(AssertUnwindSafe(|| command::rescue(&mut self.state)));
+            *RESCUED.lock() =
+                kept.unwrap_or_else(|_| tr("Unsaved text could not be kept.").to_string());
+        }
+    }
 }
 
 pub type Host = std::sync::Weak<parking_lot::Mutex<Option<App>>>;
@@ -215,7 +232,7 @@ impl App {
         }
     }
 
-    fn handle_fs(state: &mut AppState, evs: Vec<FsEvent>) {
+    pub fn handle_fs(state: &mut AppState, evs: Vec<FsEvent>) {
         state.modules.on_fs_event(&evs);
         #[cfg(feature = "typst")]
         state.ui.typst_preview.fs_changed();
@@ -228,6 +245,27 @@ impl App {
             state.ui.page_popup.fs_changed(path);
         }
         iron_sheets_app_core::change_history::on_fs(state, &evs);
+        let gone = evs.iter().filter_map(|ev| match ev {
+            FsEvent::Removed(p) => Some(p.as_path()),
+            _ => None,
+        });
+        let gone: rustc_hash::FxHashSet<&Path> = gone.collect();
+        if !gone.is_empty() {
+            let below = |p: &Path| p.ancestors().any(|a| gone.contains(a));
+            let mut back = Vec::new();
+            for d in state.docs.iter_mut().filter(|d| below(&d.path)) {
+                d.deleted = !d.path.exists();
+                if !d.deleted {
+                    back.push(d.path.clone());
+                }
+            }
+            for p in back {
+                state.docs.verify(&p);
+            }
+            let held = state.tabs.remembered().filter(|p| below(p));
+            let held = held.cloned().collect();
+            state.journal.check(held, &state.waker);
+        }
         for ev in evs {
             match &ev {
                 FsEvent::Rescan => {
@@ -236,6 +274,7 @@ impl App {
                     state.indexer.rescan();
                     state.tree.invalidate_all();
                     state.docs.prefetch.invalidate_all();
+                    state.docs.verify_all();
                 }
                 FsEvent::Changed(p) | FsEvent::Removed(p) => {
                     let removed = matches!(ev, FsEvent::Removed(_));
@@ -249,20 +288,11 @@ impl App {
                         state.tree.invalidate(parent);
                     }
                     state.tree.invalidate(&p);
-                    let open = state.docs.get(&p).is_some();
-                    let gone = (removed || open) && !p.exists();
-                    if let Some(d) = state.docs.get_mut(&p) {
-                        d.deleted = gone;
-                    }
-                    if removed && gone {
-                        state.tabs.forget(&p);
-                    }
                     #[cfg(feature = "collab")]
                     if !removed {
                         iron_sheets_app_core::collab::session::fs_changed(state, &p);
                     }
-                    if !removed && open {
-                        state.docs.set_waker(&state.waker);
+                    if !removed && state.docs.get(&p).is_some() {
                         state.docs.verify(&p);
                     }
                     if !state
@@ -291,16 +321,11 @@ impl App {
                 continue;
             }
             let el = now.saturating_duration_since(d.last_edit);
-            if st.config.autosave && !d.read_only && !d.autosave_blocked() {
-                let backoff = Duration::from_secs(5);
-                let since_fail = d.last_save_fail.map(|t| now.saturating_duration_since(t));
-                if let Some(sf) = since_fail.filter(|sf| *sf < backoff) {
-                    soonest(backoff.saturating_sub(sf));
-                } else if el >= delay {
-                    to_save.push(d.path.clone());
-                } else {
-                    soonest(delay.saturating_sub(el));
-                }
+            let may_save = st.config.autosave && !st.docs.is_saving(&d.path);
+            match d.autosave_wait(delay, now).filter(|_| may_save) {
+                Some(w) if w.is_zero() => to_save.push(d.path.clone()),
+                Some(w) => soonest(w),
+                None => {}
             }
             if d.indexed_version != d.version
                 && matches!(
@@ -384,6 +409,7 @@ impl App {
         let st = &mut self.state;
         st.ui.md_preview.rich.poll(&ctx, &mut st.status);
         self.run_commands(&ctx);
+        command::tell_stuck(&mut self.state);
         #[cfg(feature = "remote-images")]
         {
             let st = &mut self.state;
@@ -719,12 +745,14 @@ impl App {
             capture_anchor(st)
         };
         st.ui.dock.commands_ran |= !st.commands.is_empty();
+        let (mut quits, asked) = (false, st.dialogs.current.is_some());
         for _ in 0..8 {
             if st.commands.is_empty() {
                 break;
             }
             let mut platform = crate::platform_egui::EguiPlatform::new(ctx, st.waker.clone());
             for c in std::mem::take(&mut st.commands) {
+                quits |= matches!(c, Command::Quit | Command::QuitNow);
                 if matches!(c, Command::OpenSettings | Command::OpenSettingsAt(_))
                     && st.settings.open
                 {
@@ -746,6 +774,10 @@ impl App {
                 }
                 command::execute(st, &mut platform, c);
             }
+        }
+        let asks = quits && !asked && st.dialogs.current.is_some();
+        if asks && st.ui.dock.in_own_window() && !ctx.embed_viewports() {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
         }
         crate::menu::remember_focus(ctx, st);
         st.ui.editor.commands_ran();
@@ -874,6 +906,7 @@ impl App {
             st.ui.git_dialogs = gd;
             crate::git_hunk::show(ctx, st);
         }
+        statusbar::recent_messages(ctx, st);
         dialogs::show(ctx, &mut st.dialogs, &mut st.commands);
         crate::regex_help::show(ctx, &mut st.ui.regex_help);
         #[cfg(all(feature = "excalidraw", feature = "typst"))]
@@ -1440,6 +1473,7 @@ impl App {
             #[cfg(feature = "updater")]
             iron_sheets_app_core::update::on_start(&mut self.state);
             iron_sheets_app_core::instances::check_idle_notes(&mut self.state);
+            self.state.check_remembered();
         }
         let failed = self.state.indexer.status().failed;
         if failed && !self.index_failed {
@@ -1553,8 +1587,13 @@ impl App {
         crate::settings::reclaim(&mut self.state);
         let st = &mut self.state;
         crate::settings::commit_text_edits(st);
-        if st.config.autosave {
-            command::save_all(st);
+        for wait in [true, false] {
+            if st.config.autosave {
+                command::save_all(st);
+            }
+            if wait {
+                command::finish_jobs(st);
+            }
         }
         st.docs.flush();
         st.flush_session();
