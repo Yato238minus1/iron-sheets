@@ -640,11 +640,11 @@ fn recompute_tops(dv: &mut DocView, doc: &Document, size: f32) {
         if !fold_hidden(&doc.blocks[i], dv.folds.get(i).copied().flatten()) && !is_hidden(dv, i) {
             y += gap_at(doc, i, size, dv.ppp);
         }
-        y = y.round_to_pixels(dv.ppp);
+        y = on_pixel(y, dv.ppp);
         dv.tops.push(y);
         y += dv.heights[i];
     }
-    dv.total = y.round_to_pixels(dv.ppp) + BOTTOM_PAD + dv.end_pad;
+    dv.total = on_pixel(y, dv.ppp) + BOTTOM_PAD + dv.end_pad;
     dv.map_dirty = true;
     dv.tops_dirty = false;
     dv.urgent = false;

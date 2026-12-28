@@ -11,7 +11,6 @@ use crate::services::{
     CodeHighlighter, CodeHl, CodeRun, MATH_SOURCE_LIMIT, MathBitmap, MathRenderer, MathResult,
 };
 use crate::theme::{PreviewLigatureMode, PreviewStyle, families};
-use egui::emath::GuiRounding as _;
 use egui::epaint::text::Galley;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Color32, Context, FontFamily, FontId, Pos2, Rect, Stroke, Vec2, pos2, vec2};
@@ -3337,7 +3336,12 @@ pub fn gap_at(doc: &Document, i: usize, size: f32, ppp: f32) -> f32 {
     } else {
         sp
     };
-    gap(sp, size).round_to_pixels(ppp)
+    on_pixel(gap(sp, size), ppp)
+}
+
+pub fn on_pixel(y: f32, ppp: f32) -> f32 {
+    debug_assert!(y >= 0.0);
+    (f64::from(y * ppp) + 0.5) as i64 as f32 / ppp
 }
 
 #[cfg(test)]
@@ -3491,6 +3495,17 @@ pub(super) mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn on_pixel_rounds_like_egui() {
+        use egui::emath::GuiRounding as _;
+        for ppp in [1.0, 1.25, 1.5, 2.0, 2.75] {
+            for i in 0..200_000 {
+                let y = i as f32 * 97.37;
+                assert_eq!(on_pixel(y, ppp), y.round_to_pixels(ppp), "{y} at {ppp}");
+            }
+        }
     }
 
     #[test]

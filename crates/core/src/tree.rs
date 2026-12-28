@@ -2336,6 +2336,45 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "perf measurement"]
+    fn rows_and_snapshot_time_with_50000_files() {
+        let t = tempfile::tempdir().unwrap();
+        for d in 0..200 {
+            let dir = t.path().join(format!("dir{d:03}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for i in 0..250 {
+                std::fs::write(dir.join(format!("note {i:03}.md")), "").unwrap();
+            }
+        }
+        let mut m = expanded_model(t.path(), 200);
+        let rows = m.rows().len();
+        let median = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            (v[v.len() / 2], v[v.len() - 1])
+        };
+        let (mut toggle, mut snap) = (Vec::new(), Vec::new());
+        for i in 0..40 {
+            m.set_expanded(&t.path().join("dir000"), i % 2 == 1);
+            let at = std::time::Instant::now();
+            std::hint::black_box(m.rows().len());
+            toggle.push(at.elapsed().as_secs_f64() * 1000.0);
+        }
+        if let Some((hash, _)) = m.cache_snapshot() {
+            m.mark_cache_persisted(hash);
+        }
+        for _ in 0..40 {
+            let at = std::time::Instant::now();
+            std::hint::black_box(m.cache_snapshot().is_some());
+            snap.push(at.elapsed().as_secs_f64() * 1000.0);
+        }
+        println!(
+            "PERF tree {rows} rows: rows() after a toggle median/max {:.1?} ms, unchanged cache_snapshot {:.1?} ms",
+            median(toggle),
+            median(snap)
+        );
+    }
+
+    #[test]
     fn sort_label_names_key_and_order() {
         assert_eq!(TreeSort::default().label(), "Name, asc.");
         assert_eq!(
