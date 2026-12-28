@@ -1073,7 +1073,7 @@ fn sync_save_during_a_write_is_chained_not_waited_for() {
 }
 
 #[test]
-fn write_errors_surface_as_before() {
+fn a_save_into_a_folder_that_is_gone_leads_to_save_as() {
     let (_d, mut state, p) = dirty_doc(&[("sub/a.md", "hello")], "sub/a.md", "X");
     std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
     autosave_async(&mut state, &p);
@@ -1088,7 +1088,7 @@ fn write_errors_surface_as_before() {
     );
     assert!(matches!(
         state.status.current().and_then(|m| m.action.as_ref()),
-        Some(("Retry", Command::SaveAll))
+        Some(("Save as...", Command::SaveAs { .. }))
     ));
 }
 
@@ -4879,3 +4879,5 @@ fn a_known_file_error_keeps_the_text_after_its_number() {
         format!("the file or its folder does not exist (any more){more}")
     );
 }
+
+mod keep;

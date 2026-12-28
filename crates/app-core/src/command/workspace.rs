@@ -9,7 +9,7 @@ pub(super) fn switch_workspace(state: &mut CoreMut<'_>, name: &str, discard: boo
             save_all_inner(state);
         }
         state.docs.flush();
-        if !state.docs.dirty_paths().is_empty() {
+        if save::has_unsaved(state) {
             save::ask_unsaved(
                 state,
                 tr("Save changes before switching workspace?"),
@@ -262,7 +262,8 @@ pub(super) fn delete_confirmed(state: &mut CoreMut<'_>, n: String) {
         if state.config.autosave {
             save_all_inner(state);
         }
-        if !state.docs.dirty_paths().is_empty() {
+        state.docs.flush();
+        if save::has_unsaved(state) {
             save::ask_unsaved(
                 state,
                 tr("Save changes before deleting this workspace?"),

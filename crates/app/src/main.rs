@@ -104,17 +104,15 @@ fn main() -> iron_sheets::RunResult {
         })
     }));
     if interactive {
-        let reason = match &r {
+        let why = match &r {
             Ok(Ok(())) => None,
             Ok(Err(e)) => Some(e.to_string()),
-            Err(panic) => {
-                let why = iron_sheets_core::crash::panic_text(panic.as_ref());
-                let kept = iron_sheets::app::take_rescued();
-                Some(format!("{why}\n\n{kept}").trim_end().to_string())
-            }
+            Err(panic) => Some(iron_sheets_core::crash::panic_text(panic.as_ref())),
         };
-        if let Some(reason) = reason {
-            iron_sheets::dialogs::show_stopped(&reason, &crash_log);
+        if let Some(why) = why {
+            let reason = format!("{why}\n\n{}", iron_sheets::app::take_rescued());
+            let reason = reason.trim_end();
+            iron_sheets::dialogs::show_stopped(reason, &crash_log);
         }
     }
     let r = r.unwrap_or_else(|_| std::process::exit(101));

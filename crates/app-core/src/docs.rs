@@ -161,6 +161,7 @@ pub struct Doc {
     pub last_save_fail: Option<Instant>,
     pub(crate) told_stuck: bool,
     pub(crate) gone_since: Option<Instant>,
+    pub(crate) leaving: bool,
     counts: std::cell::Cell<Counts>,
     shared: std::cell::Cell<Option<(u64, Arc<str>)>>,
     lines: (u64, LineIndex),
@@ -295,6 +296,22 @@ impl Doc {
         if self.deleted {
             self.mark_unsaved_if_clean();
         }
+    }
+
+    pub fn is_last_copy(&self) -> bool {
+        self.deleted
+            && !self.read_only
+            && !self.kind.is_viewed()
+            && !self.text.is_empty()
+            && std::fs::metadata(&self.path).is_err()
+    }
+
+    pub fn would_lose_text(&self) -> bool {
+        self.is_dirty() || self.is_last_copy()
+    }
+
+    pub(crate) fn gives_way(&self) -> bool {
+        self.leaving && !self.is_dirty()
     }
 
     pub fn autosave_blocked(&self) -> bool {
@@ -764,6 +781,7 @@ impl Doc {
             last_save_fail: None,
             told_stuck: false,
             gone_since: None,
+            leaving: false,
             counts: Default::default(),
             shared: Default::default(),
             lines: (0, LineIndex::new("")),
@@ -903,7 +921,15 @@ impl DocStore {
         }
     }
 
+    fn drop_if_replaced(&mut self, path: &Path) {
+        let replaced = |d: &Doc| d.gives_way() && d.deleted && !d.is_last_copy();
+        if self.docs.get(path).is_some_and(replaced) {
+            self.drop_doc(path);
+        }
+    }
+
     pub fn open(&mut self, path: &Path) -> io::Result<&mut Doc> {
+        self.drop_if_replaced(path);
         if !self.docs.contains_key(path) {
             let kind = FileKind::from_path(path);
             let doc = if kind.is_viewed() {
@@ -936,13 +962,18 @@ impl DocStore {
         }
         self.closing.remove(path);
         match self.docs.get_mut(path) {
-            Some(d) => Ok(d),
+            Some(d) => {
+                d.leaving = false;
+                Ok(d)
+            }
             None => Err(io::Error::other("document vanished")),
         }
     }
 
     pub fn take_open(&mut self, path: &Path) -> Option<io::Result<&mut Doc>> {
-        if self.docs.contains_key(path) {
+        self.drop_if_replaced(path);
+        if let Some(d) = self.docs.get_mut(path) {
+            d.leaving = false;
             self.closing.remove(path);
             return Some(
                 self.docs
@@ -1124,11 +1155,21 @@ impl DocStore {
             Ok(m) => m,
             Err(e) => {
                 let gone = e.kind() == io::ErrorKind::NotFound;
-                doc.deleted |= gone && !untitled && doc.disk_mtime.is_some();
+                if gone && doc.disk_mtime.is_some() {
+                    if !untitled {
+                        doc.deleted = true;
+                    } else if !doc.text.is_empty() {
+                        doc.mark_unsaved_if_clean();
+                    }
+                }
                 return;
             }
         };
         doc.deleted = false;
+        if !changed && doc.external_change {
+            doc.external_change = false;
+            doc.save_error = None;
+        }
         if doc.disk_mtime == Some(m) {
             return;
         }
@@ -1484,9 +1525,17 @@ impl DocStore {
         if self.docs.get(path).is_some_and(Doc::is_shared) {
             return;
         }
-        if self.docs.get(path).is_some_and(|d| !d.is_dirty()) {
-            self.drop_doc(path);
+        match self.docs.get_mut(path) {
+            Some(d) if d.would_lose_text() => d.leaving = true,
+            Some(_) => self.drop_doc(path),
+            None => {}
         }
+    }
+
+    pub(crate) fn written_after_leaving(&self) -> Vec<PathBuf> {
+        let done = |d: &&Doc| d.gives_way() && !d.deleted && !self.saving.contains_key(&d.path);
+        let done = self.docs.values().filter(done);
+        done.map(|d| d.path.clone()).collect()
     }
 
     pub fn discard(&mut self, path: &Path) {
@@ -1629,7 +1678,12 @@ impl DocStore {
                     to.join(k.strip_prefix(from).unwrap_or(Path::new("")))
                 };
                 d.path = new.clone();
-                d.kind = FileKind::from_path(&new);
+                let kind = FileKind::from_path(&new);
+                if kind.is_viewed() == d.kind.is_viewed() {
+                    d.kind = kind;
+                } else if !d.is_dirty() {
+                    continue;
+                }
                 self.docs.insert(new, d);
             }
         }

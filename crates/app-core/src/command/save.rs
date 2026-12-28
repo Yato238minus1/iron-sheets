@@ -106,7 +106,7 @@ pub fn rescue<U>(state: &mut AppState<U>) -> String {
     let state = &mut state.core_mut();
     let unsaved = |d: &&Doc| {
         let ours = !d.read_only && !d.kind.is_viewed() && !d.text.is_empty();
-        ours && (d.is_dirty() || d.deleted)
+        ours && d.would_lose_text()
     };
     let notes = state.docs.iter().filter(unsaved);
     let notes: Vec<_> = notes.map(|d| (d.path.clone(), d.text.clone())).collect();
@@ -135,7 +135,7 @@ pub fn rescue<U>(state: &mut AppState<U>) -> String {
 pub(super) fn needs_another_place(error: &io::Error, windows: bool) -> bool {
     match error.kind() {
         io::ErrorKind::PermissionDenied => !windows || error.raw_os_error().is_none(),
-        io::ErrorKind::ReadOnlyFilesystem => true,
+        io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::NotFound => true,
         _ => false,
     }
 }
@@ -333,6 +333,9 @@ pub(super) fn poll_saves_inner(state: &mut CoreMut<'_>) {
             }
         }
     }
+    for p in state.docs.written_after_leaving() {
+        release_doc(state, &p);
+    }
 }
 
 pub(crate) fn wait_for_saves(state: &mut CoreMut<'_>, path: &Path, cmd: Command) -> bool {
@@ -485,7 +488,7 @@ pub(super) fn save_untitled_as(state: &mut CoreMut<'_>, from: &Path, to: &Path, 
         return;
     }
     if std::fs::symlink_metadata(to).is_ok()
-        || state.docs.get(to).is_some()
+        || state.docs.get(to).is_some_and(|d| !d.gives_way())
         || state.tabs.is_open(to)
     {
         state.status.error(fill(
@@ -824,16 +827,50 @@ fn is_stuck(docs: &DocStore, path: &Path) -> bool {
         .is_some_and(|d| d.external_change || d.save_error.is_some())
 }
 
+pub(super) fn has_unsaved(state: &CoreMut<'_>) -> bool {
+    !state.docs.dirty_paths().is_empty() || state.docs.iter().any(Doc::is_last_copy)
+}
+
+fn last_copies(state: &CoreMut<'_>) -> Vec<PathBuf> {
+    let listed = |d: &Doc| d.is_dirty() && is_stuck(state.docs, &d.path);
+    let gone = |d: &&Doc| d.is_last_copy() && !listed(d);
+    let mut gone: Vec<_> = state
+        .docs
+        .iter()
+        .filter(gone)
+        .map(|d| d.path.clone())
+        .collect();
+    gone.sort();
+    gone
+}
+
+pub(super) fn add_deleted(state: &CoreMut<'_>, message: &mut String, gone: &[PathBuf]) {
+    if !gone.is_empty() {
+        message.push('\n');
+        message.push_str(tr("Deleted on disk; \"Save\" writes them again:"));
+        add_names(state, message, gone.iter());
+    }
+}
+
+fn save_with(state: &CoreMut<'_>, gone: Vec<PathBuf>) -> Vec<Command> {
+    let clean = |p: &PathBuf| state.docs.get(p).is_some_and(|d| !d.is_dirty());
+    let again = gone.into_iter().filter(clean).map(Command::SaveAgain);
+    std::iter::once(Command::SaveAll).chain(again).collect()
+}
+
 pub(super) fn ask_unsaved(
     state: &mut CoreMut<'_>,
     question: &str,
     go_on: Command,
     discard: Command,
 ) {
+    let gone = last_copies(state);
     let mut dirty = state.docs.dirty_paths();
+    dirty.retain(|p| !gone.contains(p));
     dirty.sort_by_key(|p| (!is_stuck(state.docs, p), p.clone()));
     let mut message = question.to_string();
     add_names(state, &mut message, dirty.iter());
+    add_deleted(state, &mut message, &gone);
     let next = match dirty.into_iter().next().filter(|p| is_stuck(state.docs, p)) {
         Some(path) => {
             message.push('\n');
@@ -849,9 +886,11 @@ pub(super) fn ask_unsaved(
         }
         None => go_on,
     };
+    let mut save = save_with(state, gone);
+    save.push(next);
     state.dialogs.current = Some(Dialog::Unsaved {
         message,
-        save: vec![Command::SaveAll, next],
+        save,
         discard: vec![discard],
     });
 }
@@ -869,15 +908,18 @@ pub(super) fn quit(state: &mut CoreMut<'_>) {
     }
     state.docs.flush();
     let kept = session_kept(state);
-    let mut at_risk = untitled_with_text(state);
-    if kept {
-        let loaded: Vec<PathBuf> = state.docs.iter().map(|d| d.path.clone()).collect();
-        at_risk = loaded
-            .into_iter()
-            .filter(|p| state.tabs.is_untitled(p) && cannot_save_now(state, p))
-            .collect();
-    }
-    let dirty = state.docs.dirty_paths();
+    let mut at_risk = if kept {
+        Vec::new()
+    } else {
+        untitled_with_text(state)
+    };
+    let loaded: Vec<PathBuf> = state.docs.iter().map(|d| d.path.clone()).collect();
+    at_risk.extend(loaded.into_iter().filter(|p| {
+        state.tabs.is_untitled(p) && (kept || !state.tabs.is_open(p)) && cannot_save_now(state, p)
+    }));
+    let gone = last_copies(state);
+    let mut dirty = state.docs.dirty_paths();
+    dirty.retain(|p| !gone.contains(p));
     let unsaved: Vec<&PathBuf> = dirty
         .iter()
         .filter(|p| !state.tabs.is_untitled(p))
@@ -888,12 +930,22 @@ pub(super) fn quit(state: &mut CoreMut<'_>) {
     at_risk.extend(stuck.into_iter().cloned());
     at_risk.sort_by_key(|p| !conflict(p));
     let Some(first) = at_risk.first() else {
-        if unsaved.is_empty() {
+        if unsaved.is_empty() && gone.is_empty() {
             crate::instances::ask_parked(state);
         } else {
+            let question = if unsaved.is_empty() {
+                tr("Save before quitting?")
+            } else {
+                tr("You have unsaved changes. Save before quitting?")
+            };
+            let mut message = question.to_string();
+            add_names(state, &mut message, unsaved.into_iter());
+            add_deleted(state, &mut message, &gone);
+            let mut save = save_with(state, gone);
+            save.push(Command::Quit);
             state.dialogs.current = Some(Dialog::Unsaved {
-                message: tr("You have unsaved changes. Save before quitting?").into(),
-                save: vec![Command::SaveAll, Command::Quit],
+                message,
+                save,
                 discard: vec![Command::QuitNow],
             });
         }
@@ -915,7 +967,8 @@ pub(super) fn quit(state: &mut CoreMut<'_>) {
         message.push_str(tr("Also unsaved:"));
         add_names(state, &mut message, others.into_iter());
     }
-    let mut save = vec![Command::SaveAll];
+    add_deleted(state, &mut message, &gone);
+    let mut save = save_with(state, gone);
     if !state.tabs.is_open(first) {
         save.push(Command::OpenPath {
             path: first.clone(),

@@ -20,7 +20,7 @@ Details, limits and measurements per feature: [features.md](features.md). What e
 
 A config file that sets `module_kanban`, `module_git` or `module_calendar` (or `newtab_quotes`) still loads in a build without that feature; the setting is ignored.
 
-Folders given on the command line become roots of the current workspace; files open as tabs, in the window used last when iron sheets runs already (`--new-window` or `--workspace NAME` start a new one). Config, workspaces and the session live in the platform config folder (override with `IRON_SHEETS_HOME`). If the app crashes or cannot start, it says so in a message; text that was not saved yet is kept as untitled notes and offered at the next start, the notes' own files stay as they are. The reason is in `crash.log` in the platform cache folder (kept on this computer, at most about 256 KB).
+Folders given on the command line become roots of the current workspace; files open as tabs, in the window used last when iron sheets runs already (`--new-window` or `--workspace NAME` start a new one). Config, workspaces and the session live in the platform config folder (override with `IRON_SHEETS_HOME`). If the app crashes, cannot start or loses the connection to the desktop, it says so in a message where it still can; text that was not saved yet is kept as untitled notes and offered at the next start, the notes' own files stay as they are. The reason is in `crash.log` in the platform cache folder (kept on this computer, at most about 256 KB).
 
 Linux desktop install: `scripts/install-linux.sh` installs the binary, the desktop entry (`assets/iron-sheets.desktop`) and the icons (`assets/icon.{png,svg}`) to `~/.local`, so launchers and Wayland task bars pick up the app and its icon. Set `PREFIX` / `DESTDIR` for system-wide or package installs (e.g. `PREFIX=/usr DESTDIR="$pkgdir" scripts/install-linux.sh`), or pass `--uninstall` to remove it.
 
@@ -391,7 +391,11 @@ changes reloads by itself and keeps its undo steps; Ctrl+Z goes back to the text
 renames or moves an open note, or a folder it is in, the tab follows and the status bar says so. Autosave writes when
 typing pauses (Settings > General > "Autosave delay"), and while you type on at the latest after 10 s. A note that is not
 saved any more (changed or deleted by another program, or the write failed) says so once, and its tab shows "!" instead
-of "*" until that is solved; the tab's tooltip gives the reason. For the active note the status bar and the palette have
+of "*" until that is solved; the tab's tooltip gives the reason. When the file is gone, the open text may be the last
+copy: closing its tab, quitting and switching or deleting the workspace ask once and list all such notes; "Save" writes
+them again. "Save all" and autosave do not. A tab that goes on to another note asks nothing: Back still shows the deleted
+one, and quitting asks for it. When the file comes back, nothing is asked. A save into a folder that is gone offers
+"Save as...". For the active note the status bar and the palette have
 the way out: "Reload from disk", "Keep my version" and "Save again" (no default keys; bind them in Settings > Keyboard).
 An error stays in the status bar until its time is over or you close it; "Show recent messages" (palette
 `view.messages`) lists the last 20 messages with their buttons, for example all notes whose links could not be updated.

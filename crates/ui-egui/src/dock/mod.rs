@@ -91,7 +91,7 @@ fn asks(state: &AppState, id: TabId) -> bool {
         .find(|t| t.id == id)
         .is_some_and(|t| {
             state.docs.get(&t.path).is_some_and(|d| {
-                d.is_dirty() || (state.tabs.is_untitled(&t.path) && !d.text.is_empty())
+                d.would_lose_text() || (state.tabs.is_untitled(&t.path) && !d.text.is_empty())
             })
         })
 }
@@ -839,11 +839,23 @@ impl Dock {
     }
 
     fn close_tabs(&mut self, state: &mut AppState) {
-        let closing = std::mem::take(&mut self.closing);
+        let mut closing = std::mem::take(&mut self.closing);
         self.layout
             .remove_where(|t| is_view(t) && closing.contains(&t));
+        let last_copy = |id: &TabId| {
+            let tab = state.tabs.tabs.iter().find(|t| t.id == *id);
+            tab.and_then(|t| state.docs.get(&t.path))
+                .is_some_and(iron_sheets_app_core::docs::Doc::is_last_copy)
+        };
+        let gone: Vec<TabId> = closing.iter().copied().filter(last_copy).collect();
+        if gone.len() > 1 {
+            closing.retain(|id| !gone.contains(id));
+        }
         let (out, kept) = close_commands(&state.tabs, &closing, |id| asks(state, id));
         state.commands.extend(out);
+        if gone.len() > 1 {
+            state.commands.push(Command::CloseTabs(gone));
+        }
         if kept > 0 {
             state.status.info(trn(
                 "{n} tab with unsaved changes was kept",

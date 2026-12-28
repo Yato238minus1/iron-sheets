@@ -510,6 +510,8 @@ this-file-cannot-be-written-back = Diese Datei kann nicht zurückgeschrieben wer
 this-file-was-opened-read-only = Diese Datei wurde schreibgeschützt geöffnet (ungültiges UTF-8)
 untitled-notes-are-not-kept-because = Unbenannte Notizen werden nicht behalten, weil „Sitzung wiederherstellen“ aus ist. Vor dem Beenden speichern?
 you-have-unsaved-changes-save-before = Es gibt ungespeicherte Änderungen. Vor dem Beenden speichern?
+deleted-on-disk-save-writes-them = Auf der Festplatte gelöscht; „Speichern“ schreibt sie neu:
+save-before-quitting = Vor dem Beenden speichern?
 name-changed-on-disk-and-is = { $name } wurde auf der Festplatte geändert und wird nicht mehr gespeichert
 name-was-deleted-on-disk-and = { $name } wurde auf der Festplatte gelöscht und wird nicht mehr gespeichert
 this-note-did-not-change-on = Diese Notiz hat sich auf der Festplatte nicht geändert
@@ -524,8 +526,10 @@ n-tabs-with-unsaved-changes-were =
         [one] { $n } Tab mit ungespeicherten Änderungen wurde behalten
        *[other] { $n } Tabs mit ungespeicherten Änderungen wurden behalten
     }
+name-was-deleted-on-disk-save = { $name } wurde auf der Festplatte gelöscht. Vor dem Schließen wieder speichern?
 save-changes-to-name = Änderungen an { $name } speichern?
 save-name-before-closing = „{ $name }“ vor dem Schließen speichern?
+save-before-closing = Vor dem Schließen speichern?
 still-loading-note = Notiz wird noch geladen …
 
 ## crates/app-core/src/command/view.rs

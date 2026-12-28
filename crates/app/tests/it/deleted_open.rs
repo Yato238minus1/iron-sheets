@@ -514,3 +514,102 @@ fn typing_without_a_pause_costs_one_write_per_interval() {
     let on_disk = std::fs::read_to_string(&path).expect("read");
     assert!(on_disk.starts_with("first "), "{}", &on_disk[..20]);
 }
+
+#[test]
+fn an_end_nobody_asked_for_keeps_the_unsaved_text() {
+    let fx = Fx::new();
+    for asked in [false, true] {
+        let mut opts = fx.opts(vec![fx.notes()]);
+        opts.config.autosave = false;
+        let mut h = harness(opts);
+        let path = fx.notes().join("Welcome.md");
+        open_all(&mut h, &[&path]);
+        let mut app = h.state_mut().app.take().expect("app");
+        let doc = app.state.docs.get_mut(&path).expect("doc");
+        doc.apply_edit(0..0, "typed ");
+        app.state.quit_ok = asked;
+        let dir = app.state.tabs.untitled_dir.clone();
+        app.end();
+        let kept = std::fs::read_dir(dir).map_or(0, |d| {
+            let text = |f: std::fs::DirEntry| std::fs::read_to_string(f.path());
+            d.flatten()
+                .filter(|f| f.file_name() != "locks")
+                .filter_map(|f| text(f).ok())
+                .filter(|t| t.starts_with("typed "))
+                .count()
+        });
+        assert_eq!(kept, 1, "asked {asked}: only the end without a question");
+    }
+}
+
+#[test]
+fn a_deleted_note_that_comes_back_unchanged_is_found_again() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    let path = fx.notes().join("Welcome.md");
+    open_all(&mut h, &[&path]);
+    let text = std::fs::read(&path).expect("read");
+    let found = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        let state = &h.state_mut().app().state;
+        state.indexer.index().read().has_file(&path)
+    };
+    assert!(steps(&mut h, found), "indexed at the start");
+    std::fs::remove_file(&path).expect("remove");
+    assert!(steps(&mut h, |h| !found(h)), "left the index");
+    let gone = std::time::Instant::now();
+    while gone.elapsed() < Duration::from_millis(1500) {
+        std::thread::sleep(Duration::from_millis(50));
+        h.step();
+    }
+    std::fs::write(&path, text).expect("back");
+    assert!(steps(&mut h, found), "in the index again");
+}
+
+#[test]
+fn closing_and_quitting_name_notes_whose_files_were_deleted() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    let paths = ["Welcome.md", "Ideas.md"].map(|n| fx.notes().join(n));
+    let math = fx.notes().join("Math.md");
+    open_all(&mut h, &[&paths[0], &paths[1], &math]);
+    for p in &paths {
+        std::fs::remove_file(p).expect("remove");
+    }
+    let deleted = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        let docs = &h.state_mut().app().state.docs;
+        paths.iter().all(|p| docs.get(p).is_some_and(|d| d.deleted))
+    };
+    assert!(steps(&mut h, deleted), "noticed");
+    let command = iron_sheets::core::command::Command::CloseAllTabs;
+    let st = &mut h.state_mut().app().state;
+    st.config.autosave = false;
+    let doc = st.docs.get_mut(&math).expect("doc");
+    doc.apply_edit(0..0, "typed ");
+    let first = st.tabs.find(&paths[0]).expect("tab");
+    let again = "Deleted on disk; \"Save\" writes them again:\nIdeas.md\nWelcome.md";
+    for (cmd, name, text) in [
+        (
+            iron_sheets::core::command::Command::CloseTab(first),
+            "close_deleted",
+            "Welcome.md was deleted on disk. Save it again before closing?".to_string(),
+        ),
+        (
+            iron_sheets::core::command::Command::Quit,
+            "quit_deleted",
+            format!("You have unsaved changes. Save before quitting?\nMath.md\n{again}"),
+        ),
+        (
+            command,
+            "close_all_deleted",
+            format!("Save before closing?\n{again}"),
+        ),
+    ] {
+        h.state_mut().app().state.commands.push(cmd);
+        settle(&mut h);
+        let s = shot(&mut h, name);
+        eprintln!("screenshot {}", s.display());
+        h.get_by_label(&text);
+        h.state_mut().app().state.dialogs.current = None;
+        settle(&mut h);
+    }
+}
