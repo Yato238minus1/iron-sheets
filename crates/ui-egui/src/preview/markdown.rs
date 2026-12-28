@@ -43,6 +43,9 @@ mod d2_export;
 #[path = "md/d2_files.rs"]
 mod d2_files;
 #[cfg(feature = "d2")]
+#[path = "md/d2_film.rs"]
+mod d2_film;
+#[cfg(feature = "d2")]
 #[path = "md/d2_fonts.rs"]
 mod d2_fonts;
 #[cfg(feature = "d2")]
@@ -57,6 +60,12 @@ mod d2_layers;
 #[cfg(feature = "d2")]
 #[path = "md/d2_limits.rs"]
 mod d2_limits;
+#[cfg(feature = "d2")]
+#[path = "md/d2_motion.rs"]
+mod d2_motion;
+#[cfg(feature = "d2")]
+#[path = "md/d2_moving.rs"]
+mod d2_moving;
 #[cfg(feature = "d2")]
 #[path = "md/d2_newer.rs"]
 mod d2_newer;
@@ -85,11 +94,20 @@ mod d2_scene;
 #[path = "md/d2_sequence.rs"]
 mod d2_sequence;
 #[cfg(feature = "d2")]
+#[path = "md/d2_sheet.rs"]
+mod d2_sheet;
+#[cfg(feature = "d2")]
 #[path = "md/d2_sizes.rs"]
 mod d2_sizes;
 #[cfg(feature = "d2")]
 #[path = "md/d2_slide.rs"]
 mod d2_slide;
+#[cfg(feature = "d2")]
+#[path = "md/d2_smil.rs"]
+mod d2_smil;
+#[cfg(feature = "d2")]
+#[path = "md/d2_spots.rs"]
+mod d2_spots;
 #[cfg(feature = "d2")]
 #[path = "md/d2_steady.rs"]
 mod d2_steady;
@@ -102,6 +120,9 @@ mod d2_tie;
 #[cfg(feature = "d2")]
 #[path = "md/d2_tree.rs"]
 mod d2_tree;
+#[cfg(feature = "d2")]
+#[path = "md/d2_values.rs"]
+mod d2_values;
 #[cfg(feature = "d2")]
 #[path = "md/d2_ways.rs"]
 mod d2_ways;
@@ -3897,9 +3918,7 @@ impl MarkdownPreview {
             self.core.nbsp_ratio = if r > 0.01 { r } else { 0.25 };
         }
         #[cfg(feature = "d2")]
-        self.core
-            .images
-            .set_program(iron_sheets_app_core::d2::own::chosen(&state.config));
+        self.core.images.set_d2(&state.config);
         self.core.images.poll(ctx);
         if self.core.images.take_resized() {
             self.core.embeds.bump_resolution();

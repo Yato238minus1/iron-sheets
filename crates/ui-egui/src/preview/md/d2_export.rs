@@ -1,6 +1,6 @@
 use super::d2_ink;
 use super::d2_picture::{self, text};
-use super::d2_play::{Player, progress_colors};
+use super::d2_play::{DASHES_PER_TURN, Player, progress_colors};
 use super::d2_render::{Boards, Drawing, Files, View, compile};
 use super::d2_tags::points;
 use super::mermaid::Link;
@@ -15,6 +15,7 @@ use d2_rs_render::SvgPlaybackOptions;
 use d2_rs_render::target::TargetDiagram;
 use d2_rs_scene::{AnimationProperty, Node};
 use iron_sheets_app_core::child::{Limits, run};
+use iron_sheets_app_core::d2::own::Defaults;
 use iron_sheets_app_core::i18n::tr;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -36,7 +37,7 @@ const MAX_BOARD_BYTES: usize = 80;
 const SHORTEST_VIDEO: u64 = 4 * SECOND;
 const LONGEST_FILM: u64 = 10 * 60 * SECOND;
 const HUNDREDTH: u64 = SECOND / 100;
-const DASHES_PER_TURN: u64 = 10;
+const TURN_SAMPLES: u64 = 24;
 const PALETTE_PIXELS: usize = 8_000_000;
 const DISPOSE_KEEP: u8 = 1;
 const MAX_SIDE: f64 = 16_000.0;
@@ -95,6 +96,7 @@ pub struct Request {
     pub source: String,
     pub files: Arc<dyn Files>,
     pub format: Format,
+    pub defaults: Defaults,
     pub out: PathBuf,
     pub ffmpeg: Option<PathBuf>,
     pub cancel: CancellationToken,
@@ -118,6 +120,7 @@ fn drawing(r: &Request, board: &str, moving: bool, boards: Boards) -> Result<Dra
         boards,
         poses: Some(0),
         words: r.format == Format::Text,
+        defaults: r.defaults,
         file: true,
         ..Default::default()
     };
@@ -549,6 +552,7 @@ fn played(r: &Request, boards: Boards) -> Result<Film, String> {
         moving: true,
         file: true,
         boards,
+        defaults: r.defaults,
         ..Default::default()
     };
     let ((d, _), note) = d2_picture::film(&r.source, view, &r.files, (&r.cancel, &r.cancel))?;
@@ -693,6 +697,7 @@ impl Reel {
                 let root = doc.root.iter();
                 root.for_each(|n| longest_loop(n, &mut length));
             });
+            length = length.max(player.longest_turn().min(LONGEST_FILM));
             if length > 0 { length } else { SECOND }
         };
         let fps = match rate {
@@ -727,15 +732,22 @@ impl Reel {
         if let Some(e) = self.cancel.error() {
             return Err(e.to_string());
         }
-        Ok(self.player.paint(at, self.width)?.rgba)
+        Ok(self.player.paint(at.max(1), self.width)?.rgba)
     }
 
     fn sampled(&self, most: usize) -> Result<Vec<u8>, String> {
         let stops = &self.player.stops;
-        let step = (stops.len() * self.size[0] * self.size[1]).div_ceil(most);
+        let more = if self.player.longest_turn() > 0 {
+            TURN_SAMPLES
+        } else {
+            0
+        };
+        let within = (0..more).map(|i| i * self.length / more);
+        let times: Vec<u64> = stops.iter().map(|s| s.arrive).chain(within).collect();
+        let step = (times.len() * self.size[0] * self.size[1]).div_ceil(most);
         let mut out = Vec::new();
-        for s in stops {
-            let rgba = self.paint(s.arrive)?;
+        for at in times {
+            let rgba = self.paint(at)?;
             out.extend(rgba.as_chunks::<4>().0.iter().step_by(step).flatten());
         }
         out.extend(self.colors.as_flattened());

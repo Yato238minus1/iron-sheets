@@ -15,6 +15,7 @@ fn d2_animated_edges_frame_time_shown_and_scrolled_away() {
     std::fs::write(&p, format!("# A\n\n```d2\n{chain}```\n\n{filler}")).expect("write");
     let mut o = fx.opts(vec![fx.notes()]);
     o.config.render_d2 = true;
+    o.config.d2_autoplay = true;
     let mut h = harness(o);
     let st = &mut h.state_mut().app().state;
     st.commands.push(Command::OpenPath {
@@ -83,6 +84,7 @@ fn live_frames(note: &str, file: &str) -> Vec<Duration> {
     std::fs::write(fx.notes().join("anim.d2"), file).expect("write");
     let mut o = fx.opts(vec![fx.notes()]);
     o.config.render_d2 = true;
+    o.config.d2_autoplay = true;
     let mut h = harness(o);
     let st = &mut h.state_mut().app().state;
     st.commands.push(Command::OpenPath {
@@ -133,6 +135,7 @@ fn icon_frames(animations: bool) -> Vec<Duration> {
     .expect("write");
     let mut o = fx.opts(vec![fx.notes()]);
     o.config.render_d2 = true;
+    o.config.d2_autoplay = true;
     o.config.animations = animations;
     let mut h = harness(o);
     let st = &mut h.state_mut().app().state;
@@ -192,6 +195,7 @@ fn d2_tour_with_transitions_frame_time_playing_and_paused() {
     std::fs::write(&p, note).expect("write");
     let mut o = fx.opts(vec![fx.notes()]);
     o.config.render_d2 = true;
+    o.config.d2_autoplay = true;
     let mut h = harness(o);
     let st = &mut h.state_mut().app().state;
     st.commands.push(Command::OpenPath {

@@ -214,6 +214,7 @@ fn start(state: &mut AppState) {
     let loaded = state.ui.md_preview.images_mut().web_pictures(&form.note);
     let files = note_files(&form.note, &state.indexer.index(), loaded);
     let cancel = CancellationToken::default();
+    let defaults = iron_sheets_app_core::d2::own::Defaults::of(&state.config);
     let (tx, done) = channel();
     let (waker, stop) = (state.waker.clone(), cancel.clone());
     let picked = Arc::new(AtomicBool::new(false));
@@ -229,6 +230,7 @@ fn start(state: &mut AppState) {
                     source: form.source,
                     files: files.clone(),
                     format,
+                    defaults,
                     out,
                     ffmpeg: form.ffmpeg,
                     cancel: stop,

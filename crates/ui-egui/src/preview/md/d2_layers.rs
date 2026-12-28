@@ -1,13 +1,12 @@
+use super::d2_scene::Films;
+use super::d2_spots::reach;
 use d2_rs_raster::SceneDocument;
 use d2_rs_scene::{
-    AspectAlign, AspectFit, AssetId, BlendMode, Bounds, Box as Area, Matrix, Node, Primitive,
-    primitive_bounds,
+    AspectAlign, AspectFit, AssetId, BlendMode, Box as Area, Matrix, Node, Primitive,
 };
 use image::RgbaImage;
 use std::collections::HashMap;
 use std::sync::Arc;
-
-const SHADOW: f64 = 24.0;
 
 pub type Levels = Vec<RgbaImage>;
 pub type Bitmaps = HashMap<AssetId, Arc<Levels>>;
@@ -37,28 +36,16 @@ pub fn levels(mut img: RgbaImage) -> Levels {
     out
 }
 
-fn bounds(n: &Node, m: Matrix) -> Result<Bounds, String> {
-    let m = m.mul(n.transform);
-    let own = primitive_bounds(n.primitive.as_ref(), m)?;
-    let all = n
-        .children()
-        .iter()
-        .try_fold(own, |b, c| Ok::<_, String>(b.union(bounds(c, m)?)))?;
-    let more = if n.filters.is_some() { SHADOW } else { 0.0 };
-    Ok(all.expand(more, more))
-}
-
 fn covers(n: &Node, m: Matrix, at: &[Lifted]) -> bool {
-    bounds(n, m).map_or(true, |b| {
-        at.iter().any(|l| l.at.bounds().intersect(b).valid)
-    })
+    reach(n, m, 0.0).is_none_or(|b| at.iter().any(|l| l.at.bounds().intersect(b).valid))
 }
 
-fn moves(n: &Node) -> bool {
+pub fn moves(n: &Node, films: &Films) -> bool {
     let mask = n.mask.as_ref().and_then(|m| m.root.as_ref());
     n.animations.as_ref().is_some_and(|a| !a.is_empty())
-        || mask.is_some_and(|r| moves(r))
-        || n.children().iter().any(moves)
+        || mask.is_some_and(|r| moves(r, films))
+        || n.children().iter().any(|c| moves(c, films))
+        || films.iter().any(|(id, _)| pictures(n, id))
 }
 
 fn plain(n: &Node) -> bool {
@@ -110,14 +97,14 @@ fn lift(shape: &mut Node, bitmaps: &Bitmaps, out: &mut Vec<Lifted>) {
     }
 }
 
-pub fn layers(document: &mut SceneDocument, bitmaps: &Bitmaps) -> Option<Layers> {
+pub fn layers(document: &mut SceneDocument, bitmaps: &Bitmaps, films: &Films) -> Option<Layers> {
     let root = document.root.as_deref_mut().filter(|r| plain(r))?;
     if root.transform != Matrix::identity() {
         return None;
     }
     let (mut below, mut lifted) = (0, Vec::new());
     for c in root.children.iter_mut().flatten() {
-        if moves(c) || covers(c, Matrix::identity(), &lifted) {
+        if moves(c, films) || covers(c, Matrix::identity(), &lifted) {
             break;
         }
         lift(c, bitmaps, &mut lifted);
@@ -126,9 +113,12 @@ pub fn layers(document: &mut SceneDocument, bitmaps: &Bitmaps) -> Option<Layers>
     (!lifted.is_empty()).then_some(Layers { below, lifted })
 }
 
-pub fn shows(n: &Node, asset: &AssetId) -> bool {
+pub fn pictures(n: &Node, asset: &AssetId) -> bool {
     matches!(&n.primitive, Some(Primitive::Image(p)) if p.asset == *asset)
-        || n.children().iter().any(|c| shows(c, asset))
+}
+
+pub fn shows(n: &Node, asset: &AssetId) -> bool {
+    pictures(n, asset) || n.children().iter().any(|c| shows(c, asset))
 }
 
 pub fn part<R>(

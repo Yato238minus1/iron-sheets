@@ -3217,6 +3217,22 @@ the-chosen-program-does-not-answer = das gewählte Programm antwortet nicht wie 
 the-d2-program-is-version-version = das D2-Programm hat Version { $version }; nötig ist 0.10 oder neuer
 the-d2-program-returned-no-picture = das D2-Programm lieferte kein Bild
 the-path-of-the-d2-program = der Pfad des D2-Programms muss absolut sein
+autoplay-d2-animations = D2-Animationen automatisch abspielen
+d2-animation-speed = Geschwindigkeit der D2-Animationen
+d2-default = D2-Standard
+d2-diagrams = D2-Diagramme
+d2-layout-engine = D2-Layout-Engine
+d2-theme-dark = D2-Theme (dunkel)
+d2-theme-light = D2-Theme (hell)
+dark-mauve-default = Dark Mauve (Standard)
+for-diagrams-that-name-none = Für Diagramme, die keines nennen
+for-diagrams-that-name-none-tala = Für Diagramme, die keine nennen; TALA ist bei großen Diagrammen langsam
+for-diagrams-that-name-none-while = Für Diagramme, die keines nennen, solange die App dunkel ist
+hand-drawn-d2-diagrams = Handgezeichnete D2-Diagramme
+m-2-twice-as-fast-0-5 = 2 = doppelt so schnell, 0,5 = halb so schnell; exportierte Dateien behalten die Geschwindigkeit des Diagramms
+off-a-diagram-moves-only-after = Aus: Ein Diagramm bewegt sich erst, wenn du auf Abspielen drückst
+sketch-look-for-diagrams-that-do = Skizzen-Stil für Diagramme, die selbst keinen wählen
+play = Abspielen
 d2-program = D2-Programm
 d2-program-file = Datei des D2-Programms
 empty-the-d2-found-on-path = Leer = das d2 aus dem PATH

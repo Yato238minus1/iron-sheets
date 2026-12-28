@@ -19,6 +19,7 @@ fn start(files: &[(&str, &str)], d2: bool) -> (Fx, H) {
     let mut o = fx.opts(vec![fx.notes()]);
     o.config.theme = ThemePref::Light;
     o.config.render_d2 = d2;
+    o.config.d2_autoplay = true;
     (fx, harness_dt(o, 0.05))
 }
 

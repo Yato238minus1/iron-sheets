@@ -6,7 +6,7 @@ use super::d2_tags;
 use super::d2_tree;
 use d2_rs_core::ir::NodeId as Ir;
 use d2_rs_core::{
-    CancellationToken, EdgeId, Graph, LayoutError, LayoutOptions, LayoutResult, NodeId, Size,
+    CancellationToken, EdgeId, Graph, LayoutError, LayoutOptions, LayoutResult, NodeId, Point, Size,
 };
 use d2_rs_language::compiler::{self, Compiler, GraphMeasurer, SourceNodeStyle};
 use d2_rs_layout::{EngineKind, LayoutDispatcher, layout_reuse};
@@ -16,8 +16,11 @@ use d2_rs_render::target::TargetDiagram;
 use d2_rs_tala::board_continuity;
 use d2_rs_target::Diagram;
 use d2_rs_text::measure::TrueTypeFont;
+use iron_sheets_app_core::d2::own::Defaults;
 use iron_sheets_app_core::d2::{self, newer::Newer};
 use iron_sheets_app_core::i18n::{fill, tr};
+use iron_sheets_core::config::D2Layout;
+use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -55,6 +58,7 @@ pub struct View<'a> {
     pub boards: Boards,
     pub poses: Option<u32>,
     pub known: Option<&'a Pictures>,
+    pub defaults: Defaults,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -332,6 +336,7 @@ impl GraphMeasurer for Measurer<'_> {
 pub struct Laid {
     pub graph: Graph,
     pub result: LayoutResult,
+    pub captions: BTreeMap<EdgeId, Point>,
     labels: BTreeMap<NodeId, String>,
     styles: BTreeMap<NodeId, SourceNodeStyle>,
     look: Option<Look>,
@@ -386,9 +391,29 @@ impl Laid {
                 g, r, l, s, options, sketch, config,
             )?
         };
-        match &self.look {
-            Some(look) => look.dress(json, g, r, options, (still, sketch)),
-            None => Ok(json),
+        if self.look.is_none() && self.captions.is_empty() {
+            return Ok(json);
+        }
+        let mut v: Value = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
+        self.captioned(&mut v);
+        if let Some(look) = &self.look {
+            look.dress(&mut v, g, r, options, (still, sketch));
+        }
+        serde_json::to_vec(&v).map_err(|e| e.to_string())
+    }
+
+    fn captioned(&self, v: &mut Value) {
+        let edges = self.graph.edges().map(|e| e.0);
+        let drawn = edges.filter(|id| !self.result.removed_edges.contains(id));
+        let lines = v["connections"].as_array_mut().into_iter().flatten();
+        for (c, id) in lines.zip(drawn) {
+            if let Some(p) = self.captions.get(&id)
+                && c["iconAnimation"].is_null()
+                && c["label"].as_str().is_some_and(|l| !l.is_empty())
+            {
+                let [x, y] = [p.x, p.y].map(|v| v.round() as i64);
+                c["motionLabel"] = json!({"x": x, "y": y, "opacity": 1});
+            }
         }
     }
 }
@@ -487,6 +512,7 @@ impl Layouter<'_> {
         Ok(Laid {
             graph,
             result,
+            captions: BTreeMap::new(),
             labels,
             styles,
             look,
@@ -584,7 +610,7 @@ fn follow(before: &Laid, now: &mut Laid) -> Result<(), String> {
     }
 }
 
-fn in_sequence(graph: &Graph, a: NodeId, b: NodeId) -> bool {
+pub fn in_sequence(graph: &Graph, a: NodeId, b: NodeId) -> bool {
     let owner = |mut id: Option<NodeId>| {
         while let Some(n) = id.filter(|n| !graph.is_sequence_diagram(*n)) {
             id = graph.node(n).and_then(|n| n.parent);
@@ -735,13 +761,15 @@ fn compile_text(
     let config = compiler::extract_config_checked(&compiler, root)
         .map_err(|e| e.first().map(ToString::to_string).unwrap_or_default())?
         .unwrap_or_default();
+    let known = |id: &i64| d2_rs_core::theme::palette(*id).is_some();
     let theme = if view.dark {
         config
             .dark_theme_id
             .or(config.theme_id)
+            .or(view.defaults.dark_theme.filter(known))
             .or(Some(DARK_THEME))
     } else {
-        config.theme_id
+        config.theme_id.or(view.defaults.theme.filter(known))
     };
     if let Some(id) = theme
         && d2_rs_core::theme::palette(id).is_none()
@@ -756,7 +784,7 @@ fn compile_text(
     } else {
         &config.theme_overrides
     };
-    let sketch = config.sketch.unwrap_or(false);
+    let sketch = config.sketch.unwrap_or(view.defaults.sketch);
     let rules = theme
         .and_then(d2_rs_core::theme::palette)
         .map(|p| p.special_rules);
@@ -766,7 +794,11 @@ fn compile_text(
     let engine = match config.layout_engine.as_deref() {
         Some(n) => n.parse().map_err(|e| format!("{e}"))?,
         None if newer.needs_tala.is_some() => EngineKind::Tala,
-        None => EngineKind::Elk,
+        None => match view.defaults.layout {
+            D2Layout::Elk => EngineKind::Elk,
+            D2Layout::Dagre => EngineKind::Dagre,
+            D2Layout::Tala => EngineKind::Tala,
+        },
     };
     let targets = compiler::board_targets(&compiler, root);
     let names: Vec<String> = targets.iter().map(|(n, _)| n.clone()).collect();
@@ -897,7 +929,8 @@ fn compile_text(
         let board = tree.get_board(&d2_tree::keys(&b.path)?);
         b.drawn = board.is_some_and(|t| !t.is_folder_only());
     }
-    let pictures = d2_images::load(&pictures, files.as_ref(), view.known)?;
+    let motion = view.moving.then_some(cancel);
+    let pictures = d2_images::load(&pictures, files.as_ref(), view.known, motion)?;
     #[cfg(test)]
     options.asset_data.extend(
         pictures

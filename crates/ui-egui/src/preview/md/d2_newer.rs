@@ -337,13 +337,12 @@ impl Look {
 
     pub fn dress(
         &self,
-        json: Vec<u8>,
+        v: &mut Value,
         graph: &Graph,
         result: &LayoutResult,
         options: &RenderOptions,
         (still, sketch): (bool, bool),
-    ) -> Result<Vec<u8>, String> {
-        let mut v: Value = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
+    ) {
         let theme = Theme::new(options.theme_id.unwrap_or(0), &options.theme_overrides);
         let repeats: HashMap<&str, NodeId> = result
             .sequence_v2
@@ -383,7 +382,7 @@ impl Look {
         for c in v["connections"].as_array_mut().into_iter().flatten() {
             dress_line(c);
         }
-        for (owner, at, shape) in self.ends.markers(&v, graph, result) {
+        for (owner, at, shape) in self.ends.markers(v, graph, result) {
             let all = v["shapes"].as_array_mut().into_iter().flatten();
             if let Some(owner) = all.into_iter().find(|s| s["id"] == owner) {
                 carry(owner, at, shape);
@@ -394,9 +393,8 @@ impl Look {
             shapes.retain(|s| s["id"].as_str().is_none_or(|id| !hidden.contains_key(id)));
         }
         if still {
-            d2_tags::hang(&mut v, false);
+            d2_tags::hang(v, false);
         }
-        serde_json::to_vec(&v).map_err(|e| e.to_string())
     }
 }
 

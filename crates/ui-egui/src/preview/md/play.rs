@@ -185,6 +185,8 @@ struct Play {
     at: u64,
     way: Option<(Way, usize)>,
     playing: bool,
+    resume: bool,
+    arriving: bool,
     seen: Option<f64>,
     due: f64,
     shown: f64,
@@ -203,6 +205,8 @@ pub struct Plays {
     out: Sender<Answer>,
     done: Receiver<Answer>,
     news: bool,
+    autoplay: bool,
+    speed: f64,
 }
 
 impl Default for Plays {
@@ -215,6 +219,8 @@ impl Default for Plays {
             out,
             done,
             news: false,
+            autoplay: true,
+            speed: 1.0,
         }
     }
 }
@@ -229,7 +235,7 @@ pub fn hidden(window: ViewportId, ctx: &Context) -> bool {
 }
 
 impl Play {
-    fn new(film: Arc<dyn Film>) -> Self {
+    fn new(film: Arc<dyn Film>, playing: bool) -> Self {
         let (boards, starts) = signs(&film);
         Play {
             film,
@@ -237,7 +243,9 @@ impl Play {
             starts,
             at: 0,
             way: None,
-            playing: true,
+            playing,
+            resume: false,
+            arriving: false,
             seen: None,
             due: 0.0,
             shown: f64::MAX,
@@ -255,18 +263,34 @@ impl Play {
         (self.boards, self.starts) = signs(&film);
         self.film = film;
         self.go(&place);
-        self.playing |= self.trouble.is_some();
+        self.playing = self.runs() || self.resume;
         self.calm();
         for f in &mut self.faces {
             (f.shown, f.asked) = (None, None);
         }
     }
 
+    fn runs(&self) -> bool {
+        self.playing && !self.arriving
+    }
+
+    fn land(&mut self) {
+        if let Some((way, part @ 0)) = &mut self.way
+            && way.camera
+        {
+            (*part, self.at) = (1, way.parts[1].start);
+        }
+        self.arriving = false;
+    }
+
     fn calm(&mut self) {
         (self.broken, self.slow, self.trouble) = (false, 0, None);
+        (self.resume, self.arriving) = (false, false);
     }
 
     fn halt(&mut self, why: &str) {
+        self.resume |= self.runs();
+        self.land();
         (self.playing, self.trouble) = (false, Some(why.into()));
     }
 
@@ -322,13 +346,13 @@ impl Play {
         false
     }
 
-    fn advance(&mut self, now: f64, stays: bool) {
+    fn advance(&mut self, now: f64, stays: bool, speed: f64) {
         if let Some(seen) = self.seen
             && self.playing
             && stays
         {
             let step = (now - seen).clamp(0.0, (self.due - seen).max(0.0) + SLACK);
-            self.step((step * NS) as u64);
+            self.step((step * speed * NS) as u64);
         }
         self.seen = Some(now);
         self.due = self.due.max(now);
@@ -343,6 +367,11 @@ impl Play {
         while let Some(more) = by.checked_sub(way.parts[*part].end - self.at) {
             by = more;
             *part += 1;
+            if self.arriving {
+                (self.playing, self.arriving) = (false, false);
+                self.at = way.parts[*part].start;
+                return;
+            }
             if *part == way.parts.len() {
                 *part = way.again;
                 by = by.checked_rem(round).unwrap_or(0);
@@ -405,6 +434,54 @@ impl Plays {
         self.slots.contains_key(&slot)
     }
 
+    #[cfg(any(test, feature = "d2"))]
+    pub fn set(&mut self, autoplay: bool, speed: f32) -> bool {
+        self.speed = match f64::from(speed) {
+            s if s.is_finite() => s.clamp(0.1, 5.0),
+            _ => 1.0,
+        };
+        if autoplay == self.autoplay {
+            return false;
+        }
+        self.autoplay = autoplay;
+        self.resting.clear();
+        for p in self.slots.values_mut() {
+            if p.trouble.is_some() {
+                p.resume = autoplay;
+                continue;
+            }
+            p.playing = autoplay;
+            if autoplay {
+                p.arriving = false;
+            } else {
+                p.land();
+            }
+        }
+        true
+    }
+
+    pub fn speed(&self) -> f64 {
+        self.speed
+    }
+
+    pub fn begin(&mut self, slot: u64, board: &str) {
+        let place = Place {
+            board: board.to_owned(),
+            into: 0,
+            way: None,
+        };
+        self.resting.insert(slot, (place, true));
+    }
+
+    pub fn begun(&self, slot: u64) -> bool {
+        !self.known(slot) && self.resting.get(&slot).is_some_and(|(_, on)| *on)
+    }
+
+    pub fn forget(&mut self, slot: u64) {
+        self.slots.remove(&slot);
+        self.resting.remove(&slot);
+    }
+
     pub fn load(&mut self, slot: u64, film: Option<Arc<dyn Film>>, board: &str) {
         match (film, self.slots.get_mut(&slot)) {
             (None, _) => {
@@ -413,7 +490,7 @@ impl Plays {
             (Some(f), Some(p)) if film_id(&p.film) == film_id(&f) => {}
             (Some(f), Some(p)) => p.swap(f),
             (Some(f), None) => {
-                let mut p = Play::new(f);
+                let mut p = Play::new(f, self.autoplay);
                 match self.resting.remove(&slot) {
                     Some((place, playing)) => {
                         p.playing = playing;
@@ -457,7 +534,7 @@ impl Plays {
                 if resting.len() > 1024 {
                     resting.clear();
                 }
-                resting.insert(*slot, (p.place(), p.playing || p.trouble.is_some()));
+                resting.insert(*slot, (p.place(), p.runs() || p.resume));
             }
             !gone
         });
@@ -501,15 +578,15 @@ impl Plays {
         let many = p.boards.len() > 1;
         let period = p.film.period().max(1);
         let runs = p.playing && p.at < period;
-        (many || p.trouble.is_some()).then(|| BarState {
+        Some(BarState {
             boards: p.boards.clone(),
             at: p.film.stop_at(p.at),
-            playing: Some(p.playing),
+            playing: Some(p.runs()),
             line: many.then(|| Line {
                 at: p.on_tour() as f32 / period as f32,
                 starts: p.starts.clone(),
                 colors: p.film.line(),
-                runs: runs.then(|| (p.driver, period as f64 / NS)),
+                runs: runs.then(|| (p.driver, period as f64 / NS / self.speed)),
             }),
             trouble: p.trouble.clone(),
         })
@@ -519,15 +596,19 @@ impl Plays {
         let Some(p) = self.slots.get_mut(&slot) else {
             return false;
         };
-        if p.boards.len() < 2 && (p.trouble.is_none() || matches!(act, Act::Board(_))) {
+        if p.boards.len() < 2 && act != Act::Toggle {
             return false;
         }
+        let runs = p.runs();
         p.calm();
         match act {
             Act::Toggle => {
-                p.playing = !p.playing;
+                p.playing = !runs;
                 if p.playing {
                     (p.at, p.way) = (p.on_tour(), None);
+                    if p.film.next_change(p.at) >= NEVER {
+                        p.at = 0;
+                    }
                 }
             }
             Act::Board(i) => {
@@ -549,11 +630,13 @@ impl Plays {
         if p.boards.len() < 2 {
             return None;
         }
+        let runs = self.autoplay || p.runs();
         p.calm();
         let way = p.film.open(to, Open::Link(p.film.stop_at(p.at)));
         let camera = way.camera;
         p.at = way.parts[0].start;
-        (p.way, p.playing) = (Some((way, 0)), true);
+        p.arriving = camera && !runs;
+        (p.way, p.playing) = (Some((way, 0)), camera || runs);
         Some(camera)
     }
 
@@ -612,7 +695,7 @@ impl Plays {
             return p.texture(surface, false);
         }
         let stays = p.stays(pass, ctx);
-        p.advance(now, stays);
+        p.advance(now, stays, self.speed);
         p.driver = pass;
         let covered = surface == 0 && p.faces[1].shown_in(pass);
         if covered || width <= 0.0 {
@@ -631,10 +714,11 @@ impl Plays {
         let side = ctx.input(|i| i.max_texture_side);
         let width = frame_width(want, size, side, pixels);
         let current = face.shown.is_some_and(|(shown, w)| {
-            w == width && (shown == at || (shown < at && at - shown < p.film.next_change(shown)))
+            (w == width || (p.playing && w > width))
+                && (shown == at || (shown < at && at - shown < p.film.next_change(shown)))
         });
         let wait = if p.playing && next > 0 {
-            Some((next as f64 / NS).min(3600.0))
+            Some((next as f64 / NS / self.speed).min(3600.0))
         } else {
             p.playing.then_some(FRAME)
         };
@@ -742,8 +826,10 @@ pub fn bar(
     let play = state.playing.map(|on| {
         let (tip, icon) = if on {
             (tr("Pause"), Icon::Pause)
-        } else {
+        } else if state.boards.len() > 1 {
             (tr("Play the boards"), Icon::Play)
+        } else {
+            (tr("Play"), Icon::Play)
         };
         ("play", tip, icon, Act::Toggle)
     });
@@ -800,6 +886,7 @@ pub fn bar(
     let row = row.with_max_x(row.max.x.max(ui.max_rect().max.x));
     let (text, color) = match &state.trouble {
         Some(t) => (t.to_string(), Color32::from_rgb(220, 70, 70)),
+        None if !many => return act,
         None => (format!("{name}  {}/{n}", state.at + 1), look.text),
     };
     if let Some(t) = &state.trouble {

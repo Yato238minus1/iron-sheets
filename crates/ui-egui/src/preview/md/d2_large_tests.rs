@@ -90,7 +90,7 @@ fn drawing(elements: usize, color: &str) -> String {
     svg + "</svg>"
 }
 
-fn files_in(dir: &std::path::Path) -> Arc<NoteFiles> {
+pub(super) fn files_in(dir: &std::path::Path) -> Arc<NoteFiles> {
     let context = super::super::mermaid::Context {
         note: dir.join("n.md"),
         ..Default::default()
@@ -213,9 +213,21 @@ impl Files for Endless {
 fn a_diagram_has_at_most_256_pictures() {
     let wanted = |n: usize| (0..n).map(|i| (format!("p{i}.svg"), 64.0)).collect();
     let files = Endless(drawing(3, "red").into_bytes(), AtomicUsize::new(0));
-    let some = d2_images::load(&wanted(200), &files, None).unwrap();
+    let some = d2_images::load(
+        &wanted(200),
+        &files,
+        None,
+        Some(&CancellationToken::default()),
+    )
+    .unwrap();
     assert_eq!(some.len(), 200);
-    let most = d2_images::load(&wanted(400), &files, None).unwrap();
+    let most = d2_images::load(
+        &wanted(400),
+        &files,
+        None,
+        Some(&CancellationToken::default()),
+    )
+    .unwrap();
     assert_eq!(most.len(), 256);
     assert_eq!(
         files.1.load(Ordering::Relaxed),
@@ -232,7 +244,9 @@ fn the_size_of_a_picture_counts_in_bytes() {
         img.write_to(&mut png, image::ImageFormat::Png).unwrap();
         let files = Endless(png.into_inner(), AtomicUsize::new(0));
         let wanted = [("p.png".to_owned(), 64.0)].into();
-        d2_images::load(&wanted, &files, None).unwrap().len()
+        d2_images::load(&wanted, &files, None, Some(&CancellationToken::default()))
+            .unwrap()
+            .len()
     };
     assert_eq!(kept(100, 100), 1);
     assert_eq!(kept(8192, 4097), 0, "the library takes 8 bytes a pixel");
@@ -281,7 +295,7 @@ fn a_photo_taken_sideways_stands_upright() {
     }
 }
 
-fn waves(w: u32, h: u32) -> image::RgbaImage {
+pub(super) fn waves(w: u32, h: u32) -> image::RgbaImage {
     image::RgbaImage::from_fn(w, h, |x, y| {
         let (x, y) = (x as f32 / w as f32, y as f32 / h as f32);
         let wave = |v: f32| (127.0 + 120.0 * (v * 9.0).sin()) as u8;
@@ -333,6 +347,7 @@ fn photos_are_drawn_like_the_library_does_under_what_lies_on_them() {
                 id: p.id.clone(),
                 asset: p.asset.clone(),
                 levels: None,
+                moving: None,
             });
         }
         let theirs = Player::new(&d, &stop).unwrap();
@@ -411,7 +426,7 @@ fn what_is_too_large_loses_its_transitions_first_and_its_boards_last() {
             ..view(poses)
         };
         let d = d2_render::compile(&src, view, &no_files(), &stop).unwrap();
-        Player::new(&d, &stop).unwrap().weight()
+        Player::new(&d, &stop).unwrap().checked_weight()
     };
     let one = weigh(Boards::One, None);
     let holds = weigh(Boards::Auto, Some(0));

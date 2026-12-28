@@ -8,6 +8,7 @@ struct Fake {
     painted: AtomicUsize,
     widths: Mutex<Vec<u32>>,
     moving: bool,
+    rests_from: u64,
     takes: Duration,
     fails: AtomicBool,
 }
@@ -30,7 +31,9 @@ impl Film for Fake {
         Way::new(zoom, Vec::new(), vec![own.clone()], own)
     }
     fn next_change(&self, at: u64) -> u64 {
-        if self.moving {
+        if at >= self.rests_from {
+            u64::MAX
+        } else if self.moving {
             0
         } else {
             self.stops[self.stop_at(at)].end - at
@@ -64,19 +67,24 @@ fn film(paths: &[&str], moving: bool) -> Arc<Fake> {
 }
 
 fn slow_film(paths: &[&str], moving: bool, ms: u64) -> Arc<Fake> {
+    Arc::new(fake(paths, moving, ms))
+}
+
+fn fake(paths: &[&str], moving: bool, ms: u64) -> Fake {
     let stop = |(i, p): (usize, &&str)| Stop {
         path: (*p).to_string(),
         arrive: i as u64 * 1_000_000_000,
         end: (i as u64 + 1) * 1_000_000_000,
     };
-    Arc::new(Fake {
+    Fake {
         stops: paths.iter().enumerate().map(stop).collect(),
         painted: AtomicUsize::new(0),
         widths: Mutex::default(),
         moving,
+        rests_from: u64::MAX,
         takes: Duration::from_millis(ms),
         fails: AtomicBool::new(false),
-    })
+    }
 }
 
 struct Pass<'a> {
@@ -271,6 +279,18 @@ fn a_moving_picture_is_smaller_than_a_resting_one() {
 }
 
 #[test]
+fn a_frame_that_rests_for_long_is_painted_once() {
+    let (ctx, mut plays) = (Context::default(), Plays::default());
+    let f = film(&["", "x"], false);
+    plays.load(1, Some(f.clone()), "");
+    for t in 0..19 {
+        panes(&ctx, &mut plays, f64::from(t) * 0.05, &[4000.0]);
+    }
+    settle(&ctx, &mut plays);
+    assert_eq!(*f.widths.lock().unwrap(), [4000]);
+}
+
+#[test]
 fn a_picture_that_was_not_shown_goes_on_where_it_stopped() {
     let (ctx, mut plays) = (Context::default(), Plays::default());
     plays.load(1, Some(film(&["", "x", "y"], true)), "");
@@ -281,6 +301,25 @@ fn a_picture_that_was_not_shown_goes_on_where_it_stopped() {
     pass(&ctx, &mut plays, 60.0);
     let gone = plays.slots[&1].at - before;
     assert!(gone < 1_200_000_000, "{gone}");
+}
+
+#[test]
+fn play_starts_a_diagram_again_that_has_run_to_its_end() {
+    let (ctx, mut plays) = (Context::default(), Plays::default());
+    let f = Fake {
+        rests_from: 100_000_000,
+        ..fake(&[""], true, 0)
+    };
+    plays.load(1, Some(Arc::new(f)), "");
+    for t in 0..20 {
+        pass(&ctx, &mut plays, f64::from(t) * 0.016);
+    }
+    assert!(!plays.slots[&1].playing, "stops by itself");
+    assert!(plays.slots[&1].at >= 100_000_000);
+    assert!(plays.act(1, Act::Toggle));
+    assert_eq!(plays.slots[&1].at, 0);
+    pass(&ctx, &mut plays, 0.4);
+    assert!(plays.slots[&1].playing);
 }
 
 #[test]
@@ -567,11 +606,13 @@ fn a_frame_that_fails_stops_the_film_and_says_so() {
 }
 
 #[test]
-fn a_film_without_boards_gets_a_play_button_when_it_was_stopped() {
+fn a_film_without_boards_has_a_button_and_no_line_also_after_it_was_stopped() {
     let (ctx, mut plays, f) = (Context::default(), Plays::default(), film(&[""], true));
     plays.load(1, Some(f.clone()), "");
     pass(&ctx, &mut plays, 0.0);
-    assert!(plays.bar(1).is_none() && !plays.act(1, Act::Toggle));
+    let bar = plays.bar(1).unwrap();
+    assert!(bar.playing == Some(true) && bar.line.is_none());
+    assert!(!plays.act(1, Act::Board(0)) && !plays.act(1, Act::Seek(0.5)));
     f.fails.store(true, Ordering::SeqCst);
     for t in 1..4 {
         pass(&ctx, &mut plays, f64::from(t) * 0.02);
@@ -580,7 +621,8 @@ fn a_film_without_boards_gets_a_play_button_when_it_was_stopped() {
     assert!(bar.trouble.is_some() && bar.line.is_none() && plays.troubled(1));
     f.fails.store(false, Ordering::SeqCst);
     assert!(plays.act(1, Act::Toggle));
-    assert!(plays.bar(1).is_none() && !plays.troubled(1));
+    assert_eq!(plays.bar(1).unwrap().playing, Some(true));
+    assert!(!plays.troubled(1));
 }
 
 #[test]
@@ -688,7 +730,7 @@ fn the_note_rests_under_the_fullscreen_viewer() {
 
 #[test]
 fn a_way_without_length_ends() {
-    let mut p = Play::new(film(&["", "x"], true));
+    let mut p = Play::new(film(&["", "x"], true), true);
     for (parts, again, end) in [
         (vec![5..5, 7..7], 0, 5),
         (vec![0..4, 7..7], 1, 7),
@@ -801,4 +843,142 @@ fn the_line_shows_its_pieces_without_the_mouse_and_fills_while_a_board_rests() {
     }
     let (wait, _) = draw_line(&ctx, &mut plays, 0.7, wide);
     assert!(wait > Duration::from_secs(5), "paused: {wait:?}");
+}
+
+#[test]
+fn without_autoplay_nothing_moves_until_play_is_pressed() {
+    for boards in [&["", "x"][..], &[""]] {
+        let (ctx, mut plays, f) = (Context::default(), Plays::default(), film(boards, true));
+        plays.set(false, 1.0);
+        plays.load(1, Some(f.clone()), "");
+        assert_eq!(plays.bar(1).unwrap().playing, Some(false), "{boards:?}");
+        for t in 0..4 {
+            pass(&ctx, &mut plays, f64::from(t) * 0.02);
+        }
+        let d = pass(&ctx, &mut plays, 0.5);
+        assert!(d > Duration::from_secs(5), "no repaint, {d:?}");
+        assert_eq!(f.painted.load(Ordering::SeqCst), 1, "one still picture");
+        plays.act(1, Act::Toggle);
+        assert_eq!(plays.bar(1).unwrap().playing, Some(true));
+        for t in 0..4 {
+            pass(&ctx, &mut plays, 0.6 + f64::from(t) * 0.02);
+        }
+        assert!(plays.slots[&1].at > 0, "{boards:?}");
+        plays.load(1, Some(film(boards, true)), "");
+        assert_eq!(plays.bar(1).unwrap().playing, Some(true), "after an edit");
+        plays.act(1, Act::Toggle);
+        assert_eq!(plays.bar(1).unwrap().playing, Some(false));
+    }
+}
+
+#[test]
+fn the_autoplay_switch_reaches_the_diagrams_on_the_page() {
+    let mut plays = Plays::default();
+    plays.set(false, 1.0);
+    plays.load(1, Some(film(&["", "x"], true)), "");
+    assert!(plays.set(true, 1.0));
+    assert_eq!(plays.bar(1).unwrap().playing, Some(true));
+    assert!(!plays.set(true, 2.0), "the speed is no new picture");
+    assert!(plays.set(false, 2.0));
+    assert_eq!(plays.bar(1).unwrap().playing, Some(false));
+}
+
+#[test]
+fn a_paused_diagram_that_failed_does_not_start_with_the_next_edit() {
+    for running in [false, true] {
+        let (ctx, mut plays) = (Context::default(), Plays::default());
+        plays.set(running, 1.0);
+        let f = film(&["", "x"], true);
+        f.fails.store(true, Ordering::SeqCst);
+        plays.load(1, Some(f), "");
+        pass(&ctx, &mut plays, 0.0);
+        settle(&ctx, &mut plays);
+        assert!(plays.troubled(1));
+        plays.load(1, Some(film(&["", "x"], true)), "");
+        assert_eq!(plays.bar(1).unwrap().playing, Some(running));
+    }
+}
+
+#[test]
+fn the_autoplay_switch_also_counts_for_a_diagram_that_failed() {
+    for on in [false, true] {
+        let (ctx, mut plays) = (Context::default(), Plays::default());
+        plays.set(!on, 1.0);
+        let f = film(&["", "x"], true);
+        f.fails.store(true, Ordering::SeqCst);
+        plays.load(1, Some(f), "");
+        pass(&ctx, &mut plays, 0.0);
+        settle(&ctx, &mut plays);
+        assert!(plays.troubled(1));
+        plays.set(on, 1.0);
+        plays.load(1, Some(film(&["", "x"], true)), "");
+        assert_eq!(plays.bar(1).unwrap().playing, Some(on));
+    }
+}
+
+#[test]
+fn a_ride_that_is_stopped_ends_at_the_board_it_goes_to() {
+    for by_switch in [false, true] {
+        let (ctx, mut plays) = (Context::default(), Plays::default());
+        plays.set(by_switch, 1.0);
+        let f = film(&["", "x"], true);
+        plays.load(1, Some(f.clone()), "");
+        pass(&ctx, &mut plays, 0.0);
+        plays.open(1, 1);
+        pass(&ctx, &mut plays, 0.02);
+        settle(&ctx, &mut plays);
+        assert!(plays.slots[&1].at >= 2_000_000_000, "on the way");
+        if by_switch {
+            plays.set(false, 1.0);
+        } else {
+            f.fails.store(true, Ordering::SeqCst);
+            pass(&ctx, &mut plays, 0.06);
+            settle(&ctx, &mut plays);
+            assert!(plays.troubled(1));
+        }
+        assert_eq!(plays.slots[&1].at, 1_000_000_000);
+        assert_eq!(plays.bar(1).unwrap().playing, Some(false));
+    }
+}
+
+#[test]
+fn a_link_in_a_paused_diagram_zooms_and_then_rests() {
+    let (ctx, mut plays) = (Context::default(), Plays::default());
+    plays.set(false, 1.0);
+    plays.load(1, Some(film(&["", "x"], true)), "");
+    pass(&ctx, &mut plays, 0.0);
+    assert_eq!(plays.open(1, 1), Some(true), "with the camera");
+    assert_eq!(plays.bar(1).unwrap().playing, Some(false));
+    let zoom = plays.slots[&1].at;
+    pass(&ctx, &mut plays, 0.02);
+    pass(&ctx, &mut plays, 0.1);
+    assert!(plays.slots[&1].at > zoom, "the camera moves");
+    for t in 0..20 {
+        pass(&ctx, &mut plays, 0.2 + f64::from(t) * 0.05);
+    }
+    assert_eq!(plays.slots[&1].at, 1_000_000_000, "rests at the board");
+    plays.act(1, Act::Toggle);
+    assert_eq!(plays.bar(1).unwrap().playing, Some(true));
+}
+
+#[test]
+fn the_speed_is_that_of_the_setting() {
+    for (speed, want) in [
+        (0.5, 0.5),
+        (2.0, 2.0),
+        (f32::NAN, 1.0),
+        (0.0, 0.1),
+        (1e9, 5.0),
+    ] {
+        let (ctx, mut plays) = (Context::default(), Plays::default());
+        plays.set(true, speed);
+        let nine: Vec<String> = (0..9).map(|i| i.to_string()).collect();
+        let nine: Vec<&str> = nine.iter().map(String::as_str).collect();
+        plays.load(1, Some(film(&nine, true)), "");
+        for t in 0..=50 {
+            pass(&ctx, &mut plays, f64::from(t) * 0.02);
+        }
+        let at = plays.slots[&1].at as f64 / NS;
+        assert!((at - want).abs() < 0.05 * want, "{speed}: {at}");
+    }
 }

@@ -3,8 +3,9 @@
 
 use super::d2_layers::{self, Bitmaps};
 use super::d2_render::{Board, Drawing, PRESSED_INTERVAL_MS};
-use super::d2_scene::{Assets, Builder, Scene, too_large};
+use super::d2_scene::{Assets, Builder, Films, Scene, too_large};
 use super::d2_slide::{end_labels, slides};
+use super::d2_spots;
 use super::d2_ways::ways;
 use super::play::{Open, Stop, Way};
 use d2_rs_core::CancellationToken;
@@ -17,6 +18,7 @@ use d2_rs_render::playback_icons;
 use d2_rs_render::target::TargetDiagram;
 use d2_rs_render::target::playback::PlaybackFrame;
 use d2_rs_render::{VideoCameraPose, VideoLayerRoute};
+use d2_rs_scene::{AnimationProperty, Asset, AssetId, Bounds, Matrix, Node, Point, Track};
 use egui::vec2;
 use iron_sheets_app_core::i18n::tr;
 use parking_lot::Mutex;
@@ -28,6 +30,10 @@ const FOREVER: u64 = i64::MAX as u64;
 const AGES: u64 = 1 << 50;
 const MAX_SCENES: usize = 6000;
 const ROOMY: usize = 128 << 20;
+pub const DASHES_PER_TURN: u64 = 10;
+const FITTED: f64 = 0.125;
+const EDGE: f64 = 2.0;
+const NEAR: f64 = 5.0;
 const KEPT_PIXELS: usize = 2 << 20;
 const REST: VideoCameraPose = VideoCameraPose {
     scale: 1.0,
@@ -45,6 +51,7 @@ struct Segment {
     start: u64,
     end: u64,
     elapsed: u64,
+    clock: u64,
     moving_until: u64,
     group: Option<usize>,
     owner: usize,
@@ -72,13 +79,25 @@ struct Place {
     group: [f64; 2],
 }
 
-type Base = ((usize, [u32; 2]), Vec<u8>);
+struct Part {
+    root: Option<Box<Node>>,
+    assets: Vec<AssetId>,
+    spots: Vec<[[usize; 2]; 2]>,
+}
+
+struct Kept {
+    key: (usize, [u32; 2]),
+    below: Option<Vec<u8>>,
+    last: Option<Vec<u8>>,
+    part: Option<Option<Part>>,
+}
 
 struct Film {
     scenes: Vec<Scene>,
     assets: Assets,
     bitmaps: Bitmaps,
-    base: Option<Base>,
+    kept: Option<Kept>,
+    shown: Vec<usize>,
 }
 
 pub struct Player {
@@ -88,6 +107,9 @@ pub struct Player {
     base_bytes: usize,
     segments: Vec<Segment>,
     places: Vec<Place>,
+    films: Films,
+    playing: Vec<Vec<usize>>,
+    begins: Vec<u64>,
     content: [f64; 2],
     movement_ms: i64,
     tour: usize,
@@ -117,6 +139,30 @@ struct Leg {
 
 fn ns(ms: i64) -> u64 {
     u64::try_from(ms).unwrap_or(0).saturating_mul(NS_PER_MS)
+}
+
+fn run_on(n: &mut Node, ahead: i64, period: i64) {
+    let turning = |t: &Track| t.repeat && t.delay == 0 && t.duration > 0;
+    let tracks = n.animations.iter_mut().flatten();
+    let mut tracks: Vec<&mut Track> = tracks.filter(|t| turning(t)).collect();
+    let lifted = |t: &&mut Track| t.property == AnimationProperty::DROP_SHADOW;
+    let lifted = tracks.iter().any(lifted);
+    for t in &mut tracks {
+        let turns = match t.property {
+            AnimationProperty::STROKE_DASH_OFFSET => DASHES_PER_TURN as i64,
+            _ if lifted => 1,
+            _ => continue,
+        };
+        let times = (period as f64 * turns as f64 / t.duration as f64).round();
+        let fitted = period as f64 * turns as f64 / times.max(1.0);
+        if (fitted / t.duration as f64 - 1.0).abs() <= FITTED {
+            t.duration = fitted.round() as i64;
+        }
+        t.phase = ahead.rem_euclid(t.duration);
+    }
+    for c in n.children.iter_mut().flatten() {
+        run_on(c, ahead, period);
+    }
 }
 
 fn walk<'a>(board: &'a TargetDiagram, interval_ms: i64, out: &mut Vec<(PlaybackFrame<'a>, u64)>) {
@@ -178,6 +224,7 @@ fn plan(
             start: now,
             end: now.saturating_add(length),
             elapsed: ns(frame.elapsed_ms) + offset,
+            clock: 0,
             moving_until: 0,
             group: viewports.group(frame.diagram),
             owner,
@@ -342,6 +389,9 @@ impl Player {
                 places.push(places[rest]);
             }
         }
+        for s in &mut segments {
+            s.clock = s.start;
+        }
         let mut player = Self {
             period: segments.last().map_or(1, |s| s.end).max(1),
             tour: segments.len(),
@@ -356,8 +406,12 @@ impl Player {
                 scenes,
                 assets: builder.assets,
                 bitmaps: builder.bitmaps,
-                base: None,
+                kept: None,
+                shown: vec![usize::MAX; builder.films.len()],
             }),
+            films: builder.films,
+            playing: Vec::new(),
+            begins: Vec::new(),
             segments,
             places,
             content,
@@ -381,6 +435,7 @@ impl Player {
             let mut stay = Segment {
                 scene,
                 elapsed,
+                clock: player.stops[to].arrive,
                 ..rest.like(to)
             };
             if scene != rests[to] {
@@ -393,6 +448,7 @@ impl Player {
             let length = route.as_ref().map_or(0, |r| ns(r.duration_ms(movement_ms)));
             let camera = Segment {
                 route: route.clone().map(|r| (r, length)),
+                clock: player.stops[to].arrive.saturating_sub(length),
                 ..player.segments[rests[from]].like(to)
             };
             if route.is_some() {
@@ -401,17 +457,49 @@ impl Player {
             }
         }
         let film = player.film.get_mut();
+        player.base_bytes = player.node_bytes / film.scenes.len();
+        let sharp = (player.content[0] * player.content[1] * 4.0) as usize;
+        let (mut below, mut last) = (0, 0);
         for s in &mut film.scenes {
-            s.layers = d2_layers::layers(&mut s.document, &film.bitmaps);
+            s.layers = d2_layers::layers(&mut s.document, &film.bitmaps, &player.films);
             let root = s.document.root.as_deref();
             s.assets.retain(|id| {
                 !film.bitmaps.contains_key(id) || root.is_some_and(|r| d2_layers::shows(r, id))
             });
+            let films = player.films.iter().enumerate();
+            let films = films.filter(|(_, (id, _))| s.assets.contains(id));
+            player.playing.push(films.map(|(n, _)| n).collect());
+            s.moves = root.is_some_and(|r| d2_layers::moves(r, &player.films));
             if s.layers.is_some() {
-                player.base_bytes = KEPT_PIXELS * 4;
+                below = KEPT_PIXELS * 4;
+            }
+            if s.moves {
+                last = sharp.min(KEPT_PIXELS) * 8;
             }
         }
+        player.base_bytes += below + last;
+        let begin = |n: usize| {
+            let tour = player.segments[..player.tour].iter();
+            let shows = tour.filter(|s| player.playing[s.scene].contains(&n));
+            shows.map(|s| s.clock).min().unwrap_or(0)
+        };
+        player.begins = (0..player.films.len()).map(begin).collect();
         Ok(player)
+    }
+
+    pub fn run_on(&mut self) {
+        if self.stops.len() < 2 {
+            return;
+        }
+        let film = self.film.get_mut();
+        let mut done = vec![false; film.scenes.len()];
+        for s in &self.segments {
+            if !std::mem::replace(&mut done[s.scene], true)
+                && let Some(root) = film.scenes[s.scene].document.root.as_deref_mut()
+            {
+                run_on(root, s.clock as i64 - s.elapsed as i64, self.period as i64);
+            }
+        }
     }
 
     fn append(&mut self, segment: Segment, length: u64) -> Range<u64> {
@@ -522,7 +610,7 @@ impl Player {
     }
 
     pub fn moves(&self) -> bool {
-        self.tour > 1 || self.segments[0].moving_until > 0
+        self.tour > 1 || self.segments[0].moving_until > 0 || !self.playing[0].is_empty()
     }
 
     pub fn next_change(&self, at: u64) -> u64 {
@@ -530,9 +618,31 @@ impl Player {
         let leave = s.end - s.route.as_ref().map_or(0, |r| r.1);
         let local = s.elapsed.saturating_add(at.saturating_sub(s.start));
         if at >= leave || local < s.moving_until {
-            0
-        } else {
-            leave - at
+            return 0;
+        }
+        let clock = s.clock + at.saturating_sub(s.start);
+        let films = self.playing[s.scene].iter();
+        let next = films.filter_map(|n| self.frame(*n, clock).1);
+        next.fold(leave - at, u64::min)
+    }
+
+    pub fn longest_turn(&self) -> u64 {
+        self.films.iter().map(|f| f.1.turn()).max().unwrap_or(0)
+    }
+
+    fn frame(&self, film: usize, clock: u64) -> (usize, Option<u64>) {
+        let moving = &self.films[film].1;
+        let (frame, next) = moving.at(clock.saturating_sub(self.begins[film]));
+        (if clock == 0 { moving.at_rest() } else { frame }, next)
+    }
+
+    fn turn_pictures(&self, film: &mut Film, clock: u64, scenes: &[usize]) {
+        for &n in scenes.iter().flat_map(|s| &self.playing[*s]) {
+            let (id, moving) = &self.films[n];
+            let frame = self.frame(n, clock).0;
+            if std::mem::replace(&mut film.shown[n], frame) != frame {
+                film.assets.insert(id.clone(), moving.asset(frame));
+            }
         }
     }
 
@@ -612,6 +722,9 @@ impl Player {
         ];
         let (i, local, leg) = self.sample(at);
         let mut film = self.film.lock();
+        let s = &self.segments[i];
+        let scenes = leg.map_or([s.scene; 2], |l| [l.from, l.to]);
+        self.turn_pictures(&mut film, s.clock + at.saturating_sub(s.start), &scenes);
         match leg {
             Some(leg) => self.camera(&mut film, (i, local), &leg, scale, size),
             None => self.hold(&mut film, (self.segments[i].scene, local), scale, size),
@@ -633,45 +746,148 @@ impl Player {
         scale: f64,
         size: [u32; 2],
     ) -> Result<Frame, String> {
-        let (origin, wh) = self.px(i, scale, size);
+        let time = i64::try_from(local).unwrap_or(i64::MAX);
         let pixels = size.map(|v| v as usize);
+        let key = (i, size);
+        let mut kept = film.kept.take().filter(|k| k.key == key).unwrap_or(Kept {
+            key,
+            below: None,
+            last: None,
+            part: None,
+        });
+        let small = pixels[0] * pixels[1] <= KEPT_PIXELS;
+        let rgba = match self.again(film, &mut kept, scale, time) {
+            Some(rgba) => rgba,
+            None => {
+                let rgba = self.whole(film, &mut kept, scale, time)?;
+                if small && film.scenes[i].moves {
+                    kept.last = Some(rgba.clone());
+                }
+                rgba
+            }
+        };
+        if small && (kept.last.is_some() || kept.below.is_some()) {
+            film.kept = Some(kept);
+        }
+        Ok(Frame { size: pixels, rgba })
+    }
+
+    fn whole(
+        &self,
+        film: &mut Film,
+        kept: &mut Kept,
+        scale: f64,
+        time: i64,
+    ) -> Result<Vec<u8>, String> {
+        let (i, size) = kept.key;
+        let pixels = size.map(|v| v as usize);
+        let matte = film.scenes[i].matte;
         if film.scenes[i].layers.is_some() {
-            let time = i64::try_from(local).unwrap_or(i64::MAX);
-            let key = (i, size);
-            let mut rgba = match film.base.take().filter(|(k, _)| *k == key) {
-                Some((_, base)) => base,
+            let below = match kept.below.take() {
+                Some(below) => below,
                 None => {
-                    let mut base = filled(pixels, film.scenes[i].matte);
-                    self.below(film, i, (scale, size, REST), &mut base)?;
-                    base
+                    let mut below = filled(pixels, matte);
+                    self.below(film, i, (scale, size, REST), &mut below)?;
+                    below
                 }
             };
-            if pixels[0] * pixels[1] <= KEPT_PIXELS {
-                film.base = Some((key, rgba.clone()));
-            }
+            let mut rgba = below.clone();
+            kept.below = Some(below);
             self.above(film, i, (scale, size, REST), time, &mut rgba)?;
-            return Ok(Frame { size: pixels, rgba });
+            return Ok(rgba);
         }
-        let scene = &mut film.scenes[i];
-        scene.document.logical_width = f64::from(wh[0]);
-        scene.document.logical_height = f64::from(wh[1]);
-        let options = FrameOptions {
-            time: i64::try_from(local).unwrap_or(i64::MAX),
-            ..frame_options(wh)
+        let (origin, wh) = self.px(i, scale, size);
+        let image = drawn(film, i, wh, time)?;
+        if [image.width(), image.height()] == pixels && image.stride == pixels[0] * 4 {
+            return Ok(image.pix);
+        }
+        let mut rgba = filled(pixels, matte);
+        blit(&mut rgba, pixels, origin, &image, [[0, 0], pixels]);
+        Ok(rgba)
+    }
+
+    fn again(&self, film: &mut Film, kept: &mut Kept, scale: f64, time: i64) -> Option<Vec<u8>> {
+        let last = kept.last.as_mut()?;
+        let (i, size) = kept.key;
+        let part = kept
+            .part
+            .get_or_insert_with(|| self.part(film, i, scale, size));
+        let p = part.as_mut()?;
+        let pixels = size.map(|v| v as usize);
+        let change = |film: &mut Film, p: &mut Part| {
+            let scene = &mut film.scenes[i];
+            std::mem::swap(&mut scene.document.root, &mut p.root);
+            std::mem::swap(&mut scene.assets, &mut p.assets);
         };
-        let image = scene
-            .lend(&mut film.assets, |doc| d2_rs_raster::render(doc, &options))
-            .map_err(|e| e.to_string())?;
-        let size = pixels;
-        if image.width() == size[0] && image.height() == size[1] && image.stride == size[0] * 4 {
-            return Ok(Frame {
-                size,
-                rgba: image.pix,
-            });
+        change(film, p);
+        let (origin, wh) = self.px(i, scale, size);
+        let new = match &kept.below {
+            Some(below) => {
+                let at = self.matrix(&film.scenes, i, scale, size);
+                let mut pix = below.clone();
+                let done = film.scenes[i].lend(&mut film.assets, |doc| {
+                    paint_layer(&mut pix, size, doc, &frame_options(size), at, REST, time)
+                });
+                let rect = d2_rs_raster::Rect::new(0, 0, size[0].into(), size[1].into());
+                let stride = pixels[0] * 4;
+                done.ok()
+                    .map(|()| (NrgbaImage { pix, stride, rect }, [0, 0]))
+            }
+            None => drawn(film, i, wh, time).ok().map(|image| (image, origin)),
+        };
+        change(film, p);
+        let Some((image, origin)) = new else {
+            kept.part = Some(None);
+            return None;
+        };
+        for spot in &p.spots {
+            blit(last, pixels, origin, &image, *spot);
         }
-        let mut rgba = filled(size, scene.matte);
-        blit(&mut rgba, size, origin, &image);
-        Ok(Frame { size, rgba })
+        Some(last.clone())
+    }
+
+    fn part(&self, film: &Film, i: usize, scale: f64, size: [u32; 2]) -> Option<Part> {
+        let scene = &film.scenes[i];
+        let root = scene.document.root.as_deref()?;
+        let mut spots = Vec::new();
+        d2_spots::spots(root, Matrix::identity(), &self.films, &mut spots)?;
+        let ([x, y], k) = self.on_canvas(&scene.document, i, (scale, size));
+        let grown = |px: f64| spots.iter().map(move |s| s.expand(px / k, px / k));
+        let at = grown(NEAR).collect::<Vec<_>>();
+        let below = scene.layers.as_ref().map_or(0, |l| l.below);
+        let root = d2_spots::part(root, below, &at)?;
+        let place = |s: Bounds| {
+            let at = |v: f64, side: u32| v.clamp(0.0, f64::from(side)) as usize;
+            let corner = |p: Point, round: fn(f64) -> f64| {
+                [
+                    at(round(p.x * k + x), size[0]),
+                    at(round(p.y * k + y), size[1]),
+                ]
+            };
+            [corner(s.min, f64::floor), corner(s.max, f64::ceil)]
+        };
+        let photo = |id: &&AssetId| matches!(film.assets.get(*id), Some(Asset::RasterAsset { .. }));
+        let used = |id: &&AssetId| !photo(id) || d2_layers::shows(&root, id);
+        Some(Part {
+            spots: grown(EDGE).filter(|s| s.valid).map(place).collect(),
+            assets: scene.assets.iter().filter(used).cloned().collect(),
+            root: Some(Box::new(root)),
+        })
+    }
+
+    fn on_canvas(
+        &self,
+        document: &SceneDocument,
+        i: usize,
+        (scale, size): (f64, [u32; 2]),
+    ) -> ([f64; 2], f64) {
+        let (at, wh) = self.px(i, scale, size);
+        let view = &document.view_box;
+        let [w, h] = wh.map(f64::from);
+        let k = (w / view.width).min(h / view.height);
+        let x = f64::from(at[0]) + (w - view.width * k) / 2.0 - view.x * k;
+        let y = f64::from(at[1]) + (h - view.height * k) / 2.0 - view.y * k;
+        ([x, y], k)
     }
 
     fn below(
@@ -681,13 +897,8 @@ impl Player {
         (scale, size, pose): (f64, [u32; 2], VideoCameraPose),
         canvas: &mut [u8],
     ) -> Result<(), String> {
-        self.part(film, i, (scale, size, pose), (false, 0), canvas)?;
-        let (at, wh) = self.px(i, scale, size);
-        let view = &film.scenes[i].document.view_box;
-        let [w, h] = wh.map(f64::from);
-        let k = (w / view.width).min(h / view.height);
-        let x = f64::from(at[0]) + (w - view.width * k) / 2.0 - view.x * k;
-        let y = f64::from(at[1]) + (h - view.height * k) / 2.0 - view.y * k;
+        self.layer(film, i, (scale, size, pose), (false, 0), canvas)?;
+        let ([x, y], k) = self.on_canvas(&film.scenes[i].document, i, (scale, size));
         for l in film.scenes[i].layers.iter().flat_map(|l| &l.lifted) {
             let Some(levels) = film.bitmaps.get(&l.asset) else {
                 continue;
@@ -711,10 +922,10 @@ impl Player {
         time: i64,
         canvas: &mut [u8],
     ) -> Result<(), String> {
-        self.part(film, i, view, (true, time), canvas)
+        self.layer(film, i, view, (true, time), canvas)
     }
 
-    fn part(
+    fn layer(
         &self,
         film: &mut Film,
         i: usize,
@@ -818,6 +1029,24 @@ impl Player {
         })
     }
 
+    #[cfg(test)]
+    pub fn checked_weight(&self) -> usize {
+        self.asset_bytes + self.node_bytes
+    }
+
+    #[cfg(test)]
+    pub fn forget_frame(&self) {
+        self.film.lock().kept = None;
+    }
+
+    #[cfg(test)]
+    pub fn painted_in_part(&self) -> bool {
+        let film = self.film.lock();
+        film.kept
+            .as_ref()
+            .is_some_and(|k| matches!(k.part, Some(Some(_))))
+    }
+
     pub fn footer(&self) -> [u8; 4] {
         self.film.lock().scenes[0].footer
     }
@@ -843,13 +1072,37 @@ fn filled(size: [usize; 2], color: [u8; 4]) -> Vec<u8> {
     color.repeat(size[0] * size[1])
 }
 
-fn blit(out: &mut [u8], size: [usize; 2], origin: [i32; 2], image: &NrgbaImage) {
+fn drawn(film: &mut Film, i: usize, wh: [u32; 2], time: i64) -> Result<NrgbaImage, String> {
+    let scene = &mut film.scenes[i];
+    scene.document.logical_width = f64::from(wh[0]);
+    scene.document.logical_height = f64::from(wh[1]);
+    let options = FrameOptions {
+        time,
+        ..frame_options(wh)
+    };
+    scene
+        .lend(&mut film.assets, |doc| d2_rs_raster::render(doc, &options))
+        .map_err(|e| e.to_string())
+}
+
+fn blit(
+    out: &mut [u8],
+    size: [usize; 2],
+    origin: [i32; 2],
+    image: &NrgbaImage,
+    [from, to]: [[usize; 2]; 2],
+) {
     let at = origin.map(|v| v.max(0) as usize);
-    let w = image.width().min(size[0].saturating_sub(at[0])) * 4;
-    for y in 0..image.height().min(size[1].saturating_sub(at[1])) {
-        let to = ((at[1] + y) * size[0] + at[0]) * 4;
-        let from = y * image.stride;
-        if let (Some(d), Some(s)) = (out.get_mut(to..to + w), image.pix.get(from..from + w)) {
+    let end = |k: usize, own: usize| to[k].min(size[k]).min(at[k] + own);
+    let (left, right) = (from[0].max(at[0]), end(0, image.width()));
+    if left >= right {
+        return;
+    }
+    for y in from[1].max(at[1])..end(1, image.height()) {
+        let to = (y * size[0] + left) * 4..(y * size[0] + right) * 4;
+        let line = (y - at[1]) * image.stride;
+        let from = line + (left - at[0]) * 4..line + (right - at[0]) * 4;
+        if let (Some(d), Some(s)) = (out.get_mut(to), image.pix.get(from)) {
             d.copy_from_slice(s);
         }
     }
