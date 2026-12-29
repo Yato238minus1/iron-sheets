@@ -1,4 +1,4 @@
-# Iron Sheets Plugin API Reference (`api = 1`, `api_minor = 1`)
+# Iron Sheets Plugin API Reference (`api = 1`, `api_minor = 2`)
 
 This document describes the complete JSON + WebAssembly + OpenGL/GLSL plugin API implemented across `iron-sheets-core`, `iron-sheets-app-core`, `iron-sheets-ui-egui`, and `iron-sheets-plugin-sdk`.
 
@@ -12,6 +12,7 @@ Manifests declare `api = 1`. Additions that old plugins can ignore raise the min
 |---|---|
 | 0 | everything below not marked otherwise |
 | 1 | surfaces: `DecoSpan.surfaces` / `tooltip`, decorations and context menu items in the preview, `surface` / `surfaces` in `EditorSnapshot`, `surface` in `context_menu`, context menu targets `source` / `live` / `preview` |
+| 2 | `preview_underlay` layer; `camera_3d` panes with `camera` events and camera uniforms; `heading_jump` and `pane_rect` in `EditorSnapshot`; `glyph_substitutions` in `editor_style`; `u_editor_edit`; `output_target` together with `feedback`; higher shader, pass and render target limits; canvas `drag` buttons `primary_shift` / `secondary` / `middle` (they were `primary`) |
 
 ### Surfaces (`api_minor = 1`)
 
@@ -23,7 +24,7 @@ A note is shown on up to three *surfaces*: `source` (editor), `live` (editor, Li
 | `DecoSpan.surfaces` | filter | filter | filter |
 | `EditorSnapshot` (`viewport_changed`, `editor_state`) | `surfaces[]` entry | `surfaces[]` entry | `surfaces[]` entry |
 | `context_menu` items | `target` `source`/`editor`/`all` | `live`/`editor`/`all` | `preview`/`all` |
-| draw layers / shaders | `editor_overlay`, `editor_underlay` | same | `preview_underlay`, `preview_overlay` |
+| draw layers / shaders | `editor_overlay`, `editor_underlay` | same | `preview_underlay` (`api_minor = 2`), `preview_overlay` |
 
 To special-case a surface, list it in `DecoSpan.surfaces`, pick a context menu `target`, or read `surface` on the event or snapshot. Old plugins keep working: their decorations and `all` context menu items now also appear in the preview.
 
@@ -132,7 +133,7 @@ Every capability requires explicit user approval in **Settings > Plugins**.
 | HTTP sync / async | 30 req/min/plugin, max 4 async in-flight, max 5 redirects, 256 KB req / 512 KB resp, 5s sync / 15s async timeout |
 | `draw_layers` | 16 layers/plugin, 4 096 cmds/layer, 16 384 total cmds; `mesh` 8 192 verts / 24 576 indices; `polyline`/`polygon` 2 048 pts |
 | UI surfaces | 8 status items, 8 toolbar buttons, 16 context menu items, 4 HUDs, 256 widgets (max depth 4), 128 settings controls |
-| GPU shaders & buffers | 32 shaders (64 KB source each), 32 buffers (16 MB total decoded/plugin), 32 passes, 12 offscreen render targets, 64 uniforms/pass, 6 textures/pass |
+| GPU shaders & buffers | 32 shaders (64 KB source each), 32 buffers (16 MB total decoded/plugin), 32 passes, 12 offscreen render targets (32 / 32 / 12: `api_minor = 2`), 64 uniforms/pass, 6 textures/pass |
 | `tick_hz` / shader `fps` | `0..=60` Hz (when `0`, zero idle repaints are scheduled) |
 
 ---
@@ -156,8 +157,8 @@ Every call receives one JSON object with `"type"`.
 | `theme_changed` | `id`, `name`, `dark`, `high_contrast`, `colors`, `extra` | `events.theme_changed` + (`theme` \| `visual`) |
 | `tick` | `time_s`, `dt_s`, `frame`, `viewport: [w,h]`, `pointer: [x,y]?`, `pointer_down`, `scroll_delta: [x,y]`, `idle_ms`, `focused`, `caret: [x,y,w,h]?` | `tick_hz > 0` + `input` |
 | `key` | `key`, `text?`, `ctrl`, `alt`, `shift`, `meta`, `pressed`, `repeat` | `events.input` + `input` |
-| `pointer` | `kind` (`"down"\|"up"\|"move"\|"scroll"\|"click"\|"drag"`), `pos`, `delta`, `button?`, `pane?`, `norm?` (on a canvas, a `drag` has `button` `"primary"`, `"primary_shift"`, `"secondary"` or `"middle"`) | `events.input` + `input` (or pane/widget canvas) |
-| `camera` | `pane`, `yaw`, `pitch`, `distance`, `target: [x,y,z]`, `aspect` | A pane with `camera_3d`; `events.input` + `input` |
+| `pointer` | `kind` (`"down"\|"up"\|"move"\|"scroll"\|"click"\|"drag"`), `pos`, `delta`, `button?`, `pane?`, `norm?` (on a canvas, a `drag` has `button` `"primary"`, `"primary_shift"`, `"secondary"` or `"middle"`; the last three: `api_minor = 2`) | `events.input` + `input` (or pane/widget canvas) |
+| `camera` | `pane`, `yaw`, `pitch`, `distance`, `target: [x,y,z]`, `aspect` | A pane with `camera_3d`; `events.input` + `input`; `api_minor = 2` |
 | `idle` | `idle_ms`, `active` | `events.input` + `input` |
 | `tab_switch` | `from?`, `to?`, `tab_id` | (`events.tab_switch` \| `events.input`) + `input` |
 | `focus` | `focused` | `events.input` + `input` |
@@ -172,8 +173,8 @@ Every call receives one JSON object with `"type"`.
 
 - `surfaces` (`api_minor = 1`): one `SurfaceSnapshot` per surface of the active tab painted this frame (two in Split): `{surface, rect, caret_rect, scroll_offset, viewport_h, content_h, visible_lines, visible_headings, visible_code_blocks, visible_callouts}`. Rects are window coordinates; `rect` is the pane, so a `px` draw layer on that pane draws at `x - rect[0]`, `y - rect[1]`.
 - `surface` is `surfaces[0].surface`: the editor when one is shown, else the preview. The older top-level fields (`caret_rect`, `editor_rect` = pane rect, scroll, `visible_*`) mirror `surfaces[0]`, so a plugin written before `api_minor = 1` gets preview headings in Preview mode. `hovered_link` comes from the editor only.
-- `heading_jump`: `[seq, line]` or `null`. Set when navigation (outline, links, `scroll_to`) puts the active tab's cursor on an ATX (`#`) heading; `line` is 0-based and `seq` grows with every jump, so the same heading jumped to twice is seen twice. It keeps the tab's last value.
-- `pane_rect`: `[x, y, w, h]` of a plugin pane's `canvas` in window coordinates while it is on screen, else `null`. There is one value: with several plugin panes visible it is that of the last one painted.
+- `heading_jump` (`api_minor = 2`): `[seq, line]` or `null`. Set when navigation (outline, links, `scroll_to`) puts the active tab's cursor on an ATX (`#`) heading; `line` is 0-based and `seq` grows with every jump, so the same heading jumped to twice is seen twice. It keeps the tab's last value.
+- `pane_rect` (`api_minor = 2`): `[x, y, w, h]` of a plugin pane's `canvas` in window coordinates while it is on screen, else `null`. There is one value: with several plugin panes visible it is that of the last one painted.
 
 ---
 
@@ -216,7 +217,7 @@ Every field on the returned JSON object is optional (`{}` is valid).
 - **Theme & Editor style**:
   - `theme_overrides`: `{clear?: bool, tokens?: {name: "#rrggbbaa"}, tint?: {color: "#rrggbbaa", strength: f32, scope: "all"|"ui"|"editor"|"accent"}}`
   - `editor_style`: `{clear?: bool, font_family?: "plugin:<id>/<font>" | "sans" | "mono", font_size_delta?: f32, line_height_scale?: f32, column_max_width?: f32, center_caret_y?: f32, hide_chrome?: bool, glyph_substitutions?: [[pattern, replacement], ...]}`
-  - `glyph_substitutions`: the source and Live editor draw `replacement` over each `pattern` (text is not changed), in every file the editor shows, code, Typst and plain text files included. The text is read as Markdown: what Markdown marks as code, math, a link URL, wiki link, image, tag, footnote, escape, comment or front matter is left alone, so in a `.rs` or `.txt` file nearly every match is replaced. A match is also shown as typed when the focused caret is in or next to it and when it wraps over two rows. Up to 64 pairs, `pattern` 1..8 bytes, `replacement` 1..16 bytes, other pairs are dropped. The list replaces the plugin's earlier one (`[]` empties it); of several plugins one list applies.
+  - `glyph_substitutions` (`api_minor = 2`): the source and Live editor draw `replacement` over each `pattern` (text is not changed), in every file the editor shows, code, Typst and plain text files included. The text is read as Markdown: what Markdown marks as code, math, a link URL, wiki link, image, tag, footnote, escape, comment or front matter is left alone, so in a `.rs` or `.txt` file nearly every match is replaced. A match is also shown as typed when the focused caret is in or next to it and when it wraps over two rows. Up to 64 pairs, `pattern` 1..8 bytes, `replacement` 1..16 bytes, other pairs are dropped. The list replaces the plugin's earlier one (`[]` empties it); of several plugins one list applies.
 - **Assets**: `register_fonts: [{id, file? | bytes_b64?}]`, `register_textures: [{id, kind: "file"|"rgba8", path?, width?, height?, data_b64?, filter?: "linear"|"nearest", wrap?: "clamp"|"repeat"|"mirrored_repeat"}]`.
 - **Runtime cadence**: `set_tick_hz: 0..=60`, `idle_threshold_ms: u64`.
 - **Native Settings UI (`settings`)**: `SettingControl` array `{group, label, cmd, description?, kind: "toggle"|"slider"|"select"|"text"|"color"|"button"|"label", ...}` rendered under **Settings > Plugins**.
@@ -227,7 +228,7 @@ Every field on the returned JSON object is optional (`{}` is valid).
   - `context_menu`: `[{id, label, target: "editor"|"all"|"source"|"live"|"preview", when_selection, cmd, arg?}]` (`editor` = Source + Live, `all` = every surface including the preview)
   - `huds`: `[{id, anchor: "top_left"|"top_right"|"bottom_left"|"bottom_right"|"center"|"caret", offset: [x,y], width? (default: text wraps at the tooltip width, 320 px at 100 %), title?, interactive, widgets: [UiWidget...], clear?}]`
   - `panel` / `pane`: `{title, rows?, cols?, cells?, widgets?: [UiWidget...], canvas?: "<layer_id>", camera_3d?}`
-  - `camera_3d` (needs `canvas`): the host runs an orbit camera over the canvas. `{yaw?: 0.45, pitch?: 0.52, distance?: 6.2, target?: [0,0,0], fov_deg?: 48, min_distance?: 1.2, max_distance?: 24, reset_seq?: 0}` (angles `yaw` / `pitch` in radians, `pitch` within ±1.38, `fov_deg` within 15..110). Drag orbits, secondary, middle or Shift drag pans, the wheel zooms. The values are read once; change `reset_seq` to apply them again. The plugin gets `camera` events (at most every 120 ms while dragging, then on release and click) and a `pointer` `click`, but no `drag` or `scroll` events from this canvas. Shader passes on `pane:<layer_id>` get the camera uniforms below.
+  - `camera_3d` (needs `canvas`; `api_minor = 2`): the host runs an orbit camera over the canvas. `{yaw?: 0.45, pitch?: 0.52, distance?: 6.2, target?: [0,0,0], fov_deg?: 48, min_distance?: 1.2, max_distance?: 24, reset_seq?: 0}` (angles `yaw` / `pitch` in radians, `pitch` within ±1.38, `fov_deg` within 15..110). Drag orbits, secondary, middle or Shift drag pans, the wheel zooms. The values are read once; change `reset_seq` to apply them again. The plugin gets `camera` events (at most every 120 ms while dragging, then on release and click) and a `pointer` `click`, but no `drag` or `scroll` events from this canvas. Shader passes on `pane:<layer_id>` get the camera uniforms below.
   - `UiWidget` kinds: `label`, `heading`, `button`, `toggle`, `slider`, `select`, `text_input`, `color_picker`, `progress`, `sparkline`, `canvas`, `separator`, `row`, `column`.
 - **Layered 2D Draw Lists (`draw_layers`)**:
   Each `LayerPatch`: `{id, target, z, space: "px"|"norm", clear, cmds: [...]}`.
@@ -260,9 +261,9 @@ Plugins can register GLSL shaders, upload vertex/instance/index buffers, and att
 | `u_mouse_down` | `float` | `1.0` if pointer button pressed else `0.0` |
 | `u_caret` | `vec4` | Caret rect `[x, y, w, h]` normalized to target rect |
 | `u_scroll` | `vec2` | `[editor_scroll_offset, scroll_delta_y]` |
-| `u_view_proj`, `u_inv_view_proj` | `mat4` | Camera of a `camera_3d` pane (passes on its canvas only) |
+| `u_view_proj`, `u_inv_view_proj` | `mat4` | Camera of a `camera_3d` pane (passes on its canvas only; `api_minor = 2`) |
 | `u_cam_pos`, `u_cam_right`, `u_cam_up` | `vec3` | Eye position and right / up axes of that camera |
-| `u_editor_edit` | `vec4` | `[inserted, deleted, scrolled, 0]`, each `0.0` or `1.0`, on `editor_overlay` in the frame of the change (`0` on other targets). Typed input only; `inserted` ignores line breaks, and a scrolling frame reports only `scrolled`. There, `u_caret` and `u_scroll.x` are also those of this frame |
+| `u_editor_edit` | `vec4` | `[inserted, deleted, scrolled, 0]`, each `0.0` or `1.0`, on `editor_overlay` in the frame of the change (`0` on other targets). Typed input only; `inserted` ignores line breaks, and a scrolling frame reports only `scrolled`. There, `u_caret` and `u_scroll.x` are also those of this frame (`api_minor = 2`) |
 | `u_idle_s` | `float` | Seconds since last user input |
 | `u_dark` | `float` | `1.0` dark theme, `0.0` light theme |
 | `u_theme_bg`, `u_theme_panel`, `u_theme_text`, `u_theme_accent`, `u_theme_heading`, `u_theme_link`, `u_theme_focus` | `vec4` | Active theme colors (RGBA `0.0..1.0`) |
@@ -282,9 +283,9 @@ Plugins can register GLSL shaders, upload vertex/instance/index buffers, and att
 `draw` kinds: `fullscreen`, `arrays` (`vertex_buf`, `instance_buf?`, `mode`, `first`, `count`, `instances`), `elements` (`vertex_buf`, `instance_buf?`, `index_buf`, `mode`, `index_count`, `instances`).
 
 ### Multi-Pass Chaining & Offscreen Render Targets (`output_target`)
-Passes can render into up to **12 named offscreen RGBA8 render targets** per plugin (`output_target: "<name>"`, `resolution_scale: 0.125..=1.0`) and subsequent passes can sample them via `textures: [{unit: 0..5, tex: "rt:<name>"}]`:
+Passes can render into up to **12 named offscreen RGBA8 render targets** (`api_minor = 2`) per plugin (`output_target: "<name>"`, `resolution_scale: 0.125..=1.0`) and subsequent passes can sample them via `textures: [{unit: 0..5, tex: "rt:<name>"}]`:
 - When `capture_screen: true` and `output_target` are combined on Pass 1, the host captures the live viewport into `u_screen` first, then binds the offscreen FBO (with `u_resolution` and `u_dpi` scaled by `resolution_scale`).
-- `output_target` with `feedback: true` makes `<name>` a ping-pong pair at `resolution_scale`: `u_prev_frame` is the pass's previous output, later passes sample the latest one as `"rt:<name>"`, and nothing is composited to the screen (`feedback` without `output_target` still composites).
+- `output_target` with `feedback: true` (`api_minor = 2`) makes `<name>` a ping-pong pair at `resolution_scale`: `u_prev_frame` is the pass's previous output, later passes sample the latest one as `"rt:<name>"`, and nothing is composited to the screen (`feedback` without `output_target` still composites).
 - A pass cannot sample its own `output_target` (`"rt:<name>"` matching `output_target`) in the same draw.
 
 For example, a crisp **2-pass separable Gaussian bloom** sets Pass 1 (`z: 5`, `capture_screen: true`, `output_target: "bloom_h"`, `blend: "replace"`) for horizontal extraction/blur, and Pass 2 (`z: 6`, `textures: [{unit: 0, tex: "rt:bloom_h"}]`, `blend: "screen"`) for vertical blur onto the editor.

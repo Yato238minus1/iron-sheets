@@ -787,7 +787,7 @@ mod running {
         assert_eq!(
             of("rec"),
             [
-                "{'type':'start','roots':['r'],'api':1,'api_minor':1}",
+                "{'type':'start','roots':['r'],'api':1,'api_minor':2}",
                 "{'type':'save','path':'a.md'}",
                 "{'type':'command','cmd':'go','arg':'x','active':null}",
             ]
@@ -795,7 +795,7 @@ mod running {
         assert_eq!(
             of("blind"),
             [
-                "{'type':'start','roots':[],'api':1,'api_minor':1}",
+                "{'type':'start','roots':[],'api':1,'api_minor':2}",
                 "{'type':'save','path':''}",
             ],
             "no paths without the read permission"
@@ -1716,7 +1716,7 @@ mod running {
             [
                 (
                     "rec".to_string(),
-                    "{'type':'start','roots':[],'api':1,'api_minor':1}".to_string()
+                    "{'type':'start','roots':[],'api':1,'api_minor':2}".to_string()
                 ),
                 (
                     "rec".to_string(),
@@ -1759,7 +1759,7 @@ mod running {
             t,
             [(
                 "rec".to_string(),
-                "{'type':'start','roots':[],'api':1,'api_minor':1}".to_string()
+                "{'type':'start','roots':[],'api':1,'api_minor':2}".to_string()
             )]
         );
     }
@@ -2015,7 +2015,7 @@ mod running {
         assert_eq!(
             t,
             [
-                "{'type':'start','roots':[],'api':1,'api_minor':1}",
+                "{'type':'start','roots':[],'api':1,'api_minor':2}",
                 "{'type':'pane_open','pane':'board','active':null}",
                 "{'type':'panel_cell','cell':12,'pane':'board'}",
                 "{'type':'panel_row','row':2,'pane':'board'}",

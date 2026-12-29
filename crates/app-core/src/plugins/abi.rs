@@ -26,7 +26,7 @@ pub const MAX_THEME_TOKENS: usize = 128;
 
 pub type Span = [usize; 2];
 
-pub const API_MINOR: u32 = 1;
+pub const API_MINOR: u32 = 2;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1366,7 +1366,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&start).unwrap(),
-            r#"{"type":"start","roots":[],"api":1,"api_minor":1}"#
+            r#"{"type":"start","roots":[],"api":1,"api_minor":2}"#
         );
         let menu = Event::ContextMenu {
             item: "x".into(),
