@@ -297,3 +297,210 @@ fn typewriter_does_not_fight_preview_scrollsync_or_pending_cursor() {
         "pending_cursor jump to top is not overridden by typewriter: {ed_top}"
     );
 }
+
+#[test]
+fn typewriter_toggle_keeps_cursor_and_enter_pans_smoothly() {
+    let (_fx, mut h, path) = open_split(&long_note(80));
+    let mid = st(&mut h).docs.get(&path).expect("doc").text.len() / 2;
+    st(&mut h)
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(mid..mid);
+    steps(&mut h, 300);
+    h.get_by_role(Role::MultilineTextInput).focus();
+    steps(&mut h, 100);
+    let head_before = st(&mut h)
+        .tabs
+        .active_tab()
+        .expect("tab")
+        .sel
+        .primary()
+        .head;
+    let ed_rect = h.get_by_role(Role::MultilineTextInput).rect();
+    wheel_over(&mut h, ed_rect.center(), 900.0);
+
+    st(&mut h).config.typewriter = true;
+    st(&mut h).config.typewriter_height = 0.5;
+    steps(&mut h, 250);
+    let head_on = st(&mut h)
+        .tabs
+        .active_tab()
+        .expect("tab")
+        .sel
+        .primary()
+        .head;
+    assert_eq!(head_on, head_before, "entering typewriter keeps caret byte");
+    let (cy_on, vh_on) = caret_viewport_y(&mut h);
+    assert!(
+        (cy_on - vh_on * 0.5).abs() <= 4.0,
+        "entering typewriter centers caret: cy={cy_on}, target={}",
+        vh_on * 0.5
+    );
+    let _ = shot(&mut h, "typewriter-switched-on");
+
+    let off_before_enter = st(&mut h)
+        .tabs
+        .active_tab()
+        .expect("tab")
+        .editor_scroll
+        .offset;
+    st(&mut h).config.animations = true;
+    h.event(Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    let off_after_one = st(&mut h)
+        .tabs
+        .active_tab()
+        .expect("tab")
+        .editor_scroll
+        .offset;
+    steps(&mut h, 300);
+    let off_settled = st(&mut h)
+        .tabs
+        .active_tab()
+        .expect("tab")
+        .editor_scroll
+        .offset;
+    assert!(
+        off_settled > off_before_enter + 4.0,
+        "Enter advances scroll offset: {off_before_enter} -> {off_settled}"
+    );
+    assert!(
+        off_after_one > off_before_enter && off_after_one < off_settled - 0.1,
+        "Enter pans smoothly instead of snapping in 1 frame: before={off_before_enter}, after_one={off_after_one}, settled={off_settled}"
+    );
+    let (cy_enter, vh_enter) = caret_viewport_y(&mut h);
+    assert!(
+        (cy_enter - vh_enter * 0.5).abs() <= 2.0,
+        "settled Enter keeps caret centered: cy={cy_enter}, target={}",
+        vh_enter * 0.5
+    );
+
+    h.event(Event::Text("x".into()));
+    steps(&mut h, 100);
+    let off_after_type = st(&mut h)
+        .tabs
+        .active_tab()
+        .expect("tab")
+        .editor_scroll
+        .offset;
+    assert!(
+        (off_after_type - off_settled).abs() <= 1.0,
+        "typing after Enter does not nudge scroll: settled={off_settled}, after_type={off_after_type}"
+    );
+
+    let head_before_off = st(&mut h)
+        .tabs
+        .active_tab()
+        .expect("tab")
+        .sel
+        .primary()
+        .head;
+    st(&mut h).config.typewriter = false;
+    steps(&mut h, 250);
+    let head_off = st(&mut h)
+        .tabs
+        .active_tab()
+        .expect("tab")
+        .sel
+        .primary()
+        .head;
+    assert_eq!(
+        head_off, head_before_off,
+        "leaving typewriter keeps caret byte"
+    );
+    let (cy_off, vh_off) = caret_viewport_y(&mut h);
+    assert!(
+        (cy_off - vh_off * 0.5).abs() < 6.0,
+        "leaving typewriter keeps caret centered on screen: cy={cy_off}, target={}",
+        vh_off * 0.5
+    );
+}
+
+fn offset(h: &mut H) -> f32 {
+    st(h).tabs.active_tab().expect("tab").editor_scroll.offset
+}
+
+fn open_at_the_middle(h: &mut H, path: &std::path::Path) {
+    let mid = st(h).docs.get(path).expect("doc").text.len() / 2;
+    st(h).tabs.active_tab_mut().expect("tab").pending_cursor = Some(mid..mid);
+    steps(h, 300);
+}
+
+#[test]
+fn typewriter_keeps_the_scroll_of_a_tab_that_was_hidden_at_the_toggle() {
+    let (fx, mut h, path) = open_split(&long_note(80));
+    open_at_the_middle(&mut h, &path);
+    let ed_rect = h.get_by_role(Role::MultilineTextInput).rect();
+    wheel_over(&mut h, ed_rect.center(), 300.0);
+    let kept = offset(&mut h);
+    let other = fx.notes().join("Other.md");
+    std::fs::write(&other, "other\n").expect("write note");
+    st(&mut h).commands.push(Command::OpenPath {
+        path: other,
+        new_tab: true,
+        line: None,
+    });
+    steps(&mut h, 300);
+    st(&mut h).commands.push(Command::ToggleTypewriter);
+    steps(&mut h, 300);
+    st(&mut h).commands.push(Command::OpenPath {
+        path,
+        new_tab: false,
+        line: None,
+    });
+    steps(&mut h, 400);
+    let now = offset(&mut h);
+    assert!((now - kept).abs() < 1.0, "scroll kept: {kept} -> {now}");
+}
+
+#[test]
+fn typewriter_takes_focus_only_when_it_is_switched_on() {
+    let (_fx, mut h, path) = open_split(&long_note(80));
+    st(&mut h).config.sidebar_visible = true;
+    open_at_the_middle(&mut h, &path);
+    let focused = |h: &H| h.get_by_role(Role::MultilineTextInput).is_focused();
+    for (on, takes) in [(true, true), (false, false)] {
+        st(&mut h).commands.push(Command::FocusSidebar);
+        steps(&mut h, 300);
+        assert!(!focused(&h), "the sidebar has the keyboard");
+        st(&mut h).config.typewriter = on;
+        steps(&mut h, 300);
+        assert_eq!(focused(&h), takes, "typewriter switched to {on}");
+    }
+}
+
+#[test]
+fn typewriter_glide_at_the_end_of_the_note_stops_repainting() {
+    let (_fx, mut h, path) = open_split(&long_note(80));
+    st(&mut h).config.animations = true;
+    st(&mut h).config.typewriter = true;
+    let end = st(&mut h).docs.get(&path).expect("doc").text.len();
+    st(&mut h)
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(end..end);
+    steps(&mut h, 300);
+    for key in [Key::Enter, Key::Enter, Key::ArrowUp, Key::ArrowDown] {
+        h.key_press(key);
+        h.step();
+    }
+    settle(&mut h);
+    steps(&mut h, 300);
+    assert!(!wants_immediate_repaint(&h), "the glide ended");
+    let max = st(&mut h)
+        .tabs
+        .active_tab()
+        .expect("tab")
+        .editor_scroll
+        .max_offset();
+    assert!((offset(&mut h) - max).abs() < 1.0, "at the end of the note");
+    let _ = shot(&mut h, "typewriter-at-end");
+}

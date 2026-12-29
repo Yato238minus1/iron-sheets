@@ -1568,6 +1568,76 @@ fn the_preview_reports_the_code_blocks_own_rect() {
     assert!(code[0] > head[0] + 10.0, "indented: {code:?} {head:?}");
 }
 
+#[test]
+fn a_plugin_caret_height_neither_scrolls_nor_takes_focus() {
+    let fx = Fx::new();
+    let p = fx.notes().join("Long.md");
+    std::fs::write(&p, "a line of the note\n\n".repeat(80)).expect("note");
+    let wasm = |reply: &str| {
+        wat::parse_str(format!(
+            r#"(module
+  (import "iron" "reply" (func $reply (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{}")
+  (func (export "iron_call") (param i32) (result i32)
+    (call $reply (i32.const 0) (i32.const {}))
+    (i32.const 0)))"#,
+            reply.replace('"', "\\\""),
+            reply.len()
+        ))
+        .expect("fixture compiles")
+    };
+    let manifest = "[permissions]\nvisual = true\n[[commands]]\nid = \"go\"\ntitle = \"Go\"\n";
+    let set = r#"{"editor_style":{"center_caret_y":0.5}}"#;
+    let clear = r#"{"editor_style":{"clear":true}}"#;
+    plugins::install(&fx.dirs(), "tw", manifest, &wasm(set));
+    let dir = iron_sheets_core::plugins::plugins_dir(&fx.dirs()).join("tw");
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant(&mut o.config, "tw", false, false);
+    o.config.plugins.get_mut("tw").expect("grant").visual = true;
+    let mut h = harness(o);
+    h.set_size(vec2(900.0, 500.0));
+    open_note(&mut h, &p);
+    wait(&mut h, "command listed", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.commands().len() == 1)
+    });
+    let t = st(&mut h).tabs.active_tab_mut().expect("tab");
+    t.pending_cursor = Some(800..800);
+    settle(&mut h);
+    let t = st(&mut h).tabs.active_tab_mut().expect("tab");
+    t.editor_scroll.force = Some(100.0);
+    settle(&mut h);
+    st(&mut h).commands.push(Command::FocusSidebar);
+    settle(&mut h);
+    for (on, reply) in [(true, set), (false, clear)] {
+        write_wasm(&dir, &wasm(reply));
+        st(&mut h).commands.push(Command::Plugin {
+            id: "@reload".into(),
+            arg: String::new(),
+        });
+        settle(&mut h);
+        st(&mut h).commands.push(Command::Plugin {
+            id: "tw/go".into(),
+            arg: String::new(),
+        });
+        wait(&mut h, "the style", |s| {
+            let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+            host.editor_style().center_caret_y.is_some() == on
+        });
+        settle(&mut h);
+        let editor = h.get_by_role(egui::accesskit::Role::MultilineTextInput);
+        assert!(!editor.is_focused(), "center_caret_y set: {on}");
+        let t = st(&mut h).tabs.active_tab().expect("tab");
+        assert!(
+            (t.editor_scroll.offset - 100.0).abs() < 1.0,
+            "center_caret_y set: {on}: {}",
+            t.editor_scroll.offset
+        );
+    }
+}
+
 const LAYERS: &str = r##"{"draw_layers":[{"id":"e","target":"editor_overlay","z":0,"space":"px","clear":true,"cmds":[{"op":"rect","x":0,"y":0,"w":12,"h":12,"fill":"#ff0000ff"}]},{"id":"u","target":"editor_underlay","z":0,"space":"norm","clear":true,"cmds":[{"op":"rect","x":0,"y":0,"w":1,"h":1,"fill":"#202840ff"}]},{"id":"p","target":"preview_overlay","z":0,"space":"px","clear":true,"cmds":[{"op":"rect","x":0,"y":0,"w":12,"h":12,"fill":"#00ff00ff"}]}]}"##;
 
 #[test]
