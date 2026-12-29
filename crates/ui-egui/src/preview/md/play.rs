@@ -586,7 +586,7 @@ impl Plays {
                 at: p.on_tour() as f32 / period as f32,
                 starts: p.starts.clone(),
                 colors: p.film.line(),
-                runs: runs.then(|| (p.driver, period as f64 / NS / self.speed)),
+                runs: runs.then_some((p.driver, period as f64 / NS / self.speed)),
             }),
             trouble: p.trouble.clone(),
         })
