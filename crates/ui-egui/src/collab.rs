@@ -33,12 +33,11 @@ pub fn frontend(st: &mut AppState, platform: &mut dyn Platform, waker: &Arc<dyn 
         Op::PickFolder if st.collab.picking.is_none() => {
             let (tx, rx) = crossbeam_channel::bounded(1);
             let w = waker.clone();
+            let dialog = crate::dialogs::file_dialog();
             let spawned = std::thread::Builder::new()
                 .name("iron-sheets-pick".into())
                 .spawn(move || {
-                    let r = rfd::FileDialog::new()
-                        .set_title(tr("Share folder"))
-                        .pick_folder();
+                    let r = dialog.set_title(tr("Share folder")).pick_folder();
                     let _ = tx.send(r);
                     w.wake();
                 });
