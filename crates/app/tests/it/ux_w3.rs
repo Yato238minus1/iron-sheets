@@ -197,9 +197,8 @@ fn links_keyboard_opens_target() {
     h.ctx
         .memory_mut(|m| m.request_focus(egui::Id::NULL.with("links_keys")));
     h.step();
-    shot(&mut h, "ux-w3-04-links");
-    h.key_press(Key::ArrowDown);
     settle(&mut h);
+    shot(&mut h, "ux-w3-04-links");
     h.key_press(Key::Enter);
     settle(&mut h);
     assert_eq!(
