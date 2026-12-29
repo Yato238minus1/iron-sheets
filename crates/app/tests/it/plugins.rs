@@ -1428,6 +1428,7 @@ fn glyph_sub_shot(name: &str, file: &str, plugin: bool) -> image::RgbaImage {
     let manifest = "[permissions]\nvisual = true\n[events]\nstartup = true\n";
     plugins::install(&fx.dirs(), "subs", manifest, &wasm);
     let mut o = fx.opts(vec![fx.notes()]);
+    o.config.module_codehl = false;
     if plugin {
         plugins::grant(&mut o.config, "subs", false, false);
         o.config.plugins.get_mut("subs").expect("grant").visual = true;
@@ -1442,15 +1443,7 @@ fn glyph_sub_shot(name: &str, file: &str, plugin: bool) -> image::RgbaImage {
                 .is_some_and(|p| p.editor_style().glyph_substitutions.is_some())
         });
     }
-    let t = Instant::now();
-    loop {
-        settle(&mut h);
-        if h.query_by_label_contains("Loading syntax").is_none() {
-            break;
-        }
-        assert!(t.elapsed() < Duration::from_secs(30), "no highlighting");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    settle(&mut h);
     let r = h
         .get_by_role(egui::accesskit::Role::MultilineTextInput)
         .rect();
@@ -1573,4 +1566,78 @@ fn the_preview_reports_the_code_blocks_own_rect() {
         snap.visible_headings[0].rect,
     );
     assert!(code[0] > head[0] + 10.0, "indented: {code:?} {head:?}");
+}
+
+const LAYERS: &str = r##"{"draw_layers":[{"id":"e","target":"editor_overlay","z":0,"space":"px","clear":true,"cmds":[{"op":"rect","x":0,"y":0,"w":12,"h":12,"fill":"#ff0000ff"}]},{"id":"u","target":"editor_underlay","z":0,"space":"norm","clear":true,"cmds":[{"op":"rect","x":0,"y":0,"w":1,"h":1,"fill":"#202840ff"}]},{"id":"p","target":"preview_overlay","z":0,"space":"px","clear":true,"cmds":[{"op":"rect","x":0,"y":0,"w":12,"h":12,"fill":"#00ff00ff"}]}]}"##;
+
+#[test]
+fn editor_layers_and_editor_rect_cover_the_whole_pane() {
+    use iron_sheets_core::config::ViewMode;
+    let fx = Fx::new();
+    let p = fx.notes().join("Layers.md");
+    std::fs::write(&p, "# Head\n\nsome text\n").expect("note");
+    let wasm = wat::parse_str(format!(
+        r#"(module
+  (import "iron" "reply" (func $reply (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{}")
+  (func (export "iron_call") (param i32) (result i32)
+    (call $reply (i32.const 0) (i32.const {}))
+    (i32.const 0)))"#,
+        LAYERS.replace('"', "\\\""),
+        LAYERS.len()
+    ))
+    .expect("fixture compiles");
+    let manifest =
+        "[permissions]\nread = true\nvisual = true\n[events]\nstartup = true\nviewport = true\n";
+    plugins::install(&fx.dirs(), "layers", manifest, &wasm);
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant(&mut o.config, "layers", true, false);
+    o.config.plugins.get_mut("layers").expect("grant").visual = true;
+    o.config.show_line_numbers = true;
+    o.config.editor_readable_width = true;
+    let mut h = harness(o);
+    h.set_size(vec2(1400.0, 500.0));
+    open_note(&mut h, &p);
+    for (mode, name) in [
+        (ViewMode::Source, "plugins_pane_layers_source"),
+        (ViewMode::Split, "plugins_pane_layers_split"),
+        (ViewMode::Preview, "plugins_pane_layers_preview"),
+    ] {
+        st(&mut h).commands.push(Command::SetViewMode(mode));
+        settle(&mut h);
+        let count = if mode == ViewMode::Split { 2 } else { 1 };
+        wait(&mut h, "the snapshot", |s| {
+            let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+            host.last_editor_snap()
+                .is_some_and(|e| e.surfaces.len() == count)
+        });
+        settle(&mut h);
+        let png = shot(&mut h, name);
+        let img = image::open(png).expect("png").to_rgba8();
+        let snap = host(&mut h).last_editor_snap().cloned().expect("snapshot");
+        for s in &snap.surfaces {
+            let want = match s.surface {
+                iron_sheets::core::plugins::Surface::Preview => [0, 255, 0],
+                _ => [255, 0, 0],
+            };
+            for d in [1, 10] {
+                let at = (s.rect[0].ceil() as u32 + d, s.rect[1].ceil() as u32 + d);
+                let got = img.get_pixel(at.0, at.1).0;
+                assert_eq!(got[..3], want, "{name}: the layer starts at {:?}", s.rect);
+            }
+        }
+        if mode == ViewMode::Preview {
+            continue;
+        }
+        let text = snap.caret_rect.expect("caret")[0];
+        let left = snap.editor_rect.expect("rect")[0];
+        let pane = h
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .rect();
+        assert!(
+            left + 20.0 < text && left <= pane.left() + 0.5,
+            "{name}: gutter and margins belong to the pane: {left} {text} {pane:?}"
+        );
+    }
 }

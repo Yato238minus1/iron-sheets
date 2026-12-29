@@ -1777,6 +1777,8 @@ struct Laid {
 struct Painted {
     origin: Pos2,
     viewport: Rect,
+    #[cfg(feature = "plugins")]
+    full: Rect,
     response: Option<Response>,
     visible: Range<usize>,
     hunk_click: Option<gutter::DiffMark>,
@@ -3702,6 +3704,8 @@ fn pane(
     let mut p = Painted {
         origin: Pos2::ZERO,
         viewport: ui.max_rect(),
+        #[cfg(feature = "plugins")]
+        full: ui.max_rect(),
         response: None,
         visible: 0..0,
         hunk_click: None,
@@ -3787,6 +3791,10 @@ fn paint(
         clip.max.x = clip.max.x.min(origin.x + env.block_w + 2.0);
     }
     out.viewport = clip;
+    #[cfg(feature = "plugins")]
+    {
+        out.full = full;
+    }
     let canvas = Canvas {
         lines,
         text,
@@ -3838,8 +3846,9 @@ fn paint(
     #[cfg(feature = "plugins")]
     if let Some(pctx) = env.plugin_ctx {
         let target = iron_sheets_app_core::plugins::LayerTarget::EditorUnderlay;
-        crate::plugin_gpu::paint_layer(&painter, clip, &target, pctx);
-        crate::plugin_draw::paint_layer(&painter, clip, &target, pctx.host, pctx.assets);
+        let layer = ui.painter_at(full);
+        crate::plugin_gpu::paint_layer(&layer, full, &target, pctx);
+        crate::plugin_draw::paint_layer(&layer, full, &target, pctx.host, pctx.assets);
     }
     let memo = std::mem::take(&mut vs.sel_galleys);
     let mut sel_galleys = Vec::new();
@@ -3973,8 +3982,9 @@ fn paint(
         ];
         pctx.frame = &frame;
         let target = iron_sheets_app_core::plugins::LayerTarget::EditorOverlay;
-        crate::plugin_gpu::paint_layer(&painter, clip, &target, pctx);
-        crate::plugin_draw::paint_layer(&painter, clip, &target, pctx.host, pctx.assets);
+        let layer = ui.painter_at(full);
+        crate::plugin_gpu::paint_layer(&layer, full, &target, pctx);
+        crate::plugin_draw::paint_layer(&layer, full, &target, pctx.host, pctx.assets);
     }
     #[cfg(not(feature = "plugins"))]
     let _ = big;
@@ -5332,12 +5342,7 @@ fn collect_plugin_snap(
         pass: ui.ctx().cumulative_pass_nr(),
         surface: crate::plugin_decos::editor_surface(live),
         caret_rect: cursor_rect.map(|r| [r.left(), r.top(), r.width(), r.height()]),
-        editor_rect: [
-            p.viewport.left(),
-            p.viewport.top(),
-            p.viewport.width(),
-            p.viewport.height(),
-        ],
+        editor_rect: [p.full.left(), p.full.top(), p.full.width(), p.full.height()],
         scroll_offset: tab.editor_scroll.offset,
         viewport_h: p.viewport.height(),
         content_h,

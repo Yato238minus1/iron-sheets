@@ -12,7 +12,7 @@ Manifests declare `api = 1`. Additions that old plugins can ignore raise the min
 |---|---|
 | 0 | everything below not marked otherwise |
 | 1 | surfaces: `DecoSpan.surfaces` / `tooltip`, decorations and context menu items in the preview, `surface` / `surfaces` in `EditorSnapshot`, `surface` in `context_menu`, context menu targets `source` / `live` / `preview` |
-| 2 | `preview_underlay` layer; `camera_3d` panes with `camera` events and camera uniforms; `heading_jump` and `pane_rect` in `EditorSnapshot`; `glyph_substitutions` in `editor_style`; `u_editor_edit`; `output_target` together with `feedback`; higher shader, pass and render target limits; canvas `drag` buttons `primary_shift` / `secondary` / `middle` (they were `primary`) |
+| 2 | `preview_underlay` layer; `camera_3d` panes with `camera` events and camera uniforms; `heading_jump` and `pane_rect` in `EditorSnapshot`; `glyph_substitutions` in `editor_style`; `u_editor_edit`; `output_target` together with `feedback`; higher shader, pass and render target limits; canvas `drag` buttons `primary_shift` / `secondary` / `middle` (they were `primary`); `editor_underlay` / `editor_overlay` and `editor_rect` / `SurfaceSnapshot.rect` cover the whole pane |
 
 ### Surfaces (`api_minor = 1`)
 
@@ -233,7 +233,7 @@ Every field on the returned JSON object is optional (`{}` is valid).
   - `UiWidget` kinds: `label`, `heading`, `button`, `toggle`, `slider`, `select`, `text_input`, `color_picker`, `progress`, `sparkline`, `canvas`, `separator`, `row`, `column`.
 - **Layered 2D Draw Lists (`draw_layers`)**:
   Each `LayerPatch`: `{id, target, z, space: "px"|"norm", clear, cmds: [...]}`.
-  `target` values: `"window_bg"`, `"editor_underlay"`, `"editor_overlay"`, `"preview_underlay"`, `"preview_overlay"`, `"window_overlay"`, `"pane:<id>"`. `px` coordinates are relative to the target's rect (`editor_overlay`: the editor pane, `preview_overlay`: the preview pane, see `SurfaceSnapshot.rect`).
+  `target` values: `"window_bg"`, `"editor_underlay"`, `"editor_overlay"`, `"preview_underlay"`, `"preview_overlay"`, `"window_overlay"`, `"pane:<id>"`. `px` coordinates are relative to the target's rect (`editor_overlay`: the editor pane, `preview_overlay`: the preview pane, see `SurfaceSnapshot.rect`). The pane includes the line number gutter and the margins of the readable width (`api_minor = 2`; before, the editor layers and rects covered the text area only).
   `DrawCmd` ops: `rect`, `circle`, `line`, `polyline`, `polygon`, `cubic_bezier`, `text`, `image`, `mesh`, `clip`, `reset_clip`.
 
 ---
