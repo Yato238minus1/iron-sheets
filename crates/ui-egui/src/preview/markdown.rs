@@ -1055,7 +1055,8 @@ fn get_layout(
         dv.urgent |= keep;
     }
     let waits = l.pending
-        && matches!(&doc.blocks[i].kind, BlockKind::Code { lang, .. } if mermaid::is_diagram_lang(lang));
+        && (matches!(&doc.blocks[i].kind, BlockKind::Code { lang, .. } if mermaid::is_diagram_lang(lang))
+            || matches!(&l.body, Body::Table(t) if t.cells.is_empty()));
     dv.exact[i] = !waits;
     if hit {
         return l;
@@ -1900,7 +1901,7 @@ fn paint_table(ui: &mut egui::Ui, pc: &mut Pc, origin: Pos2, t: &TableLayout, id
         let mut x = origin.x;
         for c in 0..ncols {
             let i = r * ncols + c;
-            let tb = &t.cells[i];
+            let Some(tb) = t.cells.get(i) else { break };
             if t.span(i) != (0, 0) {
                 let at = pos2(x + TABLE_PAD_X + cell_dx(t, i, tb), y + TABLE_PAD_Y);
                 paint_tb(ui, pc, at, tb, id.with((r, c)), i);
@@ -1949,7 +1950,7 @@ fn paint_table(ui: &mut egui::Ui, pc: &mut Pc, origin: Pos2, t: &TableLayout, id
         ui.painter().rect_filled(bar, 0.0, st.code_bg);
         let mut x = origin.x;
         for (c, w) in t.cols.iter().enumerate() {
-            let tb = &t.cells[c];
+            let Some(tb) = t.cells.get(c) else { break };
             if t.span(c) != (0, 0) {
                 let at = pos2(x + TABLE_PAD_X + cell_dx(t, c, tb), y + TABLE_PAD_Y);
                 paint_tb(ui, pc, at, tb, id.with(("sticky", c)), c);

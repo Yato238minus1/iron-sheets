@@ -50,6 +50,7 @@ pub fn segs(l: &BlockLayout, bx: f32, by: f32) -> Vec<Seg<'_>> {
             pos: pos2(bx + CODE_PAD, by + CODE_PAD),
             sep: "\n",
         }],
+        Body::Table(t) if t.cells.is_empty() => Vec::new(),
         Body::Table(t) => {
             let n = t.cols.len();
             let mut v = Vec::with_capacity(t.cells.len());
