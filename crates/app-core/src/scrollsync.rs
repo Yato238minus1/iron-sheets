@@ -303,6 +303,13 @@ impl PageLines {
                 let (from, to) = (y(l.from)?, y(l.to)?);
                 Some(from + (to - from) * (line - l.line) / (l.last + 1.0 - l.line))
             })
+            .or_else(|| {
+                let prev = lines[..i].iter().rfind(|l| l.flow)?;
+                let next = lines[i..].iter().find(|l| l.flow)?;
+                (row > prev.last && prev.to.0 < next.from.0)
+                    .then(|| y(prev.to))
+                    .flatten()
+            })
             .unwrap_or_else(|| map.y_for_line(line))
     }
 }
@@ -996,6 +1003,23 @@ mod tests {
         assert_eq!(l.place(7.0, &m, flat), 120.0);
         let gone = l.map(0.0, 7000.0, |s| flat(s).filter(|_| s.0 < 3));
         assert_eq!(gone.y_for_line(20.0), 7000.0, "pages that do not exist");
+    }
+
+    #[test]
+    fn a_blank_line_before_a_page_break_stays_with_the_text_above() {
+        let lines = vec![
+            at(0.0, 0.0, 800.0, 820.0),
+            at(4.0, 4.0, 1010.0, 1030.0),
+            at(8.0, 8.0, 1050.0, 1070.0),
+        ];
+        let l = PageLines::new(lines, 9, 1, 0);
+        let m = l.map(0.0, 2000.0, flat);
+        assert_eq!(l.place(2.0, &m, flat), 820.0, "the next text is a page on");
+        assert_eq!(
+            l.place(6.0, &m, flat),
+            m.y_for_line(6.0),
+            "same page: in between"
+        );
     }
 
     #[test]

@@ -437,6 +437,8 @@ fn a_shortcut_is_set_in_the_command_palette() {
 fn the_palette_row_menu_removes_and_resets_shortcuts() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes()]));
+    let indexer = &h.state_mut().app().state.indexer;
+    indexer.wait_idle(std::time::Duration::from_secs(30));
     palette_on(&mut h, ">cycle view");
     let row = h
         .get_all_by_label_contains("Next view mode")
