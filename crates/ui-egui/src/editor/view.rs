@@ -792,6 +792,8 @@ pub struct TabView {
     deferred: Vec<Input>,
     closers: Closers,
     pub(super) self_scrolled: bool,
+    typewriter_off: Option<u64>,
+    glide: Option<Glide>,
     live_note: bool,
     table: Option<(usize, u64, u64, bool)>,
     source_table: Option<usize>,
@@ -802,6 +804,13 @@ pub struct TabView {
     last_gpu_scroll: Option<[f32; 2]>,
     #[cfg(feature = "collab")]
     peer_carets: Vec<(u64, crate::caret::Caret)>,
+}
+
+#[derive(Clone, Copy)]
+struct Glide {
+    from: f32,
+    start: f64,
+    at: f32,
 }
 
 struct CompGalley {
@@ -1463,6 +1472,8 @@ fn shared(before: Option<(usize, usize)>, tx: &Transaction, old_len: usize) -> (
     before.map_or((p, s), |(bp, bs)| (bp.min(p), bs.min(s)))
 }
 
+const GLIDE_SECONDS: f64 = 0.12;
+
 fn typewriter_y(r: Rect, view_h: f32, height: f32, max_y: f32) -> f32 {
     let h = if height.is_finite() {
         height.clamp(0.0, 1.0)
@@ -1724,6 +1735,7 @@ struct Env<'a> {
     end_pad: f32,
     block_w: f32,
     plugin_center_caret_y: Option<f32>,
+    switched_on: bool,
     #[cfg(feature = "plugins")]
     plugin_glyph_subs: &'a [[String; 2]],
     #[cfg(feature = "plugins")]
@@ -1935,6 +1947,14 @@ pub(super) fn show_tab(
     note_context_menu(ui, &tab.cursor, entry, doc);
     entry.view.run = editor.run.take_if(|r| r.0 == id).map(|r| r.1);
     let passive = editor.passive && nested.is_none();
+    let frame_nr = ui.ctx().cumulative_frame_nr();
+    let typewriter_on = state.config.typewriter;
+    let off = std::mem::replace(
+        &mut entry.view.typewriter_off,
+        (!typewriter_on).then_some(frame_nr),
+    );
+    let switched_on =
+        typewriter_on && nested.is_none() && !passive && off.is_some_and(|f| f + 1 >= frame_nr);
     let pending = jump(
         ui,
         id,
@@ -1943,7 +1963,7 @@ pub(super) fn show_tab(
         tab,
         entry,
         &mut editor.focused,
-        take_focus,
+        take_focus || switched_on,
     );
 
     let (plugin_col_w, plugin_center_caret_y, plugin_glyph_subs) = {
@@ -2067,6 +2087,7 @@ pub(super) fn show_tab(
         end_pad,
         block_w: if wrap.is_finite() { wrap } else { view_w },
         plugin_center_caret_y,
+        switched_on,
         #[cfg(feature = "plugins")]
         plugin_glyph_subs: if kind == FileKind::Markdown {
             plugin_glyph_subs
@@ -3374,16 +3395,17 @@ fn lay_out(
             entry.view.show_x = Some(x);
         }
     }
-    if (edited || moved) && pending.is_none() {
-        let caret = |entry: &Cached| {
-            (Canvas {
-                live: entry.live.as_ref(),
-                lines: &entry.lines,
-                text: &doc.text,
-                origin: Pos2::ZERO,
-            })
-            .caret_rect_at(head, entry.view.prefer_next(head))
-        };
+    let caret = |entry: &Cached| {
+        (Canvas {
+            live: entry.live.as_ref(),
+            lines: &entry.lines,
+            text: &doc.text,
+            origin: Pos2::ZERO,
+        })
+        .caret_rect_at(head, entry.view.prefer_next(head))
+    };
+    let now = ui.input(|i| i.time);
+    if (edited || moved || env.switched_on) && pending.is_none() {
         if let Some(r) = caret(entry) {
             let max_y = entry.lines.content_height() + env.end_pad - view.h;
             let (y, x) = reveal_with(
@@ -3396,7 +3418,19 @@ fn lay_out(
             if typewriter {
                 scroll.follow = None;
             }
-            if let Some(y) = y {
+            let glide = y.is_some_and(|y| {
+                typewriter
+                    && !env.switched_on
+                    && env.config.animations
+                    && ui.style().animation_time > 0.0
+                    && (y - view.y).abs() <= view.h * 0.75
+            });
+            entry.view.glide = glide.then_some(Glide {
+                from: view.y,
+                start: now - 1.0 / 60.0,
+                at: view_y,
+            });
+            if let Some(y) = y.filter(|_| !glide) {
                 jumped = true;
                 entry.view.self_scrolled = true;
                 view.y = y;
@@ -3414,6 +3448,28 @@ fn lay_out(
                 entry.view.show_x = Some(x);
             }
         }
+    }
+    if let Some(g) = entry.view.glide.take()
+        && typewriter
+        && pending.is_none()
+        && (view_y - g.at).abs() <= 1.5
+        && let Some(r) = caret(entry)
+    {
+        let max_y = entry.lines.content_height() + env.end_pad - view.h;
+        let t = ((now - g.start) / GLIDE_SECONDS).clamp(0.0, 1.0) as f32;
+        let to = typewriter_y(r, view.h, tw_height, max_y);
+        view.y = g.from + (to - g.from) * t * (2.0 - t);
+        if entry.lines.needs_focus(&view) {
+            let _ = refocus(entry, ui, &view, kind, style, code_hl, decos);
+        }
+        if t < 1.0 {
+            entry.view.glide = Some(Glide { at: view.y, ..g });
+            ui.ctx().request_repaint();
+        }
+        jumped = true;
+        entry.view.self_scrolled = true;
+        scroll.follow = None;
+        scroll.force = Some(view.y);
     }
     let idle =
         !busy && (!env.follows_preview || scroll.force.is_none()) && entry.lines.serial() == before;
@@ -3447,7 +3503,7 @@ fn lay_out(
             &mut view,
             (view_y, before_h, shift),
             jumped,
-            typewriter && (edited || moved),
+            typewriter && (edited || moved || env.switched_on),
         );
     }
     Laid {
