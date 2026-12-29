@@ -14,6 +14,20 @@ fn stopped_text(reason: &str, log: &Path) -> String {
     )
 }
 
+thread_local! {
+    static FILE_DIALOG: std::cell::RefCell<rfd::FileDialog> = Default::default();
+}
+
+pub(crate) fn set_parent_window(frame: &eframe::Frame) {
+    if cfg!(windows) {
+        FILE_DIALOG.set(rfd::FileDialog::new().set_parent(frame));
+    }
+}
+
+pub(crate) fn file_dialog() -> rfd::FileDialog {
+    FILE_DIALOG.with_borrow(Clone::clone)
+}
+
 pub fn show_stopped(reason: &str, log: &Path) {
     let text = stopped_text(reason, log);
     eprintln!("{text}");
@@ -44,10 +58,11 @@ pub fn pick_folder(d: &mut Dialogs, waker: &Arc<dyn Waker>) {
     d.picking = true;
     let (tx, ctx) = (d.tx.clone(), waker.clone());
     let started = std::time::Instant::now();
+    let dialog = file_dialog();
     let spawned = std::thread::Builder::new()
         .name("iron-sheets-pick".into())
         .spawn(move || {
-            let r = rfd::FileDialog::new()
+            let r = dialog
                 .set_title(tr("Add folder to workspace"))
                 .pick_folder();
             let msg = match r {
@@ -72,10 +87,10 @@ pub fn pick_path(
 ) -> std::io::Result<()> {
     let started = std::time::Instant::now();
     let vid = ctx.viewport_id();
+    let mut d = file_dialog().set_title(title);
     std::thread::Builder::new()
         .name("iron-sheets-pick".into())
         .spawn(move || {
-            let mut d = rfd::FileDialog::new().set_title(title);
             if let Some(dir) = start.and_then(|d| answers(d, Path::is_dir)) {
                 d = d.set_directory(dir);
             }
@@ -111,12 +126,11 @@ pub fn pick_files(d: &mut Dialogs, waker: &Arc<dyn Waker>) {
     d.picking = true;
     let (tx, ctx) = (d.tx.clone(), waker.clone());
     let started = std::time::Instant::now();
+    let dialog = file_dialog();
     let spawned = std::thread::Builder::new()
         .name("iron-sheets-pick".into())
         .spawn(move || {
-            let r = rfd::FileDialog::new()
-                .set_title(tr("Open file"))
-                .pick_files();
+            let r = dialog.set_title(tr("Open file")).pick_files();
             let msg = classify_pick_files(r, started.elapsed());
             let _ = tx.send(msg);
             ctx.wake();
@@ -153,10 +167,11 @@ pub fn pick_save(
     exts.dedup();
     let name = name.to_string();
     let started = std::time::Instant::now();
+    let dialog = file_dialog();
     let spawned = std::thread::Builder::new()
         .name("iron-sheets-pick".into())
         .spawn(move || {
-            let mut dlg = rfd::FileDialog::new()
+            let mut dlg = dialog
                 .set_title(tr("Save note as"))
                 .set_file_name(name)
                 .add_filter(tr("Notes"), &exts);
@@ -1332,10 +1347,11 @@ pub fn transfer_settings(state: &mut crate::state::AppState, waker: &Arc<dyn Wak
     let (tx, rx) = crossbeam_channel::bounded(1);
     let w = waker.clone();
     let started = std::time::Instant::now();
+    let dialog = file_dialog();
     let spawned = std::thread::Builder::new()
         .name("iron-sheets-settings-file".into())
         .spawn(move || {
-            let dlg = rfd::FileDialog::new().add_filter("JSON", &["json"]);
+            let dlg = dialog.add_filter("JSON", &["json"]);
             let picked = match &bytes {
                 Some(_) => dlg
                     .set_title(tr("Export settings"))

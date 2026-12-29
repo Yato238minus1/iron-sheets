@@ -168,13 +168,13 @@ fn free(note: &Path, ext: &str) -> PathBuf {
     iron_sheets_core::textio::unique_path(dir, &stem, ext)
 }
 
-fn pick(note: &Path, ext: &str) -> Option<PathBuf> {
+fn pick(dialog: rfd::FileDialog, note: &Path, ext: &str) -> Option<PathBuf> {
     let fallback = free(note, ext);
     if !iron_sheets_app_core::opener::allowed() {
         return Some(fallback);
     }
     let started = Instant::now();
-    let mut d = rfd::FileDialog::new()
+    let mut d = dialog
         .set_title(tr("Export"))
         .set_file_name(fallback.file_name().unwrap_or_default().to_string_lossy())
         .add_filter(ext.to_uppercase(), &[ext]);
@@ -219,11 +219,12 @@ fn start(state: &mut AppState) {
     let (waker, stop) = (state.waker.clone(), cancel.clone());
     let picked = Arc::new(AtomicBool::new(false));
     let chosen = picked.clone();
+    let dialog = crate::dialogs::file_dialog();
     let spawned = std::thread::Builder::new()
         .name("iron-sheets-d2-export".into())
         .stack_size(d2::STACK)
         .spawn(move || {
-            let out = pick(&form.note, format.extension());
+            let out = pick(dialog, &form.note, format.extension());
             chosen.store(true, Ordering::Relaxed);
             let result = out.map(|out| {
                 let made = export_d2(&D2Request {

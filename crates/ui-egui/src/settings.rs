@@ -2470,11 +2470,12 @@ fn spawn_plugin_picker(
     let ctx = ctx.clone();
     let vid = ctx.viewport_id();
     let filter_all = tr("Plugin (plugin.toml, *.wasm)").to_string();
+    let dialog = crate::dialogs::file_dialog();
     std::thread::Builder::new()
         .name("iron-sheets-plugin-pick".into())
         .spawn(move || {
             let started = std::time::Instant::now();
-            let picked = rfd::FileDialog::new()
+            let picked = dialog
                 .set_title(title)
                 .add_filter(filter_all, &["toml", "wasm"])
                 .add_filter("plugin.toml", &["toml"])

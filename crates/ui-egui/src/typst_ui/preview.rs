@@ -2243,11 +2243,12 @@ fn start_export(
         || format!("{stem}.{ext}"),
         |n| n.to_string_lossy().into_owned(),
     );
+    let dialog = crate::dialogs::file_dialog();
     let spawned = std::thread::Builder::new()
         .name("iron-sheets-pdf-pick".into())
         .spawn(move || {
             let started = Instant::now();
-            let mut d = rfd::FileDialog::new()
+            let mut d = dialog
                 .set_title(tr("Export"))
                 .set_file_name(name)
                 .add_filter(ext.to_uppercase(), &[ext]);

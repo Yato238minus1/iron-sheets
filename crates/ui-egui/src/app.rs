@@ -1720,6 +1720,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         crate::aux_window::activate(ui.ctx(), frame);
+        crate::dialogs::set_parent_window(frame);
         self.frame(ui);
         #[cfg(all(feature = "webview", windows))]
         crate::settings::with_lent(&mut self.state, |st| {
