@@ -667,6 +667,12 @@ fn plugin_panel_empty_and_failed_states() {
     let mut h = harness(o);
     h.set_size(vec2(1100.0, 720.0));
     show_plugins_view(&mut h);
+    wait(&mut h, "plugins folder read", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.plugins().is_some())
+    });
+    settle(&mut h);
     h.get_by_label("No plugin panels");
     shot(&mut h, "plugins_panel_empty");
     h.get_by_label("Settings > Plugins").click();

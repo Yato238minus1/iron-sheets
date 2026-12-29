@@ -76,7 +76,8 @@ fn a_picture_pasted_into_an_untitled_note_is_there_after_saving() {
     h.get_by_label("Save as...").click();
     settle(&mut h);
     key(&mut h, Modifiers::NONE, Key::Enter);
-    assert_eq!(active(&mut h), fx.notes().join("Holiday.md"));
+    let holiday = fx.notes().join("Holiday.md");
+    wait(&mut h, "saved under the new name", |h| active(h) == holiday);
     wait(&mut h, "the picture", |h| {
         active_text(h).contains("Holiday![[Pasted image ")
     });

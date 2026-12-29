@@ -174,8 +174,7 @@ fn files_view_lists_a_rename_and_enter_renames_it_back() {
         dnd: false,
         over: iron_sheets::core::sidebar::moves::Over::No,
     });
-    settle(&mut h);
-    assert!(b.exists());
+    wait(&mut h, "renamed", |_| b.exists());
     show_history(&mut h);
     h.get_by_label("File changes").click();
     wait(&mut h, "journal loaded", |s| {
@@ -191,9 +190,7 @@ fn files_view_lists_a_rename_and_enter_renames_it_back() {
     h.key_press(Key::ArrowDown);
     h.step();
     h.key_press(Key::Enter);
-    settle(&mut h);
-    settle(&mut h);
-    assert!(a.exists() && !b.exists(), "renamed back");
+    wait(&mut h, "renamed back", |_| a.exists() && !b.exists());
 }
 
 #[test]

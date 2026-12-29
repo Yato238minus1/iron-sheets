@@ -163,6 +163,13 @@ fn with_the_pulse_off_the_hit_is_marked_without_repaints() {
     let (_fx, mut h) = setup(ViewMode::Preview, |c| c.anim_search_hit = false);
     open_hit(&mut h);
     let settling = frames(&mut h, 10);
+    let t = Instant::now();
+    while st(&mut h).session_dirty_at.is_some() {
+        assert!(t.elapsed() < Duration::from_secs(10), "session stored");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    wait_background_idle(&mut h);
     assert_eq!(preview_hits(&mut h), 1);
     assert_eq!(
         frames(&mut h, 20),

@@ -163,7 +163,9 @@ fn designed_states_and_toggles() {
     let fx = Fx::new();
     let mut h = still(fx.opts(vec![]));
     st(&mut h).commands.push(Command::OpenGraph);
-    wait(&mut h, "empty state", |s| s.ui.graph.graph().is_some());
+    wait(&mut h, "empty state", |s| {
+        s.ui.graph.graph().is_some() && !s.indexer.status().scanning
+    });
     settle(&mut h);
     assert!(
         h.query_all_by_label_contains("No folders in this workspace: add one")

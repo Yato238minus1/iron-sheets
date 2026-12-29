@@ -190,11 +190,10 @@ fn missing_target_and_off_setting() {
     let l = hit(&mut h, "link:");
     h.event(Event::PointerMoved(l.center()));
     step_until(&mut h, egui::Modifiers::COMMAND, "popup", popup_open);
-    for _ in 0..5 {
-        h.step();
-    }
+    step_until(&mut h, egui::Modifiers::COMMAND, "not found", |h| {
+        h.query_by_label_contains("Note not found").is_some()
+    });
     shot(&mut h, "hover-page-preview-missing");
-    h.get_by_label_contains("Note not found");
     h.event(Event::Key {
         key: egui::Key::Escape,
         physical_key: None,
