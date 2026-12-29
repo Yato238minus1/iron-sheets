@@ -12,7 +12,7 @@ Manifests declare `api = 1`. Additions that old plugins can ignore raise the min
 |---|---|
 | 0 | everything below not marked otherwise |
 | 1 | surfaces: `DecoSpan.surfaces` / `tooltip`, decorations and context menu items in the preview, `surface` / `surfaces` in `EditorSnapshot`, `surface` in `context_menu`, context menu targets `source` / `live` / `preview` |
-| 2 | `preview_underlay` layer; `camera_3d` panes with `camera` events and camera uniforms; `heading_jump` and `pane_rect` in `EditorSnapshot`; `glyph_substitutions` in `editor_style`; `u_editor_edit`; `output_target` together with `feedback`; higher shader, pass and render target limits; canvas `drag` buttons `primary_shift` / `secondary` / `middle` (they were `primary`); `editor_underlay` / `editor_overlay` and `editor_rect` / `SurfaceSnapshot.rect` cover the whole pane |
+| 2 | `preview_underlay` layer; `camera_3d` panes with `camera` events and camera uniforms; `heading_jump` and `pane_rect` in `EditorSnapshot`; `glyph_substitutions` in `editor_style`; `u_editor_edit`; `output_target` together with `feedback`; higher shader, pass and render target limits; canvas `drag` buttons `primary_shift` / `secondary` / `middle` (they were `primary`); `editor_underlay` / `editor_overlay` and `editor_rect` / `SurfaceSnapshot.rect` cover the whole pane; `u_theme_bg` / `u_theme_panel` are the editor and bar backgrounds |
 
 ### Surfaces (`api_minor = 1`)
 
@@ -267,7 +267,7 @@ Plugins can register GLSL shaders, upload vertex/instance/index buffers, and att
 | `u_editor_edit` | `vec4` | `[inserted, deleted, scrolled, 0]`, each `0.0` or `1.0`, on `editor_overlay` in the frame of the change (`0` on other targets). Typed input only; `inserted` ignores line breaks, and a scrolling frame reports only `scrolled`. There, `u_caret` and `u_scroll.x` are also those of this frame (`api_minor = 2`) |
 | `u_idle_s` | `float` | Seconds since last user input |
 | `u_dark` | `float` | `1.0` dark theme, `0.0` light theme |
-| `u_theme_bg`, `u_theme_panel`, `u_theme_text`, `u_theme_accent`, `u_theme_heading`, `u_theme_link`, `u_theme_focus` | `vec4` | Active theme colors (RGBA `0.0..1.0`) |
+| `u_theme_bg`, `u_theme_panel`, `u_theme_text`, `u_theme_accent`, `u_theme_heading`, `u_theme_link`, `u_theme_focus` | `vec4` | Active theme colors (RGBA `0.0..1.0`). `u_theme_bg` is the background behind the editor and preview text, `u_theme_panel` that of the menu bar, status bar and sidebar (the same in dark and high contrast themes). Changed with `api_minor = 2`: before, `u_theme_bg` was the text field background and `u_theme_panel` what `u_theme_bg` is now |
 | `u_tex0`..`u_tex5` | `sampler2D` | Plugin-registered textures or offscreen render targets bound via `textures: [{unit: 0..5, tex: "..."}]` (use `"rt:<name>"` to sample an `output_target`) |
 | `u_prev_frame` | `sampler2D` | Texture unit `6`: previous frame output when `feedback: true` |
 | `u_screen` | `sampler2D` | Texture unit `7`: backdrop pixels copied before pass when `capture_screen: true` |

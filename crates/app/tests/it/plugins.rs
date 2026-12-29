@@ -1641,3 +1641,38 @@ fn editor_layers_and_editor_rect_cover_the_whole_pane() {
         );
     }
 }
+
+#[test]
+fn theme_uniforms_are_the_editor_and_the_bar_backgrounds() {
+    let fx = Fx::new();
+    let p = fx.notes().join("Theme.md");
+    std::fs::write(&p, "some text\n").expect("note");
+    let manifest = "[permissions]\nread = true\n[events]\nviewport = true\n";
+    plugins::install(&fx.dirs(), "deco", manifest, &plugins::decorate());
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant(&mut o.config, "deco", true, false);
+    o.config.theme = iron_sheets_core::config::ThemePref::Light;
+    let mut h = harness(o);
+    h.set_size(vec2(900.0, 500.0));
+    open_note(&mut h, &p);
+    wait(&mut h, "a snapshot", |s| {
+        let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+        host.last_editor_snap().is_some()
+    });
+    settle(&mut h);
+    let img = image::open(shot(&mut h, "plugins_theme_uniforms"))
+        .expect("png")
+        .to_rgba8();
+    let editor = h
+        .get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .rect();
+    let behind_text = img
+        .get_pixel(editor.center().x as u32, editor.center().y as u32)
+        .0;
+    let bar = img.get_pixel(450, 488).0;
+    assert_ne!(behind_text, bar, "the light theme tints the bars");
+    let f = &st(&mut h).ui.gpu_frame;
+    let byte = |c: [f32; 4]| [0, 1, 2].map(|i| (c[i] * 255.0).round() as u8);
+    assert_eq!(byte(f.theme_bg), behind_text[..3], "u_theme_bg");
+    assert_eq!(byte(f.theme_panel), bar[..3], "u_theme_panel");
+}
