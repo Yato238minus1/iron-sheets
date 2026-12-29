@@ -197,9 +197,8 @@ fn links_keyboard_opens_target() {
     h.ctx
         .memory_mut(|m| m.request_focus(egui::Id::NULL.with("links_keys")));
     h.step();
-    shot(&mut h, "ux-w3-04-links");
-    h.key_press(Key::ArrowDown);
     settle(&mut h);
+    shot(&mut h, "ux-w3-04-links");
     h.key_press(Key::Enter);
     settle(&mut h);
     assert_eq!(
@@ -237,4 +236,22 @@ fn display_math_error_shows_message_inline() {
     }
     settle(&mut h);
     shot(&mut h, "ux-w3-05-math-error");
+}
+
+#[test]
+fn outline_preselects_the_first_heading_above_it() {
+    let fx = Fx::new();
+    let note = fx.notes().join("Lead.md");
+    std::fs::write(&note, "intro\n\n# First\n\n## Second\n").expect("write");
+    let mut h = ready(&fx);
+    open(&mut h, note);
+    view(&mut h, SidebarView::Outline);
+    assert_eq!(cursor_line(&mut h), 0);
+    h.ctx
+        .memory_mut(|m| m.request_focus(egui::Id::NULL.with("outline_keys")));
+    settle(&mut h);
+    shot(&mut h, "ux-w3-06-outline-preselect");
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert_eq!(cursor_line(&mut h), 2, "Enter runs the first heading");
 }

@@ -50,7 +50,7 @@ impl LinksPanel {
         let nav = super::outline::panel_keys(ui, pid);
         let pid_focused = ui.memory(|m| m.has_focus(pid));
         let gap = ui.spacing().item_spacing.y;
-        self.keys(&nav, gap, path.as_deref(), nt, &mut out);
+        self.keys(&nav, pid_focused, gap, path.as_deref(), nt, &mut out);
         if nav.esc {
             state.focus_editor = true;
         }
@@ -65,6 +65,7 @@ impl LinksPanel {
     fn keys(
         &mut self,
         nav: &PanelNav,
+        focused: bool,
         gap: f32,
         path: Option<&Path>,
         nt: bool,
@@ -77,6 +78,10 @@ impl LinksPanel {
             .is_some_and(|(i, r)| rows.get(*i) != Some(r))
         {
             self.sel = None;
+        }
+        if focused && self.sel.is_none() {
+            let first = self.model.step_sel(None, 1);
+            self.sel = first.map(|i| (i, rows[i].clone()));
         }
         let at = self.sel.as_ref().map(|s| s.0);
         let page = ((self.view_h / (ROW_H + gap)).floor() as usize).max(1);

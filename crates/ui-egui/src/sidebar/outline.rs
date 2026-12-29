@@ -153,48 +153,29 @@ impl OutlinePanel {
         }
         let gap = ui.spacing().item_spacing.y;
         let page = ((self.view_h / (ROW_H + gap)).floor() as usize).max(1);
+        let at = self.sel.or(cur_head).unwrap_or(0);
         let next_sel = match (nav.jump, nav.step) {
             (Some(Jump::Home), _) => Some(0),
             (Some(Jump::End), _) => Some(n - 1),
-            (Some(Jump::PageUp), _) => Some(
-                self.sel
-                    .or(cur_head)
-                    .unwrap_or(0)
-                    .min(n - 1)
-                    .saturating_sub(page),
-            ),
-            (Some(Jump::PageDown), _) => {
-                Some((self.sel.or(cur_head).unwrap_or(0).min(n - 1) + page).min(n - 1))
-            }
-            (None, step) if step != 0 => {
-                let at = self.sel.or(cur_head).map(|a| a.min(n.saturating_sub(1)));
-                Some(match at {
-                    None => {
-                        if step > 0 {
-                            0
-                        } else {
-                            n - 1
-                        }
-                    }
-                    Some(a) if step > 0 => (a + 1).min(n - 1),
-                    Some(a) => a.saturating_sub(1),
-                })
-            }
+            (Some(Jump::PageUp), _) => Some(at.saturating_sub(page)),
+            (Some(Jump::PageDown), _) => Some((at + page).min(n - 1)),
+            (None, step) if step > 0 => Some((at + 1).min(n - 1)),
+            (None, step) if step < 0 => Some(at.saturating_sub(1)),
             _ => None,
         };
         if let Some(next) = next_sel {
             self.sel = Some(next);
             self.scroll_to = reveal(next, ROW_H, gap, self.scroll_y, self.view_h);
         }
+        let shown = self.sel.or(cur_head).or(pid_focused.then_some(0));
         if nav.enter {
-            if let Some(h) = self.sel.or(cur_head).and_then(|i| headings.get(i)) {
+            if let Some(h) = shown.and_then(|i| headings.get(i)) {
                 out.push(Command::ScrollToLine(h.line));
             }
         }
         if nav.esc {
             state.focus_editor = true;
         }
-        let shown = self.sel.or(cur_head);
         let mut area = egui::ScrollArea::vertical()
             .id_salt("outline")
             .auto_shrink(false);
@@ -254,14 +235,6 @@ impl OutlinePanel {
                 }
             }
         });
-        if pid_focused && shown.is_none() {
-            ui.painter().rect_stroke(
-                res.inner_rect.shrink(1.0),
-                crate::theme::tokens::RADIUS,
-                ring_stroke,
-                egui::StrokeKind::Inside,
-            );
-        }
         self.scroll_y = res.state.clamped_offset().y;
         self.view_h = res.inner_rect.height();
         if let Some(i) = clicked {

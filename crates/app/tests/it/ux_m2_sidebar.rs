@@ -97,7 +97,9 @@ fn ctrl_shift_e_focuses_sidebar_and_view_switch_auto_focuses() {
         h.ctx
             .memory(|m| m.has_focus(egui::Id::NULL.with("links_keys")))
     );
-    assert_eq!(st(&mut h).ui.links.selected(), None);
+    let first = st(&mut h).ui.links.model.step_sel(None, 1);
+    assert!(first.is_some());
+    assert_eq!(st(&mut h).ui.links.selected(), first);
     shot(&mut h, "m2-links-focus-ring");
 
     h.key_press(Key::ArrowDown);
