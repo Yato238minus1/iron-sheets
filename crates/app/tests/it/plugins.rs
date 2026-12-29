@@ -1474,3 +1474,103 @@ fn glyph_substitutions_apply_to_markdown_notes_only() {
     let plain = glyph_sub_shot("plugins_glyph_subs_md_off", "Note.md", false);
     assert!(note != plain, "a Markdown note shows the substitutions");
 }
+
+#[test]
+fn a_fence_that_begins_above_the_view_has_a_correct_code_block_rect() {
+    let fx = Fx::new();
+    let p = fx.notes().join("Fence.md");
+    let mut code = vec!["let x = 1;"; 60];
+    code[50] = "```";
+    let text = format!(
+        "intro\n\n````rust\n{}\n````\n\n{}",
+        code.join("\n"),
+        "after the block\n\n".repeat(60)
+    );
+    let close = 3 + code.len();
+    std::fs::write(&p, text).expect("note");
+    let manifest = "[permissions]\nread = true\n[events]\nviewport = true\n";
+    plugins::install(&fx.dirs(), "deco", manifest, &plugins::decorate());
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant(&mut o.config, "deco", true, false);
+    let mut h = harness(o);
+    h.set_size(vec2(900.0, 500.0));
+    open_note(&mut h, &p);
+    wait(&mut h, "a snapshot", |s| {
+        let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+        host.last_editor_snap().is_some()
+    });
+    for (line, name) in [
+        (40, "plugins_fence_inside"),
+        (close, "plugins_fence_closing"),
+    ] {
+        let t = st(&mut h).tabs.active_tab_mut().expect("tab");
+        t.editor_scroll.force = Some(line as f32 * 18.0);
+        settle(&mut h);
+        wait(&mut h, "the scrolled snapshot", |s| {
+            let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+            host.last_editor_snap()
+                .is_some_and(|e| e.visible_lines[0].abs_diff(line) <= 1)
+        });
+        settle(&mut h);
+        shot(&mut h, name);
+        let snap = host(&mut h).last_editor_snap().cloned().expect("snapshot");
+        let blocks = &snap.visible_code_blocks;
+        assert_eq!(blocks.len(), 1, "{name}: {blocks:?}");
+        let last = snap.visible_lines[1];
+        assert!(
+            line == close || last > 53,
+            "the inner fence is in view: {:?}",
+            snap.visible_lines
+        );
+        let (b, ed) = (&blocks[0], snap.editor_rect.expect("editor rect"));
+        assert_eq!(
+            (b.start_line, b.end_line, b.lang.as_str()),
+            (2, if line == close { close } else { last }, "rust"),
+            "{name}"
+        );
+        assert!((b.rect[1] - ed[1]).abs() < 1.0, "{name}: {b:?} {ed:?}");
+        assert!(
+            b.rect[0] >= ed[0] - 0.5 && b.rect[0] + b.rect[2] <= ed[0] + ed[2] + 0.5,
+            "{name}: inside the editor: {b:?} {ed:?}"
+        );
+        if line == close {
+            assert!(b.rect[3] < 40.0, "only the closing line: {b:?}");
+        }
+    }
+}
+
+#[test]
+fn the_preview_reports_the_code_blocks_own_rect() {
+    use iron_sheets_core::config::ViewMode;
+    let fx = Fx::new();
+    let p = fx.notes().join("Indented.md");
+    std::fs::write(&p, "# Head\n\n- item\n\n  ```rust\n  let x = 1;\n  ```\n").expect("note");
+    let manifest = "[permissions]\nread = true\n[events]\nviewport = true\n";
+    plugins::install(&fx.dirs(), "deco", manifest, &plugins::decorate());
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant(&mut o.config, "deco", true, false);
+    let mut h = harness(o);
+    h.set_size(vec2(900.0, 500.0));
+    open_note(&mut h, &p);
+    st(&mut h)
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
+    settle(&mut h);
+    wait(&mut h, "the preview snapshot", |s| {
+        let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+        host.last_editor_snap().is_some_and(|e| {
+            e.surfaces.len() == 1
+                && !e.visible_code_blocks.is_empty()
+                && !e.visible_headings.is_empty()
+                && e.editor_rect.is_some_and(|r| r[2] > 500.0)
+        })
+    });
+    settle(&mut h);
+    shot(&mut h, "plugins_preview_code_rect");
+    let snap = host(&mut h).last_editor_snap().cloned().expect("snapshot");
+    let (code, head) = (
+        snap.visible_code_blocks[0].rect,
+        snap.visible_headings[0].rect,
+    );
+    assert!(code[0] > head[0] + 10.0, "indented: {code:?} {head:?}");
+}

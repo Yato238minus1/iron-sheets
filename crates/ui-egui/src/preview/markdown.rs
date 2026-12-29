@@ -4515,10 +4515,25 @@ impl MarkdownPreview {
                 }
                 #[cfg(feature = "plugins")]
                 if let Some(snap) = psnap.as_mut() {
+                    let block = &docp.blocks[i];
+                    let rect = match &l.body {
+                        Body::Code { text_w, .. } => {
+                            let w = col_w - l.indent;
+                            let w = match block.align {
+                                iron_sheets_md::Align::Center | iron_sheets_md::Align::Right => {
+                                    w.min(text_w + 2.0 * CODE_PAD)
+                                }
+                                _ => w,
+                            };
+                            let at = pos2(x0 + l.indent, top + l.head_h);
+                            Rect::from_min_size(at, vec2(w, l.body_h))
+                        }
+                        _ => Rect::from_min_size(pos2(x0, top), vec2(col_w, l.height)),
+                    };
                     plugin_decos::snap_block(
                         snap,
-                        &docp.blocks[i],
-                        Rect::from_min_size(pos2(x0, top), vec2(col_w, l.height)),
+                        block,
+                        rect,
                         ui.ctx().pointer_latest_pos().filter(|p| clip.contains(*p)),
                     );
                 }
