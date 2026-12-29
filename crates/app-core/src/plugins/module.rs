@@ -817,6 +817,9 @@ impl PluginHost {
             .spawn(move || worker::run(jrx, mtx, waker, sp))
         {
             Ok(_) => {
+                if let Some(snap) = self.last_theme.clone() {
+                    let _ = jtx.send(Job::ThemeChanged(snap));
+                }
                 self.tx = Some(jtx);
                 self.rx = Some(mrx);
             }
