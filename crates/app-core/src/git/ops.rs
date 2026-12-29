@@ -74,6 +74,7 @@ fn init(git_bin: &str, repo: &Path) -> Result<String, String> {
 }
 
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(super) fn run_op(git_bin: &str, repo: &Path, op: &GitOp) -> Result<String, String> {
     run_op_as(git_bin, repo, op, &[])
 }

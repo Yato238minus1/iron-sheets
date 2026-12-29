@@ -510,9 +510,9 @@ impl Session {
         group > 0 && group.unsigned_abs() != pid
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     pub fn busy(&self) -> bool {
-        false
+        matches!((self.pid, &self.phase), (Some(pid), Phase::Running) if has_child(pid))
     }
 
     pub fn selection_text(&self) -> Option<String> {
@@ -520,6 +520,34 @@ impl Session {
             .lock()
             .selection_to_string()
             .filter(|s| !s.is_empty())
+    }
+}
+
+#[cfg(windows)]
+fn has_child(pid: u32) -> bool {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    // SAFETY: the snapshot handle is checked and owned once; `entry` carries its size and outlives both walks.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let snapshot = OwnedHandle::from_raw_handle(snapshot);
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snapshot.as_raw_handle(), &mut entry);
+        while more != 0 {
+            if entry.th32ParentProcessID == pid {
+                return true;
+            }
+            more = Process32NextW(snapshot.as_raw_handle(), &mut entry);
+        }
+        false
     }
 }
 
@@ -536,8 +564,11 @@ fn start(
     let pty = tty::new(opts, ws, 0).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     let started = (Some(pty.child().id()), pty.file().try_clone().ok());
-    #[cfg(not(unix))]
-    let started = (None, None);
+    #[cfg(windows)]
+    let started = (
+        pty.child_watcher().pid().map(std::num::NonZeroU32::get),
+        None,
+    );
     let el =
         EventLoop::new(term, Listener(sh.clone()), pty, true, false).map_err(|e| e.to_string())?;
     sh.connect(el.channel());
@@ -1081,7 +1112,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod shell_tests {
     use super::*;
 
@@ -1091,9 +1122,13 @@ mod shell_tests {
     }
 
     fn run(program: &str, args: &[&str]) -> Session {
+        run_in(std::env::temp_dir(), program, args)
+    }
+
+    fn run_in(cwd: PathBuf, program: &str, args: &[&str]) -> Session {
         Session::spawn(
             Spawn {
-                cwd: std::env::temp_dir(),
+                cwd,
                 program: Some(program.into()),
                 args: args.iter().map(std::string::ToString::to_string).collect(),
                 cols: 40,
@@ -1117,6 +1152,7 @@ mod shell_tests {
         false
     }
 
+    #[cfg(unix)]
     #[test]
     fn closing_a_terminal_releases_the_held_button() {
         let dir = tempfile::tempdir().unwrap();
@@ -1138,6 +1174,7 @@ mod shell_tests {
         assert_eq!(String::from_utf8_lossy(&read()), "\u{1b}[<0;5;3m");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_shell_command_output_lands_in_the_grid_and_the_exit_code_is_kept() {
         let mut s = run("sh", &["-c", "echo hi; exit 3"]);
@@ -1154,6 +1191,7 @@ mod shell_tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn typed_input_reaches_the_shell_and_closing_reaps_it() {
         let mut s = run("sh", &[]);
@@ -1178,6 +1216,7 @@ mod shell_tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn input_typed_while_the_shell_starts_is_kept() {
         let mut s = run("sh", &["-c", "read x; echo got$x; sleep 5"]);
@@ -1190,23 +1229,73 @@ mod shell_tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_conpty_shell_output_lands_in_the_grid_and_the_exit_code_is_kept() {
+        let mut s = run("cmd", &["/c", "echo hi& exit 3"]);
+        assert!(
+            wait(&mut s, |s| s.phase == Phase::Exited(Some(3))),
+            "{:?}",
+            s.phase
+        );
+        s.refresh([200; 3], [0; 3]);
+        assert!(
+            s.screen.text().lines().any(|l| l.trim_end() == "hi"),
+            "{}",
+            s.screen.text()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_conpty_shell_starts_in_a_folder_with_spaces_and_umlauts() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("Grün und blau");
+        std::fs::create_dir(&cwd).unwrap();
+        let mut s = run_in(cwd, "cmd", &[]);
+        assert!(wait(&mut s, |s| s.screen.text().contains('>')));
+        s.write(b"for %I in (.) do @echo [%~nxI]\r".as_slice());
+        assert!(
+            wait(&mut s, |s| s.screen.text().contains("[Grün und blau]")),
+            "{}",
+            s.screen.text()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_missing_conpty_shell_is_a_failed_state() {
+        let mut s = run("iron-sheets-no-such-shell", &[]);
+        assert!(wait(&mut s, |s| matches!(s.phase, Phase::Failed(_))));
+    }
+
     #[test]
     fn a_foreground_program_makes_the_terminal_busy() {
-        let mut s = run("sh", &[]);
-        assert!(wait(&mut s, |s| s.phase == Phase::Running));
+        let (shell, sleep): (_, &[u8]) = if cfg!(windows) {
+            ("cmd", b"ping -n 4 127.0.0.1 >nul\r")
+        } else {
+            ("sh", b"sleep 30\r")
+        };
+        let mut s = run(shell, &[]);
+        assert!(wait(&mut s, |s| s.phase == Phase::Running
+            && !s.screen.text().trim().is_empty()));
         assert!(!s.busy());
-        s.write(b"sleep 30\r".as_slice());
+        s.write(sleep);
         assert!(wait(&mut s, Session::busy));
-        s.write(b"\x03".as_slice());
+        if cfg!(unix) {
+            s.write(b"\x03".as_slice());
+        }
         assert!(wait(&mut s, |s| !s.busy()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_missing_shell_is_a_failed_state() {
         let mut s = run("/nonexistent/iron-sheets-shell", &[]);
         assert!(wait(&mut s, |s| matches!(s.phase, Phase::Failed(_))));
     }
 
+    #[cfg(unix)]
     #[test]
     fn selection_copies_the_selected_text() {
         let mut s = run("sh", &["-c", "printf 'hello world'; sleep 5"]);

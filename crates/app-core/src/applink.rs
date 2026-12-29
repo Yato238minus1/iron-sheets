@@ -343,6 +343,20 @@ fn check_with_os(exe: &Path) -> Result<LinkState, String> {
 }
 
 #[cfg(windows)]
+const CP_OEM: u32 = 1;
+
+#[cfg(windows)]
+fn console_text(bytes: &[u8], codepage: u32) -> String {
+    use windows_sys::Win32::Globalization::MultiByteToWideChar;
+    let len = i32::try_from(bytes.len()).unwrap_or(0);
+    let mut wide = vec![0u16; bytes.len()];
+    // SAFETY: both pointers are valid for the `len` units passed with them.
+    let n =
+        unsafe { MultiByteToWideChar(codepage, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), len) };
+    String::from_utf16_lossy(&wide[..usize::try_from(n).unwrap_or(0)])
+}
+
+#[cfg(windows)]
 fn reg(args: &[String]) -> Result<std::process::Output, String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command as Proc, Stdio};
@@ -359,10 +373,7 @@ fn register_with_os(exe: &Path) -> Result<(), String> {
     for args in reg_commands(exe) {
         let out = reg(&args)?;
         if !out.status.success() {
-            return Err(format!(
-                "reg: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
+            return Err(format!("reg: {}", console_text(&out.stderr, CP_OEM).trim()));
         }
     }
     Ok(())
@@ -372,10 +383,7 @@ fn register_with_os(exe: &Path) -> Result<(), String> {
 fn unregister_with_os(exe: &Path) -> Result<(), String> {
     let out = reg(&reg_delete())?;
     if !out.status.success() && check_with_os(exe)? == LinkState::Here {
-        return Err(format!(
-            "reg: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        return Err(format!("reg: {}", console_text(&out.stderr, CP_OEM).trim()));
     }
     Ok(())
 }
@@ -385,7 +393,7 @@ fn check_with_os(exe: &Path) -> Result<LinkState, String> {
     let out = reg(&reg_query())?;
     Ok(windows_state(
         out.status.success(),
-        &String::from_utf8_lossy(&out.stdout),
+        &console_text(&out.stdout, CP_OEM),
         exe,
     ))
 }
@@ -805,6 +813,17 @@ mod tests {
             ["query", &format!(r"{REG_KEY}\shell\open\command"), "/ve"]
         );
         assert_eq!(reg_delete(), ["delete", REG_KEY, "/f"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reg_output_in_the_console_code_page_keeps_umlauts() {
+        let exe = Path::new(r"C:\Users\Jürgen\iron-sheets.exe");
+        let out = b"    (Standard)    REG_SZ    \"C:\\Users\\J\x81rgen\\iron-sheets.exe\" --open-link \"%1\"\r\n";
+        assert_eq!(
+            windows_state(true, &console_text(out, 850), exe),
+            LinkState::Here
+        );
     }
 
     #[test]

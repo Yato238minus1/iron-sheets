@@ -1723,7 +1723,7 @@ impl eframe::App for App {
         self.frame(ui);
         #[cfg(all(feature = "webview", windows))]
         crate::settings::with_lent(&mut self.state, |st| {
-            crate::webtab_win::end_frame(frame, ui.ctx(), st)
+            crate::webtab_win::end_frame(frame, ui.ctx(), st);
         });
     }
 

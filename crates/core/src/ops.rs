@@ -86,6 +86,7 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 pub fn trash(path: &Path) -> io::Result<()> {
+    std::fs::symlink_metadata(path)?;
     trash::delete(path).map_err(|e| match e {
         trash::Error::Unknown { description } | trash::Error::Os { description, .. } => {
             io::Error::other(description)
@@ -395,7 +396,12 @@ fn same_place(a: &Path, b: &Path) -> bool {
     }
     #[cfg(not(unix))]
     {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        let parts = |p: &Path| {
+            p.components()
+                .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+                .collect::<Vec<_>>()
+        };
+        parts(a) == parts(b)
     }
 }
 
@@ -647,7 +653,14 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let at = |n: &str| t.path().join(n);
         let old = SystemTime::now() - std::time::Duration::from_secs(25 * 3600);
-        let age = |p: &Path| std::fs::File::open(p).unwrap().set_modified(old).unwrap();
+        let age = |p: &Path| {
+            let mut open = std::fs::OpenOptions::new();
+            #[cfg(windows)]
+            std::os::windows::fs::OpenOptionsExt::custom_flags(open.write(true), 0x0200_0000);
+            #[cfg(not(windows))]
+            open.read(true);
+            open.open(p).unwrap().set_modified(old).unwrap();
+        };
         let other = std::process::id() + 1;
         let foreign = |n: &str| at(&format!(".{n}.{other}.copy.tmp"));
         let (left, folder, busy) = (foreign("note.md"), foreign("dir"), foreign("busy"));

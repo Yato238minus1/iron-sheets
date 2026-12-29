@@ -214,7 +214,7 @@ pub fn name_problem(name: &str, nested: bool) -> Option<(String, Vec<Range<usize
         let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&up.as_str())
             || (up.len() == 4
                 && (up.starts_with("COM") || up.starts_with("LPT"))
-                && up.ends_with(|c: char| ('1'..='9').contains(&c)));
+                && up.ends_with(|c: char| c.is_ascii_digit()));
         let msg = if part.trim().is_empty() {
             tr("A folder name in the path is empty")
         } else if part == "." || part == ".." {

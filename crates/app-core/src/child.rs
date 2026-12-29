@@ -234,6 +234,32 @@ mod fed {
         Ok(bytes)
     }
 
+    #[cfg(all(test, windows))]
+    mod windows_tests {
+        use super::*;
+        use std::os::windows::process::CommandExt;
+
+        #[test]
+        fn a_slow_program_is_killed_with_its_children() {
+            let dir = tempfile::tempdir().unwrap();
+            let mark = dir.path().join("late");
+            let mut c = Command::new("cmd");
+            c.current_dir(dir.path()).raw_arg(
+                r#"/c start /b cmd /c "ping -n 3 127.0.0.1 >nul & echo x >late" & ping -n 30 127.0.0.1 >nul"#,
+            );
+            let limits = Limits {
+                timeout: Duration::from_millis(500),
+                output: 1000,
+            };
+            let t = Instant::now();
+            let e = run(&mut c, limits, || false, |_| Ok(())).unwrap_err();
+            assert!(e.contains("too long"), "{e}");
+            assert!(t.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_secs(4));
+            assert!(!mark.exists());
+        }
+    }
+
     #[cfg(all(test, unix))]
     mod tests {
         use super::*;

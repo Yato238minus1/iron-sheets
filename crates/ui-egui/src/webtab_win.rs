@@ -271,7 +271,12 @@ impl Win {
             else {
                 continue;
             };
-            let s = std::mem::take(&mut *v.shared.lock().unwrap_or_else(|e| e.into_inner()));
+            let s = std::mem::take(
+                &mut *v
+                    .shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
             if let Some(u) = s.url {
                 v.loaded = u.clone();
                 w.url = u;
@@ -380,7 +385,7 @@ impl Win {
         };
         let shared = Arc::<Mutex<Shared>>::default();
         let put = |s: &Arc<Mutex<Shared>>, ctx: &egui::Context, f: Box<dyn FnOnce(&mut Shared)>| {
-            f(&mut s.lock().unwrap_or_else(|e| e.into_inner()));
+            f(&mut s.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
             ctx.request_repaint();
         };
         let (s1, s2, s3, c1, c2, c3) = (
@@ -406,7 +411,7 @@ impl Win {
                 NewWindowResponse::Deny
             })
             .with_document_title_changed_handler(move |t| {
-                put(&s2, &c2, Box::new(move |s| s.title = Some(t)))
+                put(&s2, &c2, Box::new(move |s| s.title = Some(t)));
             })
             .with_on_page_load_handler(move |ev, u| {
                 put(
@@ -418,7 +423,7 @@ impl Win {
                         }
                         s.loading = Some(matches!(ev, PageLoadEvent::Started));
                     }),
-                )
+                );
             })
             .build_as_child(frame);
         let wv = built.map_err(|e| {

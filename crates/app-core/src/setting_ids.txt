@@ -116,6 +116,7 @@ setting:Graph: colour by tag
 setting:Graph: show orphans
 setting:Graph: tag gravity
 setting:Hand-drawn D2 diagrams
+setting:Hide files hidden by the OS
 setting:Hide folder notes
 setting:Hide new-tab images and quotes
 setting:Hide the caret trail

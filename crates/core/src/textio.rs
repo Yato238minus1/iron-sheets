@@ -392,6 +392,54 @@ mod tests {
         assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_save_keeps_the_hidden_attribute() {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        let mut hidden = std::fs::OpenOptions::new();
+        drop(hidden.write(true).create_new(true).attributes(2).open(&p));
+        assert_ne!(std::fs::metadata(&p).unwrap().file_attributes() & 2, 0);
+        atomic_write(&p, b"new").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        assert_ne!(std::fs::metadata(&p).unwrap().file_attributes() & 2, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_save_over_a_locked_file_fails_cleanly_and_works_after() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        std::fs::write(&p, "old").unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&p)
+            .unwrap();
+        assert!(atomic_write(&p, b"new").is_err());
+        assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1, "no temp");
+        drop(lock);
+        assert_eq!(std::fs::read(&p).unwrap(), b"old");
+        atomic_write(&p, b"new").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paths_over_260_characters_create_save_and_rename() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("d".repeat(120)).join("e".repeat(120));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = crate::ops::create_note(&dir, &"n".repeat(60), "md", "a").unwrap();
+        assert!(p.as_os_str().len() > 300);
+        atomic_write(&p, b"b").unwrap();
+        let to = dir.join(format!("{}.md", "m".repeat(60)));
+        crate::ops::rename(&p, &to).unwrap();
+        assert_eq!(load_text(&to).unwrap().text, "b");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_save_goes_through_links_to_the_real_file() {

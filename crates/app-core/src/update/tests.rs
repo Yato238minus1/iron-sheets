@@ -158,6 +158,27 @@ fn a_bad_checksum_leaves_the_executable_alone() {
     assert_eq!(std::fs::read(&exe).expect("read"), BIN);
 }
 
+#[cfg(windows)]
+#[test]
+fn replace_swaps_a_running_program_twice() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let exe = dir.path().join("app.exe");
+    let system = std::env::var_os("SystemRoot").expect("set");
+    std::fs::copy(Path::new(&system).join("System32").join("PING.EXE"), &exe).expect("copy");
+    let mut running = std::process::Command::new(&exe)
+        .args(["-n", "60", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+    let first = replace(&exe, b"first");
+    let second = replace(&exe, b"second");
+    let _ = running.kill();
+    let _ = running.wait();
+    assert_eq!((first, second), (Ok(()), Ok(())));
+    assert_eq!(std::fs::read(&exe).expect("read"), b"second");
+    assert!(!sibling(&exe, ".new").exists());
+}
+
 #[test]
 fn package_manager_paths_and_missing_folders_are_not_replaced() {
     assert!(!can_replace(Path::new("/usr/bin/iron-sheets")));

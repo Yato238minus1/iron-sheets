@@ -214,10 +214,13 @@ fn a_rename_that_only_changes_the_case_asks_nothing() {
     let (_t, mut st) = state_with(&[("a.md", "one")]);
     rename(&mut st, "a.md", "A");
     assert!(!asked(&st));
-    assert_eq!(
-        (read(&st, "a.md"), read(&st, "A.md")),
-        ("-".into(), "one".into())
-    );
+    let names: Vec<_> = std::fs::read_dir(st.vault_path(""))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n.to_string_lossy().ends_with(".md"))
+        .collect();
+    assert_eq!(names, ["A.md"]);
+    assert_eq!(read(&st, "A.md"), "one");
     #[cfg(unix)]
     {
         std::fs::hard_link(st.vault_path("A.md"), st.vault_path("same.md")).unwrap();
