@@ -153,8 +153,8 @@ def generate():
             if f.name.lower().startswith(("notice", "copyright")) or not ids or hits:
                 covered |= hits
                 keys.append(add(hashlib.sha1(text.encode()).hexdigest()[:10], text, name))
-        upstream = pkg_dir / "licenses"
-        for f in sorted(upstream.iterdir()) if upstream.is_dir() else []:
+        upstream = [d for d in pkg_dir.iterdir() if d.is_dir() and d.name.lower() == "licenses"]
+        for f in sorted(f for d in upstream for f in d.iterdir()):
             if f.is_file():
                 text = norm(f.read_text(encoding="utf-8", errors="replace"))
                 keys.append(add(hashlib.sha1(text.encode()).hexdigest()[:10], text, f"{name} ({f.name})"))
