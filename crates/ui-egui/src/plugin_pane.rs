@@ -90,7 +90,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
         ),
         PaneState::Waiting => note(ui, tr("Loading..."), None, &mut out),
         PaneState::Ready(m) => {
-            acts = panel(ui, render, (plugin, pane), m, &mut out);
+            let (a, canvas_rect) = panel(
+                ui,
+                render,
+                (plugin, pane),
+                m,
+                &mut ustate.plugin_rt,
+                &mut out,
+            );
+            acts = a;
+            ustate.plugin_rt.active_pane_rect =
+                canvas_rect.map(|r| (ui.ctx().cumulative_pass_nr(), r));
         }
     }
     if !acts.is_empty() {
@@ -116,10 +126,12 @@ fn panel(
     render: crate::plugin_gpu::PluginRenderCtx<'_>,
     (plugin, pane): (&str, &str),
     m: &PanelModel,
+    plugin_rt: &mut crate::state::PluginRuntime,
     out: &mut Vec<Command>,
-) -> Vec<crate::plugin_draw::WidgetAct> {
+) -> (Vec<crate::plugin_draw::WidgetAct>, Option<[f32; 4]>) {
     let host = render.host;
     let mut acts = Vec::new();
+    let mut canvas_rect = None;
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.add_space(6.0);
@@ -143,11 +155,93 @@ fn panel(
     if let Some(canvas_layer) = &m.canvas {
         let avail = ui.available_size().max(vec2(64.0, 64.0));
         let (rect, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
+        canvas_rect = Some([rect.left(), rect.top(), rect.width(), rect.height()]);
         let painter = ui.painter_at(rect);
         let target = iron_sheets_app_core::plugins::LayerTarget::Pane(canvas_layer.clone());
-        crate::plugin_gpu::paint_layer(&painter, rect, &target, render);
-        crate::plugin_draw::paint_layer(&painter, rect, &target, render.host, render.assets);
-        crate::plugin_draw::collect_canvas_pointer(ui, pane, rect, &resp, &mut acts);
+        if let Some(spec) = &m.camera_3d {
+            let cam = plugin_rt
+                .pane_cameras
+                .entry((plugin.to_string(), pane.to_string()))
+                .or_insert_with(|| crate::state::HostCameraState::from_spec(spec));
+            if cam.reset_seq != spec.reset_seq {
+                *cam = crate::state::HostCameraState::from_spec(spec);
+                cam.dirty = true;
+            }
+            let dragging = resp.dragged();
+            if dragging {
+                plugin_rt.dragging_camera_pane = true;
+                let d = resp.drag_delta();
+                if d != egui::Vec2::ZERO {
+                    if resp.dragged_by(egui::PointerButton::Secondary)
+                        || resp.dragged_by(egui::PointerButton::Middle)
+                        || ui.input(|i| i.modifiers.shift)
+                    {
+                        cam.pan(d.x, d.y);
+                    } else {
+                        cam.orbit(d.x, d.y);
+                    }
+                    cam.dirty = true;
+                    ui.ctx().request_repaint();
+                }
+            }
+            if resp.hovered() {
+                let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll_y.abs() > 0.001 {
+                    cam.zoom((-scroll_y * 0.0022).exp());
+                    cam.dirty = true;
+                    ui.ctx().request_repaint();
+                }
+            }
+            let aspect = (rect.width() / rect.height().max(1.0)).clamp(0.3, 4.0);
+            let mut frame_with_cam = render.frame.clone();
+            frame_with_cam.camera_3d = Some(cam.gpu_uniforms(aspect));
+            let cam_render = crate::plugin_gpu::PluginRenderCtx {
+                frame: &frame_with_cam,
+                ..render
+            };
+            crate::plugin_gpu::paint_layer(&painter, rect, &target, cam_render);
+            crate::plugin_draw::paint_layer(&painter, rect, &target, render.host, render.assets);
+            let clicked = resp.clicked();
+            let drag_ended = cam.was_dragging && !dragging;
+            cam.was_dragging = dragging;
+            let throttle_ok = cam
+                .last_sent
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(120));
+            if clicked || (cam.dirty && (drag_ended || !dragging || throttle_ok)) {
+                acts.push(crate::plugin_draw::WidgetAct::Pointer(
+                    iron_sheets_app_core::plugins::Event::Camera {
+                        pane: pane.to_string(),
+                        yaw: cam.yaw,
+                        pitch: cam.pitch,
+                        distance: cam.distance,
+                        target: cam.target,
+                        aspect,
+                    },
+                ));
+                cam.dirty = false;
+                cam.last_sent = Some(std::time::Instant::now());
+            }
+            if clicked && let Some(p) = resp.interact_pointer_pos() {
+                let norm = [
+                    ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
+                    ((p.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
+                ];
+                acts.push(crate::plugin_draw::WidgetAct::Pointer(
+                    iron_sheets_app_core::plugins::Event::Pointer {
+                        kind: "click".to_string(),
+                        pos: [p.x, p.y],
+                        delta: [0.0, 0.0],
+                        button: Some("primary".to_string()),
+                        pane: Some(pane.to_string()),
+                        norm: Some(norm),
+                    },
+                ));
+            }
+        } else {
+            crate::plugin_gpu::paint_layer(&painter, rect, &target, render);
+            crate::plugin_draw::paint_layer(&painter, rect, &target, render.host, render.assets);
+            crate::plugin_draw::collect_canvas_pointer(ui, pane, rect, &resp, &mut acts);
+        }
     }
     let rows_h = if m.rows.is_empty() {
         0.0
@@ -241,7 +335,7 @@ fn panel(
             }
         });
     }
-    acts
+    (acts, canvas_rect)
 }
 
 fn rgb(c: [u8; 3]) -> Color32 {

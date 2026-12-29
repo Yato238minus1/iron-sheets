@@ -6,7 +6,7 @@
 | [features.md](features.md) | Implementation details, feature capabilities, and performance benchmarks |
 | [extensions.md](extensions.md) | Compile-time cargo features, runtime modules, and settings switches |
 | [plugins.md](plugins.md) | Writing, building, and installing sandboxed WASM plugins |
-| [plugin-api.md](plugin-api.md) | Full plugin ABI reference (`api = 1`, `api_minor = 1`) |
+| [plugin-api.md](plugin-api.md) | Full plugin ABI reference (`api = 1`, `api_minor = 2`) |
 | [adr/plugins-extensible-api.md](adr/plugins-extensible-api.md) | Architecture record for the extensible plugin API |
 | [optional-syntaxes.md](optional-syntaxes.md) | Adding extra syntect syntax definitions |
 | [spell.md](spell.md) | Spell-checking dictionaries and configuration |

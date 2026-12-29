@@ -21,6 +21,7 @@ pub enum LayerTarget {
     WindowBg,
     EditorUnderlay,
     EditorOverlay,
+    PreviewUnderlay,
     PreviewOverlay,
     WindowOverlay,
     Pane(String),
@@ -32,6 +33,7 @@ impl LayerTarget {
             "window_bg" => Ok(Self::WindowBg),
             "editor_underlay" => Ok(Self::EditorUnderlay),
             "editor_overlay" => Ok(Self::EditorOverlay),
+            "preview_underlay" => Ok(Self::PreviewUnderlay),
             "preview_overlay" => Ok(Self::PreviewOverlay),
             "window_overlay" => Ok(Self::WindowOverlay),
             other => {

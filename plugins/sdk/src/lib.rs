@@ -55,7 +55,7 @@ pub fn request(req: &str) -> Option<String> {
     usize::try_from(n).ok().map(fetch)
 }
 
-pub const API_MINOR: u32 = 1;
+pub const API_MINOR: u32 = 2;
 
 pub const SURFACES: [&str; 3] = ["source", "live", "preview"];
 

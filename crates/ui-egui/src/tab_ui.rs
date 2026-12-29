@@ -863,25 +863,46 @@ fn loading_skeleton(ui: &mut egui::Ui, state: &AppState, i: usize) {
 fn preview_pane(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
     #[cfg(feature = "plugins")]
     let rect = ui.available_rect_before_wrap();
+    #[cfg(feature = "plugins")]
+    paint_preview_layer(
+        ui,
+        state,
+        rect,
+        iron_sheets_app_core::plugins::LayerTarget::PreviewUnderlay,
+    );
     #[cfg(feature = "kanban")]
     if crate::kanban::show(ui, state, i) {
         #[cfg(feature = "plugins")]
-        paint_preview_overlay(ui, state, rect);
+        paint_preview_layer(
+            ui,
+            state,
+            rect,
+            iron_sheets_app_core::plugins::LayerTarget::PreviewOverlay,
+        );
         return;
     }
     crate::preview::show(ui, state, i);
     #[cfg(feature = "plugins")]
-    paint_preview_overlay(ui, state, rect);
+    paint_preview_layer(
+        ui,
+        state,
+        rect,
+        iron_sheets_app_core::plugins::LayerTarget::PreviewOverlay,
+    );
 }
 
 #[cfg(feature = "plugins")]
-fn paint_preview_overlay(ui: &egui::Ui, state: &AppState, rect: Rect) {
+fn paint_preview_layer(
+    ui: &egui::Ui,
+    state: &AppState,
+    rect: Rect,
+    target: iron_sheets_app_core::plugins::LayerTarget,
+) {
     if let Some(host) = state
         .modules
         .get::<iron_sheets_app_core::plugins::PluginHost>(iron_sheets_app_core::modules::PLUGINS)
     {
         let painter = ui.painter_at(rect);
-        let target = iron_sheets_app_core::plugins::LayerTarget::PreviewOverlay;
         let ctx = crate::plugin_gpu::PluginRenderCtx {
             host,
             assets: &state.ui.plugin_assets,

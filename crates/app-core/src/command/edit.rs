@@ -146,12 +146,19 @@ pub(super) fn insert_table(state: &mut CoreMut<'_>) {
     );
 }
 
+pub(super) fn put_cursor_on_line(tab: &mut crate::tabs::Tab, text: &str, l: u32) {
+    let at = nth_line_start(text, l);
+    tab.pending_cursor = Some(at..at);
+    if crate::fold::heading_level(crate::vlinks::line_at(text, at).1).is_some() {
+        tab.record_heading_jump(l as usize);
+    }
+}
+
 pub(super) fn scroll_to_line(state: &mut CoreMut<'_>, l: u32) {
     if let Some(t) = state.tabs.active {
         let path = state.tabs.tabs[t].path.clone();
         if let Some(d) = state.docs.get(&path) {
-            let at = nth_line_start(&d.text, l);
-            state.tabs.tabs[t].pending_cursor = Some(at..at);
+            put_cursor_on_line(&mut state.tabs.tabs[t], &d.text, l);
         }
     }
 }

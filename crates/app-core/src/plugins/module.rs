@@ -1,5 +1,5 @@
 use super::abi::{
-    Active, EditorSnapshot, EditorStylePatch, Event, MAX_TOAST, Mark, SettingControl,
+    Active, Camera3DSpec, EditorSnapshot, EditorStylePatch, Event, MAX_TOAST, Mark, SettingControl,
     ThemeOverridePatch, ThemeSnapshot, TintScopeSpec,
 };
 use super::draw::{
@@ -69,6 +69,7 @@ pub struct PanelModel {
     pub cells: Vec<GridCell>,
     pub widgets: Vec<UiWidget>,
     pub canvas: Option<String>,
+    pub camera_3d: Option<Camera3DSpec>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -449,6 +450,17 @@ impl PluginHost {
             if let Some(h) = patch.hide_chrome {
                 out.hide_chrome = Some(h);
             }
+            if let Some(subs) = &patch.glyph_substitutions {
+                let clean: Vec<[String; 2]> = subs
+                    .iter()
+                    .filter(|[pat, repl]| {
+                        !pat.is_empty() && pat.len() <= 8 && !repl.is_empty() && repl.len() <= 16
+                    })
+                    .take(64)
+                    .cloned()
+                    .collect();
+                out.glyph_substitutions = Some(clean);
+            }
         }
         self.merged_editor_style = out;
         self.editor_style_gen += 1;
@@ -694,7 +706,9 @@ impl PluginHost {
     pub fn gpu_live_render_targets(&self) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = Vec::new();
         for (p, pass) in &self.gpu_passes {
-            if let Some(rt) = &pass.output_target {
+            if !pass.feedback
+                && let Some(rt) = &pass.output_target
+            {
                 let key = (p.clone(), rt.clone());
                 if !out.contains(&key) {
                     out.push(key);
@@ -1398,7 +1412,8 @@ impl PluginHost {
                     || patch.line_height_scale.is_some()
                     || patch.column_max_width.is_some()
                     || patch.center_caret_y.is_some()
-                    || patch.hide_chrome.is_some();
+                    || patch.hide_chrome.is_some()
+                    || patch.glyph_substitutions.is_some();
                 if has_any {
                     match self.editor_styles.iter_mut().find(|(p, _)| p == &plugin) {
                         Some(entry) => {
@@ -1422,6 +1437,9 @@ impl PluginHost {
                                 }
                                 if patch.hide_chrome.is_some() {
                                     entry.1.hide_chrome = patch.hide_chrome;
+                                }
+                                if patch.glyph_substitutions.is_some() {
+                                    entry.1.glyph_substitutions = patch.glyph_substitutions;
                                 }
                             }
                         }
@@ -2010,5 +2028,35 @@ pub fn report<U>(state: &mut AppState<U>) {
     }
     for (text, action, secs) in host.take_notices() {
         state.notify(text, action, secs);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glyph_substitutions_are_sanitised_and_limited() {
+        let pair = |a: &str, b: &str| [a.to_string(), b.to_string()];
+        let mut subs = vec![
+            pair("", "x"),
+            pair("->", ""),
+            pair("123456789", "x"),
+            pair("=>", "12345678901234567"),
+            pair("12345678", "1234567890123456"),
+        ];
+        subs.extend((0..100).map(|i| pair(&format!("p{i}"), "x")));
+        let mut h = PluginHost::default();
+        h.take(Msg::EditorStyle {
+            plugin: "p".into(),
+            patch: EditorStylePatch {
+                glyph_substitutions: Some(subs),
+                ..Default::default()
+            },
+        });
+        let got = h.editor_style().glyph_substitutions.clone().expect("subs");
+        assert_eq!(got.len(), 64);
+        assert_eq!(got[0], pair("12345678", "1234567890123456"));
+        assert_eq!(got[1], pair("p0", "x"));
     }
 }
