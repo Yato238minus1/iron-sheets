@@ -928,10 +928,7 @@ fn rendered(
     match r {
         MathResult::Ready(bm) => {
             if tex.as_ref().is_none_or(|t| t.0 != bm.key) {
-                let img = egui::ColorImage::from_rgba_premultiplied(
-                    [bm.width as usize, bm.height as usize],
-                    &bm.rgba_premul,
-                );
+                let img = crate::preview::markdown::math_image(ui.ctx(), &bm, &bm.rgba_premul);
                 *tex = Some((
                     bm.key,
                     ui.ctx()

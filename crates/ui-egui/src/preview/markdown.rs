@@ -1212,15 +1212,29 @@ pub(crate) fn math_texture(
         .visuals
         .text_options
         .color_transfer_function;
-    let img = egui::ColorImage::from_rgba_premultiplied(
-        [bm.width as usize, bm.height as usize],
-        &text_weight(&bm.rgba_premul, tf),
-    );
+    let img = math_image(ctx, bm, &text_weight(&bm.rgba_premul, tf));
     let name = format!("math-{}", bm.key);
     let t = ctx.load_texture(name, img, egui::TextureOptions::LINEAR);
     let id = t.id();
     textures.insert(bm.key, (t, pass));
     id
+}
+
+pub(crate) fn math_image(
+    ctx: &Context,
+    bm: &crate::services::MathBitmap,
+    rgba: &[u8],
+) -> egui::ColorImage {
+    let side = ctx.input(|i| i.max_texture_side);
+    let size = [bm.width as usize, bm.height as usize];
+    let long = size[0].max(size[1]);
+    let full = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(bm.width, bm.height, rgba);
+    let Some(full) = full.filter(|_| long > side) else {
+        return egui::ColorImage::from_rgba_premultiplied(size, rgba);
+    };
+    let [w, h] = size.map(|v| (v * side / long).max(1) as u32);
+    let small = image::imageops::thumbnail(&full, w, h);
+    egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], small.as_raw())
 }
 
 pub(crate) fn text_weight(rgba: &[u8], tf: egui::epaint::FontColorTransferFunction) -> Vec<u8> {
