@@ -755,6 +755,24 @@ opens, two runs): 15 KB 0.09 / 0.10 -> 0.17 / 0.18 ms, 104 KB 0.45 / 0.44 -> 0.5
 more slowly than DejaVu Sans Mono; splitting the whole block was about 30 ms at 104 KB); steady frame with the block on
 screen (the per-line galleys come from egui's galley cache) 0.14-0.16 -> 0.19 ms median.
 
+### Very long tables and code blocks in the preview
+
+A table or a code block too long to lay out in one frame is laid out over several (`LAYOUT_BUDGET`, 6 ms of new layout
+a frame, `preview/md/layout.rs`). A code block keeps its full height and lays out the lines in view first; the others
+are blank until their turn. A table's column widths need every cell, so until the last one it is an empty grid with rows
+one line high (its final height when no cell wraps; the columns can widen when the text appears). Copy takes such a
+table from the source; find marks its cells once it is there. Cells and lines kept from before need no wait, so typing
+changes nothing on screen. Embeds are still laid out at once. A table whose changed cells alone need more than the
+budget (mostly formulas or pictures, which are not kept) shows the empty grid for those frames.
+
+`feel_perf::a_long_table_opened_scrolled_and_typed_in` / `a_long_code_block_opened_scrolled_and_typed_in` (Windows,
+12 threads, perf profile, Rust 1.101, 2026-12-29, old and new in turn, median of 3 runs), Preview mode, longest frame
+while the note opens: table of 1000 rows 40.4 -> 7.6 ms, 5000 rows 207 -> 9.1 ms (Split 209 -> 12.7); code of 5000
+lines 18.2 -> 8.8 ms, 50 000 lines 155 -> 11.1 ms (Split 153 -> 11.2). The price: the 5000-row table shows its text
+after about 40 frames of about 7 ms instead of one long frame, and the 50 000-line block goes on filling for a few
+seconds after opening, at about 9 ms a frame (0.2 ms once done); its longest frame between keys fell from 27 to 17 ms.
+Steady, wheel and key frames after loading are unchanged.
+
 ### Index start, non-note reconcile and folder notes
 
 The indexer no longer sleeps a fixed 30 ms before its first scan: it waits for `Indexer::start_now`, which the frontend calls when frame 3 is out, or at most `index_start_timeout` (1 s in the binary, 0 in tests). Headless harness with the binary's settings, 20 000 notes in 200 folders, from harness creation to `IndexStatus::scanning == false`, perf profile, old and new binaries run in turn three times: cold 90.9 / 104.5 / 89.6 -> 65.7 / 63.2 / 57.5 ms, warm (index cache) 69.3 / 86.8 / 70.6 -> 47.5 / 52.6 / 45.2 ms; frames while indexing unchanged (median 0.19-0.22 -> 0.20-0.25 ms, max 1.1-3.7 -> 1.4-3.8 ms); first frame unchanged (median 4.3-4.9 -> 4.1-4.5 ms) (`cargo test -p iron-sheets --profile perf --test perf -- general::startup_ --nocapture --test-threads 1`). The harness runs frames back to back, so frame 3 comes after a few ms; in a window with vsync it comes after about 33 ms, close to the old fixed delay, but never before the first frames are out.
