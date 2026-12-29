@@ -90,6 +90,12 @@ fn git_panel_without_a_repo_offers_initialize_and_switches_to_changes() {
     h.get_by_label("Git").click();
     settle(&mut h);
     assert!(
+        wait(&mut h, 30, |h| !GitModule::of(st(h))
+            .is_some_and(iron_sheets_app_core::git::GitModule::scanning)),
+        "scan done"
+    );
+    settle(&mut h);
+    assert!(
         h.query_by_label_contains("not Git repositories").is_some(),
         "headline"
     );
@@ -226,6 +232,7 @@ fn git_discard_asks_backs_up_and_undo_restores() {
         .is_ok_and(|t| t == orig)),
         "restored to HEAD"
     );
+    assert!(wait(&mut h, 30, |h| st(h).notice.is_some()), "toast");
     settle(&mut h);
     let toast = st(&mut h)
         .notice

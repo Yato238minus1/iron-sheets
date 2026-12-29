@@ -925,7 +925,7 @@ fn main_file_and_chapter_keep_their_places_in_tabs_and_side_by_side() {
     let second = also_open(&mut h, fx.notes().join("thesis.typ"));
     std::thread::sleep(Duration::from_millis(350));
     rest(&mut h);
-    wheel(&mut h, true, 500.0);
+    wheel(&mut h, true, 700.0);
     rest(&mut h);
     let main = at(&mut h);
     assert!(

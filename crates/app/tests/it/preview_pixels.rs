@@ -31,6 +31,7 @@ fn open(fx: &Fx, text: &str, ppp: f32, font: f32, top_space: f32) -> H {
     h.ctx
         .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     let st = &mut h.state_mut().app().state;
+    st.indexer.wait_idle(std::time::Duration::from_secs(30));
     st.commands.push(Command::OpenPath {
         path: p,
         new_tab: true,
@@ -38,6 +39,7 @@ fn open(fx: &Fx, text: &str, ppp: f32, font: f32, top_space: f32) -> H {
     });
     st.commands.push(Command::SetViewMode(ViewMode::Preview));
     laid(&mut h);
+    wait_background_idle(&mut h);
     assert_eq!(h.ctx.pixels_per_point(), ppp);
     h
 }

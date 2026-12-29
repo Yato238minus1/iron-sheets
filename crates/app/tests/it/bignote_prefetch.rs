@@ -30,6 +30,14 @@ fn opening_uses_the_prefetched_text_and_never_a_stale_one() {
         });
     }
     settle(&mut h);
+    for _ in wait_frames() {
+        let docs = &h.state_mut().app().state.docs;
+        if docs.checks_pending() + docs.reloading() == 0 {
+            break;
+        }
+        h.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let st = &mut h.state_mut().app().state;
     assert_eq!(
         st.docs.get(&a).map(|d| d.text.as_str()),

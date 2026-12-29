@@ -2336,6 +2336,7 @@ fn draw_main_pages(
             new_pages = new && forced.is_none() && s.scroll.follow.is_none();
             s.map_key = Some(key);
             s.lines.fit(&mut s.scroll, layout.total_height, place);
+            s.scroll.content_h = layout.total_height;
             if forced.is_none() {
                 let max = (layout.total_height - ui.available_height()).max(0.0);
                 let place = s.scroll.refollow(max);

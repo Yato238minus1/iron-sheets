@@ -372,6 +372,14 @@ fn git_non_git_workspace_root_clean() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes()]));
     settle(&mut h);
+    assert!(
+        wait(&mut h, 30, |h| GitModule::of(st(h)).is_some_and(|g| g
+            .snapshot()
+            .availability
+            == GitAvailability::NotARepo
+            && !g.scanning())),
+        "scan done"
+    );
     let git = GitModule::of(st(&mut h)).expect("module enabled");
     assert_eq!(git.snapshot().availability, GitAvailability::NotARepo);
     assert_eq!(git.in_flight(), 0);
