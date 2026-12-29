@@ -92,12 +92,11 @@ pub fn paint_glyph_replace(
             painter.line_segment([egui::pos2(cx - dw, cy), egui::pos2(cx + dw, cy)], stroke);
         }
         _ => {
-            let larger = egui::FontId::new(font.size * 1.12, font.family.clone());
             painter.text(
                 egui::pos2(cx, cy),
                 egui::Align2::CENTER_CENTER,
                 glyph,
-                larger,
+                font.clone(),
                 fg,
             );
         }
@@ -133,14 +132,8 @@ pub fn paint_span(
         );
     }
     if let Some(gr) = &ex.glyph_replace {
-        painter.rect_filled(span_rect, 1.0, look.bg);
-        painter.text(
-            span_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            gr,
-            look.font.clone(),
-            ex.fg.map_or(look.text, c32),
-        );
+        let fg = ex.fg.map_or(look.text, c32);
+        paint_glyph_replace(painter, span_rect, gr, look.font, fg, look.bg);
     }
     for (before, tag_opt) in [(true, &ex.inline_before), (false, &ex.inline_after)] {
         let Some(tag) = tag_opt else {
@@ -223,4 +216,57 @@ pub fn caret(state: &crate::state::AppState, pass: u64) -> Option<[f32; 4]> {
     .flatten()
     .filter(|s| s.pass + 1 >= pass)
     .find_map(|s| s.caret_rect)
+}
+
+#[cfg(all(test, feature = "plugins"))]
+mod glyph_tests {
+    use super::*;
+
+    fn painted(paint: impl Fn(&mut Ui)) -> String {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| paint(ui));
+        out.textures_delta.clear();
+        format!(
+            "{:?}",
+            out.shapes.iter().map(|s| &s.shape).collect::<Vec<_>>()
+        )
+    }
+
+    #[test]
+    fn a_glyph_replace_decoration_is_drawn_like_a_substitution() {
+        let font = egui::FontId::monospace(14.0);
+        let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(20.0, 16.0));
+        let (fg, bg) = (Color32::WHITE, Color32::BLACK);
+        for glyph in ["\u{2192}", "a longer replacement"] {
+            let span = painted(|ui| {
+                let ex = DecoExtra {
+                    glyph_replace: Some(glyph.into()),
+                    ..Default::default()
+                };
+                let look = SpanLook {
+                    font: &font,
+                    text: fg,
+                    bg,
+                };
+                let painter = ui.painter().clone();
+                paint_span(
+                    ui,
+                    &painter,
+                    rect,
+                    &ex,
+                    &look,
+                    egui::Id::NULL,
+                    &mut Vec::new(),
+                );
+            });
+            let sub = painted(|ui| {
+                paint_glyph_replace(ui.painter(), rect, glyph, &font, fg, bg);
+            });
+            assert_eq!(span, sub, "{glyph}");
+        }
+        let text = painted(|ui| {
+            paint_glyph_replace(ui.painter(), rect, "word", &font, fg, bg);
+        });
+        assert!(text.contains("size: 14.0"), "normal font size: {text}");
+    }
 }
