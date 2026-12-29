@@ -11,6 +11,7 @@ use crate::services::{
     CodeHighlighter, CodeHl, CodeRun, MATH_SOURCE_LIMIT, MathBitmap, MathRenderer, MathResult,
 };
 use crate::theme::{PreviewLigatureMode, PreviewStyle, families};
+use egui::emath::GuiRounding as _;
 use egui::epaint::text::Galley;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
@@ -199,6 +200,65 @@ pub struct CellCache {
     pub near: Rangef,
     tables: Vec<Weak<CellMap>>,
     codes: Vec<Weak<CodeLines>>,
+    code_wip: Vec<CodeWip>,
+    table_wip: Vec<(u64, TableWip)>,
+}
+
+#[derive(Default)]
+struct TableWip {
+    keys: Vec<u64>,
+    made: CellMap,
+    cols: Vec<f32>,
+    wide: Vec<(usize, usize, f32)>,
+    cells: Vec<Arc<TextBox>>,
+    rows_h: Vec<f32>,
+    tall: Vec<(usize, usize, f32)>,
+    waits: bool,
+    shown: bool,
+    kept: Vec<Arc<CellMap>>,
+}
+
+struct CodeWip {
+    key: u64,
+    starts: Vec<(usize, usize)>,
+    parts: Vec<Arc<Galley>>,
+    done: Vec<bool>,
+    left: usize,
+    lines: FxHashMap<u64, Arc<Galley>>,
+    galley: Option<Arc<Galley>>,
+    kept: Vec<Arc<CodeLines>>,
+}
+
+impl CodeWip {
+    fn new(key: u64, job: &LayoutJob, blank: &Galley) -> CodeWip {
+        let mut blanks = FxHashMap::default();
+        let (mut starts, mut parts) = (Vec::new(), Vec::new());
+        let (mut from, mut first) = (0, 0);
+        for text in job.text.split('\n') {
+            while job
+                .sections
+                .get(first)
+                .is_some_and(|s| s.byte_range.end.0 <= from)
+            {
+                first += 1;
+            }
+            starts.push((from, first));
+            let n = text.chars().count();
+            let g = blanks.entry(n).or_insert_with(|| blank_line(blank, n));
+            parts.push(g.clone());
+            from += text.len() + 1;
+        }
+        CodeWip {
+            key,
+            done: vec![false; parts.len()],
+            left: parts.len(),
+            starts,
+            parts,
+            lines: FxHashMap::default(),
+            galley: None,
+            kept: Vec::new(),
+        }
+    }
 }
 
 pub struct CodeLines {
@@ -215,6 +275,8 @@ impl Default for CellCache {
             near: Rangef::EVERYTHING,
             tables: Vec::new(),
             codes: Vec::new(),
+            code_wip: Vec::new(),
+            table_wip: Vec::new(),
         }
     }
 }
@@ -2471,7 +2533,8 @@ fn code_body(
 
 pub const KEEP_LINES_FROM: usize = 4 * 1024;
 
-const LINES_BUDGET: Duration = Duration::from_millis(4);
+const LAYOUT_BUDGET: Duration = Duration::from_millis(6);
+const WIPS: usize = 4;
 
 fn code_lines(env: &mut Env, job: LayoutJob, pending: &mut bool) -> Arc<CodeLines> {
     let begun = Instant::now();
@@ -2483,92 +2546,117 @@ fn code_lines(env: &mut Env, job: LayoutJob, pending: &mut bool) -> Arc<CodeLine
     if let Some(same) = old.iter().find(|c| c.key == Some(key)) {
         return same.clone();
     }
-    let mut lines = FxHashMap::default();
-    let mut galleys: Vec<Option<Arc<Galley>>> = Vec::new();
-    let mut missing = Vec::new();
-    for (i, line) in split_lines(&job).enumerate() {
+    let format = job.sections.first().map(|s| s.format.clone());
+    let blank = LayoutJob::single_section("0".into(), format.unwrap_or_default());
+    let blank = layout_job(env.ctx, blank);
+    let at = env.cells.code_wip.iter().position(|w| w.key == key);
+    let mut wip = match at {
+        Some(i) => env.cells.code_wip.remove(i),
+        None => CodeWip::new(key, &job, &blank),
+    };
+    let near = match env.stack.is_empty() {
+        true => env.cells.near,
+        false => Rangef::EVERYTHING,
+    };
+    let (n, h) = (wip.parts.len(), blank.size().y);
+    let a = ((near.min / h).floor().max(0.0) as usize).min(n);
+    let b = ((near.max / h).ceil().max(0.0) as usize).clamp(a, n);
+    let outward = (0..n).flat_map(|d| [Some(b + d).filter(|i| *i < n), a.checked_sub(d + 1)]);
+    let order = (a..b).chain(outward.flatten());
+    let mut laid = Vec::new();
+    for i in order.take_while(|_| near != Rangef::NOTHING) {
+        if wip.done[i] {
+            continue;
+        }
+        if !(a..b).contains(&i) && !laid.is_empty() && begun.elapsed() > LAYOUT_BUDGET {
+            break;
+        }
+        let line = line_job(&job, wip.starts[i]);
         let k = egui::util::hash((state, &line));
-        let kept = lines
+        let kept = wip
+            .lines
             .get(&k)
-            .or_else(|| old.iter().find_map(|c| c.lines.get(&k)));
-        let kept = kept.cloned();
-        match &kept {
-            Some(g) => drop(lines.insert(k, g.clone())),
-            None => missing.push((0.0, i, k, line)),
-        }
-        galleys.push(kept);
-    }
-    let mut left = false;
-    if let Some(format) = job.sections.first().map(|s| &s.format)
-        && !missing.is_empty()
-    {
-        let blank = LayoutJob::single_section("0".into(), format.clone());
-        let blank = layout_job(env.ctx, blank);
-        let near = match env.stack.is_empty() {
-            true => env.cells.near,
-            false => Rangef::EVERYTHING,
+            .or_else(|| old.iter().find_map(|c| c.lines.get(&k)))
+            .or_else(|| env.cells.code_wip.iter().find_map(|w| w.lines.get(&k)));
+        let g = match kept {
+            Some(g) => g.clone(),
+            None => layout_job(env.ctx, line),
         };
-        for (away, i, ..) in &mut missing {
-            let y = *i as f32 * blank.size().y;
-            *away = (y - near.max).max(near.min - y - blank.size().y).max(0.0);
-        }
-        missing.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let (start, budget) = (Instant::now(), LINES_BUDGET.max(begun.elapsed()));
-        let mut blanks = FxHashMap::default();
-        for (away, i, k, line) in missing {
-            let wait = away == f32::INFINITY || (away > 0.0 && start.elapsed() > budget);
-            galleys[i] = Some(if wait {
-                left = true;
-                let n = line.text.chars().count();
-                let g = blanks.entry(n).or_insert_with(|| blank_line(&blank, n));
-                g.clone()
-            } else {
-                let g = lines.entry(k).or_insert_with(|| layout_job(env.ctx, line));
-                g.clone()
-            });
-        }
+        wip.lines.insert(k, g.clone());
+        wip.parts[i] = g;
+        wip.done[i] = true;
+        wip.left -= 1;
+        laid.push(i);
     }
-    if left {
-        *pending = true;
-        if env.cells.near != Rangef::NOTHING {
-            env.ctx.request_repaint();
-        }
+    if wip.left == 0 {
+        let made = Arc::new(CodeLines {
+            key: Some(key),
+            galley: Arc::new(Galley::concat(Arc::new(job), &wip.parts, env.ppp)),
+            lines: wip.lines,
+        });
+        env.cells.codes.push(Arc::downgrade(&made));
+        return made;
     }
-    let galleys: Vec<_> = galleys.into_iter().flatten().collect();
-    let made = Arc::new(CodeLines {
-        key: (!left).then_some(key),
-        galley: Arc::new(Galley::concat(Arc::new(job), &galleys, env.ppp)),
-        lines,
-    });
-    env.cells.codes.push(Arc::downgrade(&made));
-    made
+    *pending = true;
+    if near != Rangef::NOTHING {
+        env.ctx.request_repaint();
+    }
+    let galley = match wip.galley.take() {
+        Some(mut galley) => {
+            put_lines(Arc::make_mut(&mut galley), &wip.parts, &laid);
+            galley
+        }
+        None => Arc::new(Galley::concat(Arc::new(job), &wip.parts, env.ppp)),
+    };
+    wip.galley = Some(galley.clone());
+    wip.kept = old;
+    env.cells.code_wip.push(wip);
+    if env.cells.code_wip.len() > WIPS {
+        env.cells.code_wip.remove(0);
+    }
+    Arc::new(CodeLines {
+        key: None,
+        galley,
+        lines: FxHashMap::default(),
+    })
 }
 
-fn split_lines(job: &LayoutJob) -> impl Iterator<Item = LayoutJob> + '_ {
-    let (mut start, mut first) = (0, 0);
-    job.text.split('\n').map(move |text| {
-        let (from, end) = (start, start + text.len());
-        start = end + 1;
-        let secs = &job.sections;
-        while secs.get(first).is_some_and(|s| s.byte_range.end.0 <= from) {
-            first += 1;
-        }
-        let at = |i: usize| egui::text::ByteIndex(i.clamp(from, end) - from);
-        let touching = secs[first..]
-            .iter()
-            .take_while(|s| s.byte_range.start.0 <= end);
-        LayoutJob {
-            text: text.to_owned(),
-            sections: touching
-                .map(|s| egui::text::LayoutSection {
-                    byte_range: at(s.byte_range.start.0)..at(s.byte_range.end.0),
-                    ..s.clone()
-                })
-                .collect(),
-            wrap: job.wrap,
-            ..Default::default()
-        }
-    })
+fn put_lines(whole: &mut Galley, parts: &[Arc<Galley>], laid: &[usize]) {
+    for &i in laid {
+        let Some((part, line)) = parts.get(i).and_then(|p| Some((p, p.rows.first()?))) else {
+            continue;
+        };
+        let Some(row) = whole.rows.get_mut(i) else {
+            continue;
+        };
+        row.row = line.row.clone();
+        let at = row.pos.to_vec2();
+        whole.mesh_bounds |= row.row.visuals.mesh_bounds.translate(at);
+        whole.rect.max.x = whole.rect.max.x.max(at.x + row.row.size.x);
+        whole.num_vertices += part.num_vertices;
+        whole.num_indices += part.num_indices;
+    }
+}
+
+fn line_job(job: &LayoutJob, (from, first): (usize, usize)) -> LayoutJob {
+    let rest = job.text.get(from..).unwrap_or_default();
+    let text = rest.split('\n').next().unwrap_or_default();
+    let end = from + text.len();
+    let at = |i: usize| egui::text::ByteIndex(i.clamp(from, end) - from);
+    let touching = job.sections[first..]
+        .iter()
+        .take_while(|s| s.byte_range.start.0 <= end);
+    LayoutJob {
+        text: text.to_owned(),
+        sections: touching
+            .map(|s| egui::text::LayoutSection {
+                byte_range: at(s.byte_range.start.0)..at(s.byte_range.end.0),
+                ..s.clone()
+            })
+            .collect(),
+        wrap: job.wrap,
+        ..Default::default()
+    }
 }
 
 fn blank_line(one: &Galley, chars: usize) -> Arc<Galley> {
@@ -2585,7 +2673,7 @@ fn blank_line(one: &Galley, chars: usize) -> Arc<Galley> {
                 g
             })
             .collect();
-        row.size.x = chars as f32 * step;
+        row.size.x = (chars as f32 * step).round_ui();
         g.rect.max.x = row.size.x;
     }
     g.mesh_bounds = Rect::NOTHING;
@@ -2604,6 +2692,13 @@ type TableRef<'a> = (
     &'a [Vec<Inlines>],
     &'a [iron_sheets_md::CellSpan],
 );
+
+fn hold_table(env: &mut Env, job: u64, wip: TableWip) {
+    env.cells.table_wip.push((job, wip));
+    if env.cells.table_wip.len() > WIPS {
+        env.cells.table_wip.remove(0);
+    }
+}
 
 fn table_body(
     env: &mut Env,
@@ -2646,7 +2741,6 @@ fn table_body(
         }
     }
     let span = |i: usize| spans.get(i).copied().unwrap_or((1, 1));
-    let mut cols = vec![40.0f32; ncols];
     let o_nowrap = |bold| TextOpts {
         width: f32::INFINITY,
         bold,
@@ -2659,90 +2753,104 @@ fn table_body(
         hash_of(&(first, sizes, base.italic, base.objects))
     };
     let blank = hash_of(&(state, (&empty, false)));
-    let keys: Vec<u64> = all
-        .iter()
-        .map(|cell| match cell {
-            (inl, false) if std::ptr::eq(*inl, &empty) => blank,
-            _ => hash_of(&(state, cell)),
-        })
-        .collect();
+    let block = env.blocks.get(env.block_index).map(|b| b.hash);
+    let job = hash_of(&(state, block));
+    let at = env.cells.table_wip.iter().position(|w| w.0 == job);
+    let mut wip = at.map_or_else(TableWip::default, |i| env.cells.table_wip.remove(i).1);
+    wip.cols.resize(ncols, 40.0);
+    wip.rows_h.resize(rows.len() + 1, 0.0);
+    let may_wait = !wip.shown && env.stack.is_empty() && env.cells.near != Rangef::EVERYTHING;
+    let mut spent = Duration::ZERO;
     let old = env.cells.recent();
-    let mut made = CellMap::default();
-    let mut wide = Vec::new();
-    for (i, (inl, bold)) in all.iter().enumerate() {
+    for i in wip.keys.len()..all.len() {
+        let (inl, bold) = all[i];
+        let key = match bold {
+            false if std::ptr::eq(inl, &empty) => blank,
+            _ => hash_of(&(state, all[i])),
+        };
         let (cs, _) = span(i);
         if cs == 0 {
+            wip.keys.push(key);
             continue;
         }
-        let key = keys[i];
-        let known = made.get(&key).map(|m| m.natural).or_else(|| {
+        let known = wip.made.get(&key).map(|m| m.natural).or_else(|| {
             let m = old.iter().find_map(|t| t.get(&key))?;
-            made.insert(key, m.clone());
+            wip.made.insert(key, m.clone());
             Some(m.natural)
         });
+        if known.is_none() && may_wait && spent > LAYOUT_BUDGET {
+            break;
+        }
+        wip.keys.push(key);
         let natural = known.unwrap_or_else(|| {
+            let begun = Instant::now();
             let mut waits = false;
-            let tb = build_text(env, inl, &o_nowrap(*bold), &mut waits);
+            let tb = build_text(env, inl, &o_nowrap(bold), &mut waits);
             let natural = tb.size().x;
             if !waits && inl.objects.is_empty() {
                 let (tb, width) = (Arc::new(tb), f32::INFINITY);
-                made.insert(key, Cell { natural, width, tb });
+                wip.made.insert(key, Cell { natural, width, tb });
             }
-            *pending |= waits;
+            wip.waits |= waits;
+            spent += begun.elapsed();
             natural
         });
         let w = natural + 2.0 * TABLE_PAD_X;
         if cs == 1 {
-            cols[i % ncols] = cols[i % ncols].max(w);
+            wip.cols[i % ncols] = wip.cols[i % ncols].max(w);
         } else {
-            wide.push((i % ncols, cs, w));
+            wip.wide.push((i % ncols, cs, w));
         }
     }
+    let mut cols = wip.cols.clone();
     for c in &mut cols {
         *c = c.min(TABLE_COL_CAP + 2.0 * TABLE_PAD_X).ceil();
     }
-    for (c, cs, w) in wide {
+    for &(c, cs, w) in &wip.wide {
         let have: f32 = cols[c..c + cs].iter().sum();
         let cap = cs as f32 * (TABLE_COL_CAP + 2.0 * TABLE_PAD_X);
         cols[c + cs - 1] += (w.min(cap) - have).max(0.0).ceil();
     }
-    let mut cells = Vec::with_capacity(all.len());
-    let mut rows_h = vec![0.0f32; rows.len() + 1];
-    let mut tall = Vec::new();
-    for (i, (inl, bold)) in all.iter().enumerate() {
-        let (r, c) = (i / ncols, i % ncols);
-        let (cs, rs) = span(i);
-        let o = TextOpts {
-            width: cols[c..(c + cs.max(1)).min(ncols)].iter().sum::<f32>() - 2.0 * TABLE_PAD_X,
-            bold: *bold,
-            ..*base
-        };
-        let kept = made
-            .get(&keys[i])
-            .filter(|m| m.width == o.width || (m.width == f32::INFINITY && m.natural <= o.width))
-            .map(|m| m.tb.clone());
-        let tb = kept.unwrap_or_else(|| {
-            let tb = Arc::new(build_text(env, inl, &o, pending));
-            if let Some(m) = made.get_mut(&keys[i]) {
-                (m.width, m.tb) = (o.width, tb.clone());
+    if wip.keys.len() == all.len() {
+        for i in wip.cells.len()..all.len() {
+            let (inl, bold) = all[i];
+            let (r, c) = (i / ncols, i % ncols);
+            let (cs, rs) = span(i);
+            let o = TextOpts {
+                width: cols[c..(c + cs.max(1)).min(ncols)].iter().sum::<f32>() - 2.0 * TABLE_PAD_X,
+                bold,
+                ..*base
+            };
+            let key = wip.keys[i];
+            let kept = wip
+                .made
+                .get(&key)
+                .filter(|m| {
+                    m.width == o.width || (m.width == f32::INFINITY && m.natural <= o.width)
+                })
+                .map(|m| m.tb.clone());
+            if kept.is_none() && may_wait && spent > LAYOUT_BUDGET {
+                break;
             }
-            tb
-        });
-        let h = tb.size().y + 2.0 * TABLE_PAD_Y;
-        match rs {
-            0 => {}
-            1 => rows_h[r] = rows_h[r].max(h),
-            _ => tall.push((r, rs, h)),
+            let tb = kept.unwrap_or_else(|| {
+                let begun = Instant::now();
+                let tb = Arc::new(build_text(env, inl, &o, &mut wip.waits));
+                spent += begun.elapsed();
+                if let Some(m) = wip.made.get_mut(&key) {
+                    (m.width, m.tb) = (o.width, tb.clone());
+                }
+                tb
+            });
+            let h = tb.size().y + 2.0 * TABLE_PAD_Y;
+            match rs {
+                0 => {}
+                1 => wip.rows_h[r] = wip.rows_h[r].max(h),
+                _ => wip.tall.push((r, rs, h)),
+            }
+            wip.cells.push(tb);
         }
-        cells.push(tb);
     }
-    if header.is_empty() {
-        rows_h[0] = 0.0;
-    }
-    for (r, rs, h) in tall {
-        let have: f32 = rows_h[r..r + rs].iter().sum();
-        rows_h[r + rs - 1] += (h - have).max(0.0);
-    }
+    *pending |= wip.waits;
     let al: Vec<Align> = (0..ncols)
         .map(|c| {
             match aligns
@@ -2757,6 +2865,50 @@ fn table_body(
         })
         .collect();
     let total_w: f32 = cols.iter().sum();
+    if wip.cells.len() < all.len() {
+        *pending = true;
+        env.ctx.request_repaint();
+        let line = build_text(env, &empty, &o_nowrap(false), pending);
+        let mut rows_h = vec![line.size().y + 2.0 * TABLE_PAD_Y; rows.len() + 1];
+        if header.is_empty() {
+            rows_h[0] = 0.0;
+        }
+        wip.kept = old;
+        hold_table(env, job, wip);
+        let h = rows_h.iter().sum();
+        let waiting = TableLayout {
+            cols,
+            rows_h,
+            cells: Vec::new(),
+            made: Default::default(),
+            aligns: al,
+            total_w,
+            spans,
+        };
+        return (Body::Table(waiting), h);
+    }
+    let TableWip {
+        made,
+        cells,
+        mut rows_h,
+        tall,
+        waits,
+        ..
+    } = wip;
+    if waits && (at.is_some() || spent > LAYOUT_BUDGET / 2) {
+        let shown = TableWip {
+            shown: true,
+            ..Default::default()
+        };
+        hold_table(env, job, shown);
+    }
+    if header.is_empty() {
+        rows_h[0] = 0.0;
+    }
+    for (r, rs, h) in tall {
+        let have: f32 = rows_h[r..r + rs].iter().sum();
+        rows_h[r + rs - 1] += (h - have).max(0.0);
+    }
     let h: f32 = rows_h.iter().sum();
     let made = Arc::new(made);
     env.cells.tables.push(Arc::downgrade(&made));
@@ -3778,6 +3930,58 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_long_table_waits_with_its_final_height_and_ends_like_one_laid_at_once() {
+        let mut note = String::from("| id | name |\n|-|-|\n");
+        for i in 0..3000 {
+            note.push_str(&format!("| {i} | item *{i}* |\n"));
+        }
+        laid_with(
+            &["|x|\n|-|\n"],
+            |_| {},
+            |env, _, _| {
+                let b = iron_sheets_md::parse(&note).blocks.swap_remove(0);
+                let shape = |l: &BlockLayout| {
+                    let Body::Table(t) = &l.body else {
+                        panic!("not a table body")
+                    };
+                    let cells: Vec<_> = t
+                        .cells
+                        .iter()
+                        .map(|c| (c.galley.text().to_string(), c.size()))
+                        .collect();
+                    (l.height, t.cols.clone(), t.rows_h.clone(), cells)
+                };
+                let whole = shape(&layout_block(env, &b, 800.0, None));
+                env.cells.state += 1;
+                env.cells.near = Rangef::new(0.0, 500.0);
+                forget_galleys(env.ctx);
+
+                let mut l = layout_block(env, &b, 800.0, None);
+                assert!(l.pending && env.ctx.has_requested_repaint());
+                let waiting = shape(&l);
+                assert!(waiting.3.is_empty());
+                assert_eq!((waiting.0, &waiting.2), (whole.0, &whole.2));
+                assert!(super::super::select::segs(&l, 0.0, 0.0).is_empty());
+                for _ in 0..6000 {
+                    if !l.pending {
+                        break;
+                    }
+                    l = layout_block(env, &b, 800.0, None);
+                }
+                assert!(!l.pending);
+                assert_eq!(shape(&l), whole);
+
+                let edited = note.replace("item *7*", "item *seven*");
+                let edited = iron_sheets_md::parse(&edited).blocks.swap_remove(0);
+                forget_galleys(env.ctx);
+                let again = layout_block(env, &edited, 800.0, None);
+                assert!(!again.pending, "kept cells need no waiting");
+                assert!(!env.ctx.has_requested_repaint(), "quiet at the end");
+            },
+        );
+    }
+
+    #[test]
     fn a_cell_beyond_the_columns_has_no_caret_in_the_preview() {
         let text = "| a | b |\n|---|---|\n| 1 | 2 | extra |\n| 3 | 4 |\n";
         let (b, l) = laid(&[text], |_| {}).remove(0);
@@ -4080,6 +4284,36 @@ pub(super) mod tests {
                     }
                 }
                 assert_eq!(code_of(&last).0.rows, whole.rows);
+
+                let lines = note.lines().enumerate();
+                let edited: String = lines
+                    .map(|(i, l)| match (2101..2601).contains(&i) {
+                        true => format!("{l} x\n"),
+                        false => format!("{l}\n"),
+                    })
+                    .collect();
+                let edited = iron_sheets_md::parse(&edited).blocks.swap_remove(0);
+                let before = code_of(&last).0.clone();
+                let mut next = layout_block(env, &edited, 800.0, None);
+                assert!(next.pending, "lines outside the view take frames");
+                drop(last);
+                forget_galleys(env.ctx);
+                for _ in 0..4000 {
+                    if !next.pending {
+                        break;
+                    }
+                    next = layout_block(env, &edited, 800.0, None);
+                }
+                let rows = code_of(&next).0.rows.iter().zip(&before.rows);
+                let kept = rows.filter(|(a, b)| Arc::ptr_eq(&a.row, &b.row)).count();
+                assert_eq!(kept + 500, before.rows.len(), "only new lines are laid");
+                let mut last = layout_block(env, &b, 800.0, None);
+                for _ in 0..4000 {
+                    if !last.pending {
+                        break;
+                    }
+                    last = layout_block(env, &b, 800.0, None);
+                }
                 forget_galleys(env.ctx);
                 let again = layout_block(env, &b, 800.0, None);
                 assert!(Arc::ptr_eq(code_of(&last).0, code_of(&again).0));
