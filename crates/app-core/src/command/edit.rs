@@ -149,7 +149,9 @@ pub(super) fn insert_table(state: &mut CoreMut<'_>) {
 pub(super) fn put_cursor_on_line(tab: &mut crate::tabs::Tab, text: &str, l: u32) {
     let at = nth_line_start(text, l);
     tab.pending_cursor = Some(at..at);
-    if crate::fold::heading_level(crate::vlinks::line_at(text, at).1).is_some() {
+    if crate::fold::heading_level(crate::vlinks::line_at(text, at).1).is_some()
+        && crate::fold::headings(text).binary_search(&at).is_ok()
+    {
         tab.record_heading_jump(l as usize);
     }
 }

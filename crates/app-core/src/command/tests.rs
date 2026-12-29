@@ -4915,7 +4915,8 @@ mod keep;
 
 #[test]
 fn scrolling_to_a_heading_records_a_jump_and_to_a_plain_line_does_not() {
-    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "# One\ntext\n## Two\n")]);
+    let (_d, mut state) =
+        crate::test_support::state_with(&[("a.md", "# One\ntext\n## Two\n```sh\n# note\n```\n")]);
     crate::test_support::activate_tab(&mut state, "a.md");
     let path = state.vault_path("a.md");
     state.docs.open(&path).expect("open");
@@ -4927,6 +4928,7 @@ fn scrolling_to_a_heading_records_a_jump_and_to_a_plain_line_does_not() {
     let first = jump(2).expect("jump");
     assert_eq!(first.1, 2);
     assert_eq!(jump(1), Some(first), "a plain line keeps the last jump");
+    assert_eq!(jump(4), Some(first), "a comment in code is no heading");
     let again = jump(2).expect("jump");
     assert!(
         again.0 > first.0 && again.1 == 2,
