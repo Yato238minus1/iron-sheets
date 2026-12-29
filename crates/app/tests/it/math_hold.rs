@@ -228,3 +228,35 @@ fn typing_in_a_broken_formula_keeps_its_geometry() {
         }
     }
 }
+
+#[test]
+fn a_formula_wider_than_a_texture_is_drawn() {
+    let note = format!("# Wide\n\n$$ {}x $$\n\nEnd.\n", "x + ".repeat(2000));
+    for mode in [ViewMode::Preview, ViewMode::Live] {
+        let fx = Fx::new();
+        let p = fx.notes().join("Wide.md");
+        std::fs::write(&p, &note).expect("write");
+        let mut o = fx.opts(vec![fx.notes()]);
+        o.config.math_syntax = MathSyntax::Typst;
+        let mut h = harness(o);
+        st(&mut h).commands.push(Command::OpenPath {
+            path: p,
+            new_tab: true,
+            line: None,
+        });
+        st(&mut h).commands.push(Command::SetViewMode(mode));
+        settle(&mut h);
+        if let Some(t) = st(&mut h).tabs.active_tab_mut() {
+            t.pending_cursor = Some(0..0);
+        }
+        let shown = |h: &mut H| match mode {
+            ViewMode::Preview => painted(h),
+            _ => h.state_mut().app().state.ui.editor.live_painted,
+        };
+        assert!(
+            run_until(&mut h, 60, |h| shown(h) == 1),
+            "{mode:?}: the formula is drawn"
+        );
+        shot(&mut h, &format!("math-wide-{mode:?}"));
+    }
+}
