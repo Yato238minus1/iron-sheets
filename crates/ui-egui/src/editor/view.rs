@@ -796,6 +796,10 @@ pub struct TabView {
     table: Option<(usize, u64, u64, bool)>,
     source_table: Option<usize>,
     append_line: bool,
+    #[cfg(feature = "plugins")]
+    gpu_edit: (bool, bool),
+    #[cfg(feature = "plugins")]
+    last_gpu_scroll: Option<[f32; 2]>,
     #[cfg(feature = "collab")]
     peer_carets: Vec<(u64, crate::caret::Caret)>,
 }
@@ -1721,6 +1725,8 @@ struct Env<'a> {
     block_w: f32,
     plugin_center_caret_y: Option<f32>,
     #[cfg(feature = "plugins")]
+    plugin_glyph_subs: &'a [[String; 2]],
+    #[cfg(feature = "plugins")]
     plugin_ctx: Option<crate::plugin_gpu::PluginRenderCtx<'a>>,
 }
 
@@ -1938,23 +1944,29 @@ pub(super) fn show_tab(
         take_focus,
     );
 
-    let (plugin_col_w, plugin_center_caret_y) = {
+    let (plugin_col_w, plugin_center_caret_y, plugin_glyph_subs) = {
         #[cfg(feature = "plugins")]
         {
             modules
                 .get::<iron_sheets_app_core::plugins::PluginHost>(
                     iron_sheets_app_core::modules::PLUGINS,
                 )
-                .map_or((None, None), |h| {
+                .map_or((None, None, &[][..]), |h| {
                     let s = h.editor_style();
-                    (s.column_max_width, s.center_caret_y)
+                    (
+                        s.column_max_width,
+                        s.center_caret_y,
+                        s.glyph_substitutions.as_deref().unwrap_or(&[]),
+                    )
                 })
         }
         #[cfg(not(feature = "plugins"))]
         {
-            (None::<f32>, None::<f32>)
+            (None::<f32>, None::<f32>, &[][..] as &[[String; 2]])
         }
     };
+    #[cfg(not(feature = "plugins"))]
+    let _ = plugin_glyph_subs;
     let config = &state.config;
     let avail_w = ui.available_width();
     let col_w = avail_w - entry.view.wrap_delta - gutter_w;
@@ -2054,6 +2066,8 @@ pub(super) fn show_tab(
         block_w: if wrap.is_finite() { wrap } else { view_w },
         plugin_center_caret_y,
         #[cfg(feature = "plugins")]
+        plugin_glyph_subs,
+        #[cfg(feature = "plugins")]
         plugin_ctx: modules
             .get::<iron_sheets_app_core::plugins::PluginHost>(
                 iron_sheets_app_core::modules::PLUGINS,
@@ -2084,6 +2098,20 @@ pub(super) fn show_tab(
         status: &mut state.status,
     };
     let typed = run_input(&mut pass, pending.is_some());
+    #[cfg(feature = "plugins")]
+    {
+        let ins = typed
+            .applied
+            .iter()
+            .flat_map(|t| &t.edits)
+            .any(|e| e.insert.chars().any(|c| c != '\n' && c != '\r'));
+        let del = typed
+            .applied
+            .iter()
+            .flat_map(|t| &t.edits)
+            .any(|e| !e.range.is_empty());
+        pass.entry.view.gpu_edit = (ins, del);
+    }
     if !pass.doc.folds.is_empty()
         && nested.is_none()
         && (pending.is_some() || typed.moved || typed.edited())
@@ -3901,7 +3929,45 @@ fn paint(
         );
     }
     #[cfg(feature = "plugins")]
-    if let Some(pctx) = env.plugin_ctx {
+    if !env.plugin_glyph_subs.is_empty() {
+        let active_head = ui.memory(|m| m.has_focus(id)).then(|| sel.primary().head);
+        paint_plugin_glyph_subs(
+            ui,
+            &painter,
+            &canvas,
+            env.plugin_glyph_subs,
+            text,
+            big.as_ref(),
+            visible.clone(),
+            style,
+            active_head,
+        );
+    }
+    #[cfg(feature = "plugins")]
+    if let Some(mut pctx) = env.plugin_ctx {
+        let cur_scroll = [
+            full.left() - ui.max_rect().min.x,
+            (full.top() - origin.y).max(0.0),
+        ];
+        let scrolled = vs.last_gpu_scroll.is_some_and(|p| {
+            (cur_scroll[0] - p[0]).abs() > 0.5 || (cur_scroll[1] - p[1]).abs() > 0.5
+        });
+        vs.last_gpu_scroll = Some(cur_scroll);
+        let (ins, del) = std::mem::take(&mut vs.gpu_edit);
+        let mut frame = pctx.frame.clone();
+        frame.scroll[0] = cur_scroll[1];
+        if let Some(cr) =
+            canvas.caret_rect_at(sel.primary().head, vs.prefer_next(sel.primary().head))
+        {
+            frame.caret_rect = Some([cr.left(), cr.top(), cr.width().max(2.0), cr.height()]);
+        }
+        frame.editor_edit = [
+            if ins && !scrolled { 1.0 } else { 0.0 },
+            if del && !scrolled { 1.0 } else { 0.0 },
+            if scrolled { 1.0 } else { 0.0 },
+            0.0,
+        ];
+        pctx.frame = &frame;
         let target = iron_sheets_app_core::plugins::LayerTarget::EditorOverlay;
         crate::plugin_gpu::paint_layer(&painter, clip, &target, pctx);
         crate::plugin_draw::paint_layer(&painter, clip, &target, pctx.host, pctx.assets);
@@ -4963,6 +5029,94 @@ fn paint_extra_decos(
                 id.with((r.start, k)),
                 plugin_cmds,
             );
+        }
+    }
+}
+
+#[cfg(feature = "plugins")]
+#[allow(clippy::too_many_arguments)]
+fn paint_plugin_glyph_subs(
+    ui: &Ui,
+    painter: &egui::Painter,
+    canvas: &Canvas<'_>,
+    subs: &[[String; 2]],
+    text: &str,
+    big: Option<&iron_sheets_md::WindowHighlighter>,
+    visible: Range<usize>,
+    style: &EditorStyle,
+    active_head: Option<usize>,
+) {
+    let bg = ui.visuals().panel_fill;
+    for i in visible {
+        if canvas.lines.hidden(i) || canvas.lines.replaced(i) {
+            continue;
+        }
+        let Some((y, g)) = canvas.lines.paragraph(i) else {
+            continue;
+        };
+        let Some(r) = canvas.lines.range(i) else {
+            continue;
+        };
+        if r.is_empty() {
+            continue;
+        }
+        let skip = super::highlight::skip_ranges_at(text, big, r.start, r.end).unwrap_or_default();
+        let unit = &text[r.clone()];
+        let at = canvas.origin + egui::Vec2::Y * y;
+        let mut idx = 0usize;
+        while idx < unit.len() {
+            if !unit.is_char_boundary(idx) {
+                idx += 1;
+                continue;
+            }
+            if skip.iter().any(|sr| idx >= sr.start && idx < sr.end) {
+                idx += 1;
+                continue;
+            }
+            let rest = &unit[idx..];
+            let mut matched: Option<(&str, &str)> = None;
+            for [pat, repl] in subs {
+                if rest.starts_with(pat.as_str()) {
+                    let end = idx + pat.len();
+                    let overlaps_skip = skip.iter().any(|sr| idx < sr.end && end > sr.start);
+                    if !overlaps_skip {
+                        matched = Some((pat.as_str(), repl.as_str()));
+                        break;
+                    }
+                }
+            }
+            if let Some((pat, repl)) = matched {
+                let end = idx + pat.len();
+                let abs_start = r.start + idx;
+                let abs_end = r.start + end;
+                let caret_inside = active_head.is_some_and(|h| h >= abs_start && h <= abs_end);
+                if !caret_inside {
+                    let c0 = unit[..idx].chars().count();
+                    let c1 = unit[..end].chars().count();
+                    let p0 = g.pos_from_cursor(CCursor::new(c0));
+                    let p1 = g.pos_from_cursor(CCursor::new(c1));
+                    if (p0.min.y - p1.min.y).abs() < 1.0 {
+                        let span_rect = Rect::from_min_max(
+                            egui::pos2(p0.min.x, p0.min.y),
+                            egui::pos2(p1.max.x.max(p0.min.x + 2.0), p1.max.y),
+                        )
+                        .translate(at.to_vec2());
+                        crate::plugin_decos::paint_glyph_replace(
+                            painter,
+                            span_rect,
+                            repl,
+                            &style.font_id,
+                            style.text,
+                            bg,
+                        );
+                    }
+                }
+                idx = end;
+            } else if let Some(ch) = rest.chars().next() {
+                idx += ch.len_utf8();
+            } else {
+                break;
+            }
         }
     }
 }

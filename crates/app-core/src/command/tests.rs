@@ -4881,3 +4881,24 @@ fn a_known_file_error_keeps_the_text_after_its_number() {
 }
 
 mod keep;
+
+#[test]
+fn scrolling_to_a_heading_records_a_jump_and_to_a_plain_line_does_not() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "# One\ntext\n## Two\n")]);
+    crate::test_support::activate_tab(&mut state, "a.md");
+    let path = state.vault_path("a.md");
+    state.docs.open(&path).expect("open");
+    let mut jump = |line| {
+        let _ = execute(&mut state, &mut TestPlatform, Command::ScrollToLine(line));
+        state.tabs.active_tab().expect("tab").heading_jump
+    };
+    assert_eq!(jump(1), None, "a plain line is no heading jump");
+    let first = jump(2).expect("jump");
+    assert_eq!(first.1, 2);
+    assert_eq!(jump(1), Some(first), "a plain line keeps the last jump");
+    let again = jump(2).expect("jump");
+    assert!(
+        again.0 > first.0 && again.1 == 2,
+        "the same heading again is a new jump"
+    );
+}

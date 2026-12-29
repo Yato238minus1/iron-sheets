@@ -12,6 +12,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Default)]
+pub struct GpuCamera3D {
+    pub view_proj: [f32; 16],
+    pub inv_view_proj: [f32; 16],
+    pub cam_pos: [f32; 3],
+    pub cam_right: [f32; 3],
+    pub cam_up: [f32; 3],
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct GpuFrameInfo {
     pub time_s: f64,
     pub dt_s: f32,
@@ -29,6 +38,8 @@ pub struct GpuFrameInfo {
     pub theme_heading: [f32; 4],
     pub theme_link: [f32; 4],
     pub theme_focus: [f32; 4],
+    pub editor_edit: [f32; 4],
+    pub camera_3d: Option<GpuCamera3D>,
 }
 
 #[derive(Clone, Copy)]
@@ -777,7 +788,9 @@ impl PluginGpu {
         }
 
         let mut offscreen_target: Option<[i32; 2]> = None;
-        if let Some(rt_name) = &job.output_target {
+        if let Some(rt_name) = &job.output_target
+            && !job.feedback
+        {
             let key = (job.plugin.clone(), rt_name.clone());
             let scale = job.resolution_scale.clamp(0.125, 1.0);
             let rw = ((vp_px.width_px as f32 * scale).round() as i32).max(1);
@@ -808,10 +821,21 @@ impl PluginGpu {
         }
 
         let mut feedback_key: Option<(String, String)> = None;
-        if job.feedback && offscreen_target.is_none() {
-            let key = (job.plugin.clone(), job.pass_id.clone());
-            let pw = vp_px.width_px.max(1);
-            let ph = vp_px.height_px.max(1);
+        if job.feedback {
+            let fb_name = job
+                .output_target
+                .clone()
+                .unwrap_or_else(|| job.pass_id.clone());
+            let key = (job.plugin.clone(), fb_name);
+            let (pw, ph) = if job.output_target.is_some() {
+                let scale = job.resolution_scale.clamp(0.125, 1.0);
+                let rw = ((vp_px.width_px as f32 * scale).round() as i32).max(1);
+                let rh = ((vp_px.height_px as f32 * scale).round() as i32).max(1);
+                offscreen_target = Some([rw, rh]);
+                (rw, rh)
+            } else {
+                (vp_px.width_px.max(1), vp_px.height_px.max(1))
+            };
             let need_realloc = self.feedback.get(&key).is_none_or(|p| p.size != [pw, ph]);
             if need_realloc {
                 if let Some(old) = self.feedback.remove(&key) {
@@ -869,9 +893,11 @@ impl PluginGpu {
                             if job.output_target.as_deref() == Some(rt_name.as_str()) {
                                 None
                             } else {
+                                let k = (job.plugin.clone(), rt_name.clone());
                                 self.render_targets
-                                    .get(&(job.plugin.clone(), rt_name.clone()))
+                                    .get(&k)
                                     .map(|rt| rt.tex)
+                                    .or_else(|| self.feedback.get(&k).map(|pp| pp.texs[pp.front]))
                             }
                         }
                     };
@@ -989,7 +1015,8 @@ impl PluginGpu {
                 pp.front = 1 - pp.front;
                 (pp.texs[pp.front], pp.size[0], pp.size[1])
             };
-            if let Ok(comp) = self.ensure_composite(gl)
+            if job.output_target.is_none()
+                && let Ok(comp) = self.ensure_composite(gl)
                 && let Ok(fs_vao) = self.ensure_fullscreen_vao(gl)
             {
                 // SAFETY: compositing completed feedback texture back onto target framebuffer.
@@ -1204,6 +1231,32 @@ unsafe fn upload_builtin_uniforms(
     f4("u_theme_heading", f.theme_heading);
     f4("u_theme_link", f.theme_link);
     f4("u_theme_focus", f.theme_focus);
+    f4("u_editor_edit", f.editor_edit);
+    if let Some(cam) = &f.camera_3d {
+        // SAFETY: caller holds current GL context and active shader program.
+        unsafe {
+            if let Some(loc) = gl.get_uniform_location(prog, "u_view_proj") {
+                gl.uniform_matrix_4_f32_slice(Some(&loc), false, &cam.view_proj);
+            }
+            if let Some(loc) = gl.get_uniform_location(prog, "u_inv_view_proj") {
+                gl.uniform_matrix_4_f32_slice(Some(&loc), false, &cam.inv_view_proj);
+            }
+            if let Some(loc) = gl.get_uniform_location(prog, "u_cam_pos") {
+                gl.uniform_3_f32(Some(&loc), cam.cam_pos[0], cam.cam_pos[1], cam.cam_pos[2]);
+            }
+            if let Some(loc) = gl.get_uniform_location(prog, "u_cam_right") {
+                gl.uniform_3_f32(
+                    Some(&loc),
+                    cam.cam_right[0],
+                    cam.cam_right[1],
+                    cam.cam_right[2],
+                );
+            }
+            if let Some(loc) = gl.get_uniform_location(prog, "u_cam_up") {
+                gl.uniform_3_f32(Some(&loc), cam.cam_up[0], cam.cam_up[1], cam.cam_up[2]);
+            }
+        }
+    }
 }
 
 unsafe fn upload_custom_uniform(

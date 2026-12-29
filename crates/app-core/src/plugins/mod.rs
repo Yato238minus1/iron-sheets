@@ -9,9 +9,9 @@ mod tests;
 mod worker;
 
 pub use abi::{
-    API_MINOR, EditorSnapshot, EditorStylePatch, Event, HoveredLink, SettingControl, SettingKind,
-    Surface, SurfaceSnapshot, TabSnapshot, TexFilter, TexWrap, ThemeOverridePatch, ThemeSnapshot,
-    VisibleCallout, VisibleCodeBlock, VisibleHeading,
+    API_MINOR, Camera3DSpec, EditorSnapshot, EditorStylePatch, Event, HoveredLink, SettingControl,
+    SettingKind, Surface, SurfaceSnapshot, TabSnapshot, TexFilter, TexWrap, ThemeOverridePatch,
+    ThemeSnapshot, VisibleCallout, VisibleCodeBlock, VisibleHeading,
 };
 pub use draw::{
     ContextMenuItem, CoordSpace, DrawCmd, HudAnchor, HudWidget, LayerPatch, LayerTarget,

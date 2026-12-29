@@ -147,8 +147,7 @@ pub(super) fn open_path_ex(
         state.tabs.tabs[o.index].drop_restore();
         match state.docs.get(&path) {
             Some(doc) => {
-                let at = nth_line_start(&doc.text, l);
-                state.tabs.tabs[o.index].pending_cursor = Some(at..at);
+                put_cursor_on_line(&mut state.tabs.tabs[o.index], &doc.text, l);
             }
             None => state.tabs.tabs[o.index].pending_line = Some(l),
         }
@@ -366,8 +365,7 @@ pub(super) fn poll_open_inner(state: &mut CoreMut<'_>) -> bool {
         match state.tabs.tabs[i].pending_hit.take() {
             Some(hit) => mark_hit(state.tabs, i, &doc.text, doc.version, l, hit),
             None => {
-                let at = nth_line_start(&doc.text, l);
-                state.tabs.tabs[i].pending_cursor = Some(at..at);
+                put_cursor_on_line(&mut state.tabs.tabs[i], &doc.text, l);
             }
         }
     } else if state.tabs.tabs[i].pending_cursor.is_some() {

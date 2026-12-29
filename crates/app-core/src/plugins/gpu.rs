@@ -4,12 +4,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub const MAX_SHADERS: usize = 16;
+pub const MAX_SHADERS: usize = 32;
 pub const MAX_SHADER_SRC: usize = 64 << 10;
 pub const MAX_BUFFERS: usize = 32;
 pub const MAX_BUFFER_BYTES_PER_PLUGIN: usize = 16 << 20;
-pub const MAX_PASSES: usize = 16;
-pub const MAX_RENDER_TARGETS: usize = 8;
+pub const MAX_PASSES: usize = 32;
+pub const MAX_RENDER_TARGETS: usize = 12;
 pub const MAX_UNIFORMS: usize = 64;
 pub const MAX_VERTEX_ATTRS: usize = 8;
 
@@ -390,7 +390,6 @@ pub fn check_shader_ops(ops: &[ShaderOp]) -> Result<(), String> {
                 uniforms,
                 textures,
                 draw,
-                feedback,
                 output_target,
                 resolution_scale,
                 ..
@@ -399,16 +398,10 @@ pub fn check_shader_ops(ops: &[ShaderOp]) -> Result<(), String> {
                     return Err("invalid pass or shader id".to_string());
                 }
                 LayerTarget::parse(target)?;
-                if let Some(rt) = output_target {
-                    if !valid_gpu_id(rt) {
-                        return Err(format!("invalid output_target id {rt:?}"));
-                    }
-                    if *feedback {
-                        return Err(
-                            "output_target and feedback cannot both be enabled on the same pass"
-                                .to_string(),
-                        );
-                    }
+                if let Some(rt) = output_target
+                    && !valid_gpu_id(rt)
+                {
+                    return Err(format!("invalid output_target id {rt:?}"));
                 }
                 if !resolution_scale.is_finite() || !(0.125..=1.0).contains(resolution_scale) {
                     return Err("resolution_scale must be in 0.125..=1.0".to_string());
@@ -514,7 +507,7 @@ mod tests {
         ];
         assert!(check_shader_ops(&ops).is_ok());
 
-        let bad_rt_feedback = vec![ShaderOp::SetPass {
+        let rt_feedback = vec![ShaderOp::SetPass {
             id: "p".into(),
             target: "window_bg".into(),
             z: 0,
@@ -532,7 +525,7 @@ mod tests {
             fps: 60,
             enabled: true,
         }];
-        assert!(check_shader_ops(&bad_rt_feedback).is_err());
+        assert!(check_shader_ops(&rt_feedback).is_ok());
 
         let bad_scale = vec![ShaderOp::SetPass {
             id: "p".into(),

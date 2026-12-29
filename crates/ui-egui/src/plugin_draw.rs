@@ -557,11 +557,20 @@ pub fn collect_canvas_pointer(
         && let Some(p) = resp.interact_pointer_pos()
     {
         let d = resp.drag_delta();
+        let button = if resp.dragged_by(egui::PointerButton::Secondary) {
+            "secondary"
+        } else if resp.dragged_by(egui::PointerButton::Middle) {
+            "middle"
+        } else if ui.input(|i| i.modifiers.shift) {
+            "primary_shift"
+        } else {
+            "primary"
+        };
         acts.push(WidgetAct::Pointer(Event::Pointer {
             kind: "drag".to_string(),
             pos: [p.x, p.y],
             delta: [d.x, d.y],
-            button: Some("primary".to_string()),
+            button: Some(button.to_string()),
             pane: Some(pane_id.to_string()),
             norm: Some(norm(p)),
         }));

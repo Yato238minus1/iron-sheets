@@ -54,6 +54,7 @@ pub struct Tab {
     pub pdf: Option<iron_sheets_core::workspace::PdfView>,
     pub image: Option<iron_sheets_core::workspace::ImageView>,
     pub seed: u64,
+    pub heading_jump: Option<(u64, usize)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -174,7 +175,14 @@ impl Tab {
             pdf: None,
             image: None,
             seed: seed_for(id),
+            heading_jump: None,
         }
+    }
+
+    pub fn record_heading_jump(&mut self, line: usize) {
+        static NEXT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = NEXT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.heading_jump = Some((seq, line));
     }
 
     pub fn pick(&self, domain: u64, len: usize) -> Option<usize> {

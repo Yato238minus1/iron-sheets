@@ -12,6 +12,98 @@ pub struct SpanLook<'a> {
     pub bg: Color32,
 }
 
+pub fn paint_glyph_replace(
+    painter: &egui::Painter,
+    span_rect: Rect,
+    glyph: &str,
+    font: &egui::FontId,
+    fg: Color32,
+    bg: Color32,
+) {
+    painter.rect_filled(span_rect.expand2(egui::vec2(0.5, 0.0)), 1.0, bg);
+    let cy = span_rect.top() + span_rect.height() * 0.48;
+    let cx = span_rect.center().x;
+    let sw = (font.size * 0.085).clamp(1.3, 3.0);
+    let stroke = egui::Stroke::new(sw, fg);
+    let hw = (span_rect.width() * 0.36).clamp(5.0, font.size * 0.62);
+    let ah = (font.size * 0.24).clamp(3.2, 7.5);
+    match glyph {
+        "→" => {
+            let x0 = cx - hw;
+            let x1 = cx + hw;
+            painter.line_segment([egui::pos2(x0, cy), egui::pos2(x1, cy)], stroke);
+            painter.line_segment(
+                [egui::pos2(x1 - ah, cy - ah * 0.85), egui::pos2(x1, cy)],
+                stroke,
+            );
+            painter.line_segment(
+                [egui::pos2(x1 - ah, cy + ah * 0.85), egui::pos2(x1, cy)],
+                stroke,
+            );
+        }
+        "←" => {
+            let x0 = cx - hw;
+            let x1 = cx + hw;
+            painter.line_segment([egui::pos2(x0, cy), egui::pos2(x1, cy)], stroke);
+            painter.line_segment(
+                [egui::pos2(x0 + ah, cy - ah * 0.85), egui::pos2(x0, cy)],
+                stroke,
+            );
+            painter.line_segment(
+                [egui::pos2(x0 + ah, cy + ah * 0.85), egui::pos2(x0, cy)],
+                stroke,
+            );
+        }
+        "⇒" => {
+            let x0 = cx - hw;
+            let x1 = cx + hw;
+            let gap = (font.size * 0.11).clamp(1.6, 3.5);
+            painter.line_segment(
+                [
+                    egui::pos2(x0, cy - gap),
+                    egui::pos2(x1 - ah * 0.45, cy - gap),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(x0, cy + gap),
+                    egui::pos2(x1 - ah * 0.45, cy + gap),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(x1 - ah * 1.1, cy - ah * 0.95),
+                    egui::pos2(x1, cy),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(x1 - ah * 1.1, cy + ah * 0.95),
+                    egui::pos2(x1, cy),
+                ],
+                stroke,
+            );
+        }
+        "—" => {
+            let dw = (span_rect.width() * 0.36).clamp(6.0, font.size * 0.85);
+            painter.line_segment([egui::pos2(cx - dw, cy), egui::pos2(cx + dw, cy)], stroke);
+        }
+        _ => {
+            let larger = egui::FontId::new(font.size * 1.12, font.family.clone());
+            painter.text(
+                egui::pos2(cx, cy),
+                egui::Align2::CENTER_CENTER,
+                glyph,
+                larger,
+                fg,
+            );
+        }
+    }
+}
+
 pub fn paint_span(
     ui: &Ui,
     painter: &egui::Painter,

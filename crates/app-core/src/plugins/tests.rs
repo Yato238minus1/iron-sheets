@@ -3175,4 +3175,81 @@ mod running {
         assert!(p.settings.is_empty(), "settings must clear on Msg::Failed");
         assert!(!h.command("f", "ok", String::new(), None));
     }
+
+    #[test]
+    fn preview_underlay_parses() {
+        assert_eq!(
+            crate::plugins::LayerTarget::parse("preview_underlay"),
+            Ok(crate::plugins::LayerTarget::PreviewUnderlay)
+        );
+    }
+
+    #[test]
+    fn panel_camera_3d_deserializes_and_camera_events_coalesce() {
+        let p: crate::plugins::abi::Panel = serde_json::from_str(
+            r#"{"title":"Galaxy","canvas":"galaxy","camera_3d":{"reset_seq":3}}"#,
+        )
+        .unwrap();
+        let cam = p.camera_3d.expect("camera_3d");
+        assert_eq!(cam.reset_seq, 3);
+        assert!((cam.distance - 6.2).abs() < 1e-4);
+        assert!((cam.fov_deg - 48.0).abs() < 1e-4);
+
+        let toml =
+            "[permissions]\nvisual = true\ninput = true\n[events]\nstartup = true\ninput = true\n";
+        let grant = PluginGrant {
+            visual: true,
+            input: true,
+            ..ON
+        };
+        let cam = |pane: &str, yaw: f32| {
+            Job::InputEvent(Event::Camera {
+                pane: pane.into(),
+                yaw,
+                pitch: 0.2,
+                distance: 5.0,
+                target: [0.0, 0.0, 0.0],
+                aspect: 1.5,
+            })
+        };
+        let pointer = |x: f32| {
+            Job::InputEvent(Event::Pointer {
+                kind: "move".into(),
+                pos: [x, 0.0],
+                delta: [0.0, 0.0],
+                button: None,
+                pane: None,
+                norm: None,
+            })
+        };
+        let queued = vec![
+            cam("galaxy", 1.0),
+            cam("galaxy", 2.0),
+            pointer(11.0),
+            pointer(12.0),
+            cam("galaxy", 3.0),
+            cam("other", 4.0),
+        ];
+        let w = worker_with(&[("gal", toml, recorder())], &[("gal", grant)], queued);
+        let got: Vec<String> = toasts(&collect(&w))
+            .into_iter()
+            .filter_map(|(_, m)| {
+                [
+                    "'yaw':1.0",
+                    "'yaw':2.0",
+                    "'yaw':3.0",
+                    "'yaw':4.0",
+                    "[11.0",
+                    "[12.0",
+                ]
+                .into_iter()
+                .find(|k| m.contains(k))
+                .map(str::to_string)
+            })
+            .collect();
+        assert_eq!(
+            got,
+            ["'yaw':2.0", "[11.0", "[12.0", "'yaw':3.0", "'yaw':4.0"]
+        );
+    }
 }
