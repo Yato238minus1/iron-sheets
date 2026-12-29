@@ -51,9 +51,9 @@ pub mod prefetch;
 #[cfg(feature = "remote-images")]
 pub mod remote_images;
 pub mod restart;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod run_folder;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod run_folder_tests;
 mod saver;
 pub mod scrollsync;
