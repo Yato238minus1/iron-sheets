@@ -451,11 +451,18 @@ fn measure() {
 }
 
 fn recorder() -> Vec<u8> {
+    recording(u32::MAX)
+}
+
+fn recording(longest: u32) -> Vec<u8> {
     module(
         "",
         &[(0, r#"{"toast":""#)],
-        r#"(local $i i32) (local $c i32)
+        &format!(
+            r#"(local $i i32) (local $c i32)
     (call $args (i32.const 4096))
+    (if (i32.gt_u (local.get $len) (i32.const {longest}))
+      (then (local.set $len (i32.const {longest}))))
     (block $d (loop $l
       (br_if $d (i32.ge_u (local.get $i) (local.get $len)))
       (local.set $c (i32.load8_u (i32.add (i32.const 4096) (local.get $i))))
@@ -465,7 +472,8 @@ fn recorder() -> Vec<u8> {
       (br $l)))
     (i32.store16 (i32.add (i32.const 10) (local.get $len)) (i32.const 32034))
     (call $reply (i32.const 0) (i32.add (local.get $len) (i32.const 12)))
-    (i32.const 0)"#,
+    (i32.const 0)"#
+        ),
     )
 }
 
@@ -2769,6 +2777,79 @@ mod running {
         );
     }
 
+    fn neon() -> crate::plugins::abi::ThemeSnapshot {
+        crate::plugins::abi::ThemeSnapshot {
+            id: "neon".into(),
+            name: "Neon".into(),
+            dark: true,
+            high_contrast: false,
+            colors: Default::default(),
+            extra: serde_json::json!({"glow_color": "#ff00ff"}),
+        }
+    }
+
+    const THEMED: &str = "[permissions]\nread = true\nvisual = true\ntheme = true\n[events]\nstartup = true\ntheme_changed = true\nviewport = true\n";
+
+    #[test]
+    fn reload_and_retry_resend_theme_and_viewport() {
+        let grant = PluginGrant {
+            read: true,
+            visual: true,
+            theme: true,
+            ..ON
+        };
+        let w = worker(&[("thm", THEMED, recording(190))], &[("thm", grant)]);
+        let snap = crate::plugins::abi::EditorSnapshot {
+            active_tab_id: Some(7),
+            visible_lines: [1, 3],
+            ..Default::default()
+        };
+        w.jobs.send(Job::ThemeChanged(neon())).unwrap();
+        w.jobs.send(Job::EditorSnap(Box::new(snap))).unwrap();
+        let _ = collect(&w);
+        for job in [Job::Reload, Job::Retry("thm".into())] {
+            w.jobs.send(job).unwrap();
+            let t = toasts(&collect(&w));
+            let got = |a: &str, b: &str| t.iter().any(|(_, m)| m.contains(a) && m.contains(b));
+            assert!(got("'type':'theme_changed'", "#ff00ff"), "{t:?}");
+            assert!(
+                got("'type':'viewport_changed'", "'active_tab_id':7"),
+                "{t:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_theme_set_before_the_thread_starts_reaches_the_plugin() {
+        let t = tempfile::tempdir().unwrap();
+        put(t.path(), "thm", THEMED, &recorder());
+        let grant = PluginGrant {
+            read: true,
+            visual: true,
+            theme: true,
+            ..ON
+        };
+        let mut h = PluginHost::default();
+        h.set_theme(neon());
+        h.configure(t.path().to_path_buf(), [("thm".to_string(), grant)].into());
+        let waker: Arc<dyn Waker> = Arc::new(NoopWaker);
+        let mut commands = Default::default();
+        h.start(&mut ModuleCx {
+            waker: &waker,
+            commands: &mut commands,
+        });
+        let mut seen = String::new();
+        let t0 = Instant::now();
+        while !seen.contains("theme_changed") {
+            h.poll();
+            for (text, _, _) in h.take_notices() {
+                seen.push_str(&text);
+            }
+            assert!(t0.elapsed() < DEADLINE, "no theme_changed: {seen}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     #[test]
     fn rich_deco_span_validation_and_build() {
         let ev = Event::Decorate {
@@ -3250,6 +3331,46 @@ mod running {
         assert_eq!(
             got,
             ["'yaw':2.0", "[11.0", "[12.0", "'yaw':3.0", "'yaw':4.0"]
+        );
+    }
+
+    #[test]
+    fn only_enabled_feedback_passes_keep_their_buffers() {
+        use crate::plugins::gpu::{BlendMode, DrawCall, LoadedPass};
+        let pass = LoadedPass {
+            id: "own".into(),
+            target: crate::plugins::LayerTarget::WindowBg,
+            z: 0,
+            shader: "s".into(),
+            blend: BlendMode::Alpha,
+            depth_test: false,
+            uniforms: Default::default(),
+            textures: Vec::new(),
+            draw: DrawCall::Fullscreen,
+            capture_screen: false,
+            feedback: true,
+            output_target: None,
+            resolution_scale: 1.0,
+            animated: false,
+            fps: 60,
+            enabled: true,
+        };
+        let mut named = pass.clone();
+        named.id = "writer".into();
+        named.output_target = Some("trail".into());
+        let mut off = pass.clone();
+        off.id = "off".into();
+        off.enabled = false;
+        let mut off_named = named.clone();
+        off_named.id = "off_writer".into();
+        off_named.output_target = Some("gone".into());
+        off_named.enabled = false;
+        let mut h = PluginHost::default();
+        h.gpu_passes
+            .extend([pass, named, off, off_named].map(|p| ("p".to_string(), p)));
+        assert_eq!(
+            h.gpu_live_feedback_keys(),
+            [("p", "own"), ("p", "trail")].map(|(p, k)| (p.to_string(), k.to_string()))
         );
     }
 }

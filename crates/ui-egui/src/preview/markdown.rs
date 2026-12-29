@@ -4380,6 +4380,8 @@ impl MarkdownPreview {
             copied: copied_sel,
             ..
         } = &mut out;
+        #[cfg(feature = "plugins")]
+        let pane_rect = ui.available_rect_before_wrap();
         scroll_pane(ui, (tab_id, "md_preview"), scroll, |ui| {
             ui.set_height(total);
             let origin = ui.max_rect().min;
@@ -4515,10 +4517,25 @@ impl MarkdownPreview {
                 }
                 #[cfg(feature = "plugins")]
                 if let Some(snap) = psnap.as_mut() {
+                    let block = &docp.blocks[i];
+                    let rect = match &l.body {
+                        Body::Code { text_w, .. } => {
+                            let w = col_w - l.indent;
+                            let w = match block.align {
+                                iron_sheets_md::Align::Center | iron_sheets_md::Align::Right => {
+                                    w.min(text_w + 2.0 * CODE_PAD)
+                                }
+                                _ => w,
+                            };
+                            let at = pos2(x0 + l.indent, top + l.head_h);
+                            Rect::from_min_size(at, vec2(w, l.body_h))
+                        }
+                        _ => Rect::from_min_size(pos2(x0, top), vec2(col_w, l.height)),
+                    };
                     plugin_decos::snap_block(
                         snap,
-                        &docp.blocks[i],
-                        Rect::from_min_size(pos2(x0, top), vec2(col_w, l.height)),
+                        block,
+                        rect,
                         ui.ctx().pointer_latest_pos().filter(|p| clip.contains(*p)),
                     );
                 }
@@ -4652,7 +4669,12 @@ impl MarkdownPreview {
             #[cfg(feature = "plugins")]
             if let Some(snap) = psnap.as_mut() {
                 snap.visible_lines[0] = snap.visible_lines[0].min(snap.visible_lines[1]);
-                snap.editor_rect = [clip.left(), clip.top(), clip.width(), clip.height()];
+                snap.editor_rect = [
+                    pane_rect.left(),
+                    pane_rect.top(),
+                    pane_rect.width(),
+                    pane_rect.height(),
+                ];
             }
             if follow.is_some_and(|(f, _)| (a..b).contains(&f)) {
                 follow = None;

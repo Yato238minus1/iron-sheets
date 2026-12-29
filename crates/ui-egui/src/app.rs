@@ -1028,10 +1028,7 @@ impl App {
             if let Some(host) = st.modules.get::<iron_sheets_app_core::plugins::PluginHost>(
                 iron_sheets_app_core::modules::PLUGINS,
             ) {
-                let fg = ctx.layer_painter(egui::LayerId::new(
-                    egui::Order::Foreground,
-                    egui::Id::NULL.with("plugin_window_overlay"),
-                ));
+                let fg = ctx.layer_painter(crate::plugin_draw::window_overlay_layer());
                 let rect = ctx.content_rect();
                 let target = iron_sheets_app_core::plugins::LayerTarget::WindowOverlay;
                 let pctx = crate::plugin_gpu::PluginRenderCtx {
@@ -1262,8 +1259,8 @@ impl App {
                 .as_secs_f32(),
             dark: st.ui.theme.dark,
             caret_rect: crate::plugin_decos::caret(st, ctx.cumulative_pass_nr()),
-            theme_bg: c4(vis.extreme_bg_color),
-            theme_panel: c4(vis.panel_fill),
+            theme_bg: c4(vis.panel_fill),
+            theme_panel: c4(theme::chrome_fill(&vis, st.ui.theme.high_contrast)),
             theme_text: c4(vis.text_color()),
             theme_accent: c4(vis.selection.bg_fill),
             theme_heading: c4(st.ui.theme.editor.heading),

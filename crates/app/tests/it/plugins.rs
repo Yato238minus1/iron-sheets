@@ -1407,3 +1407,325 @@ fn a_one_character_span_on_a_narrow_glyph_is_painted() {
     let n = green_in(&shot(&mut h, "plugins_preview_narrow"), r);
     assert!(n >= 4, "the 'i' is green: {n} pixels");
 }
+
+fn glyph_sub_shot(name: &str, file: &str, plugin: bool) -> image::RgbaImage {
+    let fx = Fx::new();
+    let p = fx.notes().join(file);
+    std::fs::write(&p, "one\n\nlet a -> b;\nlet c -> d;\n").expect("note");
+    let reply = r#"{"editor_style":{"glyph_substitutions":[["->","@@"]]}}"#;
+    let wasm = wat::parse_str(format!(
+        r#"(module
+  (import "iron" "reply" (func $reply (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{}")
+  (func (export "iron_call") (param i32) (result i32)
+    (call $reply (i32.const 0) (i32.const {}))
+    (i32.const 0)))"#,
+        reply.replace('"', "\\\""),
+        reply.len()
+    ))
+    .expect("fixture compiles");
+    let manifest = "[permissions]\nvisual = true\n[events]\nstartup = true\n";
+    plugins::install(&fx.dirs(), "subs", manifest, &wasm);
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.module_codehl = false;
+    if plugin {
+        plugins::grant(&mut o.config, "subs", false, false);
+        o.config.plugins.get_mut("subs").expect("grant").visual = true;
+    }
+    let mut h = harness(o);
+    h.set_size(vec2(900.0, 500.0));
+    open_note(&mut h, &p);
+    if plugin {
+        wait(&mut h, "the substitution", |s| {
+            s.modules
+                .get::<PluginHost>(PLUGINS)
+                .is_some_and(|p| p.editor_style().glyph_substitutions.is_some())
+        });
+    }
+    settle(&mut h);
+    let r = h
+        .get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .rect();
+    let img = image::open(shot(&mut h, name)).expect("png").to_rgba8();
+    image::imageops::crop_imm(
+        &img,
+        r.left() as u32,
+        r.top() as u32 + 30,
+        r.width() as u32 / 2,
+        80,
+    )
+    .to_image()
+}
+
+#[test]
+fn glyph_substitutions_apply_to_markdown_notes_only() {
+    let code = glyph_sub_shot("plugins_glyph_subs_rs", "code.rs", true);
+    let plain = glyph_sub_shot("plugins_glyph_subs_rs_off", "code.rs", false);
+    assert!(code == plain, "a .rs file is drawn as typed");
+    let note = glyph_sub_shot("plugins_glyph_subs_md", "Note.md", true);
+    let plain = glyph_sub_shot("plugins_glyph_subs_md_off", "Note.md", false);
+    assert!(note != plain, "a Markdown note shows the substitutions");
+}
+
+#[test]
+fn a_fence_that_begins_above_the_view_has_a_correct_code_block_rect() {
+    let fx = Fx::new();
+    let p = fx.notes().join("Fence.md");
+    let mut code = vec!["let x = 1;"; 60];
+    code[50] = "```";
+    let text = format!(
+        "intro\n\n````rust\n{}\n````\n\n{}",
+        code.join("\n"),
+        "after the block\n\n".repeat(60)
+    );
+    let close = 3 + code.len();
+    std::fs::write(&p, text).expect("note");
+    let manifest = "[permissions]\nread = true\n[events]\nviewport = true\n";
+    plugins::install(&fx.dirs(), "deco", manifest, &plugins::decorate());
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant(&mut o.config, "deco", true, false);
+    let mut h = harness(o);
+    h.set_size(vec2(900.0, 500.0));
+    open_note(&mut h, &p);
+    wait(&mut h, "a snapshot", |s| {
+        let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+        host.last_editor_snap().is_some()
+    });
+    for (line, name) in [
+        (40, "plugins_fence_inside"),
+        (close, "plugins_fence_closing"),
+    ] {
+        let t = st(&mut h).tabs.active_tab_mut().expect("tab");
+        t.editor_scroll.force = Some(line as f32 * 18.0);
+        settle(&mut h);
+        wait(&mut h, "the scrolled snapshot", |s| {
+            let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+            host.last_editor_snap()
+                .is_some_and(|e| e.visible_lines[0].abs_diff(line) <= 1)
+        });
+        settle(&mut h);
+        shot(&mut h, name);
+        let snap = host(&mut h).last_editor_snap().cloned().expect("snapshot");
+        let blocks = &snap.visible_code_blocks;
+        assert_eq!(blocks.len(), 1, "{name}: {blocks:?}");
+        let last = snap.visible_lines[1];
+        assert!(
+            line == close || last > 53,
+            "the inner fence is in view: {:?}",
+            snap.visible_lines
+        );
+        let (b, ed) = (&blocks[0], snap.editor_rect.expect("editor rect"));
+        assert_eq!(
+            (b.start_line, b.end_line, b.lang.as_str()),
+            (2, if line == close { close } else { last }, "rust"),
+            "{name}"
+        );
+        assert!((b.rect[1] - ed[1]).abs() < 1.0, "{name}: {b:?} {ed:?}");
+        assert!(
+            b.rect[0] >= ed[0] - 0.5 && b.rect[0] + b.rect[2] <= ed[0] + ed[2] + 0.5,
+            "{name}: inside the editor: {b:?} {ed:?}"
+        );
+        if line == close {
+            assert!(b.rect[3] < 40.0, "only the closing line: {b:?}");
+        }
+    }
+}
+
+#[test]
+fn the_preview_reports_the_code_blocks_own_rect() {
+    use iron_sheets_core::config::ViewMode;
+    let fx = Fx::new();
+    let p = fx.notes().join("Indented.md");
+    std::fs::write(&p, "# Head\n\n- item\n\n  ```rust\n  let x = 1;\n  ```\n").expect("note");
+    let manifest = "[permissions]\nread = true\n[events]\nviewport = true\n";
+    plugins::install(&fx.dirs(), "deco", manifest, &plugins::decorate());
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant(&mut o.config, "deco", true, false);
+    let mut h = harness(o);
+    h.set_size(vec2(900.0, 500.0));
+    open_note(&mut h, &p);
+    st(&mut h)
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
+    settle(&mut h);
+    wait(&mut h, "the preview snapshot", |s| {
+        let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+        host.last_editor_snap().is_some_and(|e| {
+            e.surfaces.len() == 1
+                && !e.visible_code_blocks.is_empty()
+                && !e.visible_headings.is_empty()
+                && e.editor_rect.is_some_and(|r| r[2] > 500.0)
+        })
+    });
+    settle(&mut h);
+    shot(&mut h, "plugins_preview_code_rect");
+    let snap = host(&mut h).last_editor_snap().cloned().expect("snapshot");
+    let (code, head) = (
+        snap.visible_code_blocks[0].rect,
+        snap.visible_headings[0].rect,
+    );
+    assert!(code[0] > head[0] + 10.0, "indented: {code:?} {head:?}");
+}
+
+const LAYERS: &str = r##"{"draw_layers":[{"id":"e","target":"editor_overlay","z":0,"space":"px","clear":true,"cmds":[{"op":"rect","x":0,"y":0,"w":12,"h":12,"fill":"#ff0000ff"}]},{"id":"u","target":"editor_underlay","z":0,"space":"norm","clear":true,"cmds":[{"op":"rect","x":0,"y":0,"w":1,"h":1,"fill":"#202840ff"}]},{"id":"p","target":"preview_overlay","z":0,"space":"px","clear":true,"cmds":[{"op":"rect","x":0,"y":0,"w":12,"h":12,"fill":"#00ff00ff"}]}]}"##;
+
+#[test]
+fn editor_layers_and_editor_rect_cover_the_whole_pane() {
+    use iron_sheets_core::config::ViewMode;
+    let fx = Fx::new();
+    let p = fx.notes().join("Layers.md");
+    std::fs::write(&p, "# Head\n\nsome text\n").expect("note");
+    let wasm = wat::parse_str(format!(
+        r#"(module
+  (import "iron" "reply" (func $reply (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{}")
+  (func (export "iron_call") (param i32) (result i32)
+    (call $reply (i32.const 0) (i32.const {}))
+    (i32.const 0)))"#,
+        LAYERS.replace('"', "\\\""),
+        LAYERS.len()
+    ))
+    .expect("fixture compiles");
+    let manifest =
+        "[permissions]\nread = true\nvisual = true\n[events]\nstartup = true\nviewport = true\n";
+    plugins::install(&fx.dirs(), "layers", manifest, &wasm);
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant(&mut o.config, "layers", true, false);
+    o.config.plugins.get_mut("layers").expect("grant").visual = true;
+    o.config.show_line_numbers = true;
+    o.config.editor_readable_width = true;
+    let mut h = harness(o);
+    h.set_size(vec2(1400.0, 500.0));
+    open_note(&mut h, &p);
+    for (mode, name) in [
+        (ViewMode::Source, "plugins_pane_layers_source"),
+        (ViewMode::Split, "plugins_pane_layers_split"),
+        (ViewMode::Preview, "plugins_pane_layers_preview"),
+    ] {
+        st(&mut h).commands.push(Command::SetViewMode(mode));
+        settle(&mut h);
+        let count = if mode == ViewMode::Split { 2 } else { 1 };
+        wait(&mut h, "the snapshot", |s| {
+            let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+            host.last_editor_snap()
+                .is_some_and(|e| e.surfaces.len() == count)
+        });
+        settle(&mut h);
+        let png = shot(&mut h, name);
+        let img = image::open(png).expect("png").to_rgba8();
+        let snap = host(&mut h).last_editor_snap().cloned().expect("snapshot");
+        for s in &snap.surfaces {
+            let want = match s.surface {
+                iron_sheets::core::plugins::Surface::Preview => [0, 255, 0],
+                _ => [255, 0, 0],
+            };
+            for d in [1, 10] {
+                let at = (s.rect[0].ceil() as u32 + d, s.rect[1].ceil() as u32 + d);
+                let got = img.get_pixel(at.0, at.1).0;
+                assert_eq!(got[..3], want, "{name}: the layer starts at {:?}", s.rect);
+            }
+        }
+        if mode == ViewMode::Preview {
+            continue;
+        }
+        let text = snap.caret_rect.expect("caret")[0];
+        let left = snap.editor_rect.expect("rect")[0];
+        let pane = h
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .rect();
+        assert!(
+            left + 20.0 < text && left <= pane.left() + 0.5,
+            "{name}: gutter and margins belong to the pane: {left} {text} {pane:?}"
+        );
+    }
+}
+
+#[test]
+fn theme_uniforms_are_the_editor_and_the_bar_backgrounds() {
+    let fx = Fx::new();
+    let p = fx.notes().join("Theme.md");
+    std::fs::write(&p, "some text\n").expect("note");
+    let manifest = "[permissions]\nread = true\n[events]\nviewport = true\n";
+    plugins::install(&fx.dirs(), "deco", manifest, &plugins::decorate());
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant(&mut o.config, "deco", true, false);
+    o.config.theme = iron_sheets_core::config::ThemePref::Light;
+    let mut h = harness(o);
+    h.set_size(vec2(900.0, 500.0));
+    open_note(&mut h, &p);
+    wait(&mut h, "a snapshot", |s| {
+        let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+        host.last_editor_snap().is_some()
+    });
+    settle(&mut h);
+    let img = image::open(shot(&mut h, "plugins_theme_uniforms"))
+        .expect("png")
+        .to_rgba8();
+    let editor = h
+        .get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .rect();
+    let behind_text = img
+        .get_pixel(editor.center().x as u32, editor.center().y as u32)
+        .0;
+    let bar = img.get_pixel(450, 488).0;
+    assert_ne!(behind_text, bar, "the light theme tints the bars");
+    let f = &st(&mut h).ui.gpu_frame;
+    let byte = |c: [f32; 4]| [0, 1, 2].map(|i| (c[i] * 255.0).round() as u8);
+    assert_eq!(byte(f.theme_bg), behind_text[..3], "u_theme_bg");
+    assert_eq!(byte(f.theme_panel), bar[..3], "u_theme_panel");
+}
+
+#[test]
+fn a_window_overlay_stays_under_an_interactive_hud_and_menus_stay_above() {
+    let fx = Fx::new();
+    let reply = r##"{"huds":[{"id":"h","anchor":"top_left","offset":[0,60],"interactive":true,"widgets":[{"kind":"label","text":"HUD HUD HUD HUD HUD"}]}],"draw_layers":[{"id":"o","target":"window_overlay","z":0,"space":"norm","clear":true,"cmds":[{"op":"rect","x":0,"y":0,"w":1,"h":1,"fill":"#ff0000ff"}]}]}"##;
+    let wasm = wat::parse_str(format!(
+        r#"(module
+  (import "iron" "reply" (func $reply (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{}")
+  (func (export "iron_call") (param i32) (result i32)
+    (call $reply (i32.const 0) (i32.const {}))
+    (i32.const 0)))"#,
+        reply.replace('"', "\\\""),
+        reply.len()
+    ))
+    .expect("fixture compiles");
+    let manifest = "[permissions]\nvisual = true\n[events]\nstartup = true\n";
+    plugins::install(&fx.dirs(), "hud", manifest, &wasm);
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant(&mut o.config, "hud", false, false);
+    o.config.plugins.get_mut("hud").expect("grant").visual = true;
+    o.config.theme = iron_sheets_core::config::ThemePref::Dark;
+    let mut h = harness(o);
+    h.set_size(vec2(900.0, 500.0));
+    wait(&mut h, "the hud", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| !p.huds().is_empty())
+    });
+    settle(&mut h);
+    let red = |img: &image::RgbaImage, r: egui::Rect| {
+        let p = img.get_pixel(r.center().x as u32, r.center().y as u32).0;
+        p[0] > 200 && p[1] < 60
+    };
+    let img = image::open(shot(&mut h, "plugins_hud_overlay"))
+        .expect("png")
+        .to_rgba8();
+    let hud = h.get_by_label("HUD HUD HUD HUD HUD").rect();
+    let corner = egui::Rect::from_min_size(egui::pos2(600.0, 300.0), vec2(10.0, 10.0));
+    assert!(red(&img, corner), "the overlay covers the window");
+    assert!(!red(&img, hud), "the hud is above the overlay");
+    h.get_by_label("File").click();
+    settle(&mut h);
+    let img = image::open(shot(&mut h, "plugins_hud_menu"))
+        .expect("png")
+        .to_rgba8();
+    let item = h.get_by_label_contains("Settings").rect();
+    assert!(
+        !red(&img, item),
+        "the menu is above the overlay and the hud"
+    );
+}

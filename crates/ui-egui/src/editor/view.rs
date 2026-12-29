@@ -1777,6 +1777,8 @@ struct Laid {
 struct Painted {
     origin: Pos2,
     viewport: Rect,
+    #[cfg(feature = "plugins")]
+    full: Rect,
     response: Option<Response>,
     visible: Range<usize>,
     hunk_click: Option<gutter::DiffMark>,
@@ -2066,7 +2068,11 @@ pub(super) fn show_tab(
         block_w: if wrap.is_finite() { wrap } else { view_w },
         plugin_center_caret_y,
         #[cfg(feature = "plugins")]
-        plugin_glyph_subs,
+        plugin_glyph_subs: if kind == FileKind::Markdown {
+            plugin_glyph_subs
+        } else {
+            &[]
+        },
         #[cfg(feature = "plugins")]
         plugin_ctx: modules
             .get::<iron_sheets_app_core::plugins::PluginHost>(
@@ -3698,6 +3704,8 @@ fn pane(
     let mut p = Painted {
         origin: Pos2::ZERO,
         viewport: ui.max_rect(),
+        #[cfg(feature = "plugins")]
+        full: ui.max_rect(),
         response: None,
         visible: 0..0,
         hunk_click: None,
@@ -3783,6 +3791,10 @@ fn paint(
         clip.max.x = clip.max.x.min(origin.x + env.block_w + 2.0);
     }
     out.viewport = clip;
+    #[cfg(feature = "plugins")]
+    {
+        out.full = full;
+    }
     let canvas = Canvas {
         lines,
         text,
@@ -3834,8 +3846,9 @@ fn paint(
     #[cfg(feature = "plugins")]
     if let Some(pctx) = env.plugin_ctx {
         let target = iron_sheets_app_core::plugins::LayerTarget::EditorUnderlay;
-        crate::plugin_gpu::paint_layer(&painter, clip, &target, pctx);
-        crate::plugin_draw::paint_layer(&painter, clip, &target, pctx.host, pctx.assets);
+        let layer = ui.painter_at(full);
+        crate::plugin_gpu::paint_layer(&layer, full, &target, pctx);
+        crate::plugin_draw::paint_layer(&layer, full, &target, pctx.host, pctx.assets);
     }
     let memo = std::mem::take(&mut vs.sel_galleys);
     let mut sel_galleys = Vec::new();
@@ -3969,8 +3982,9 @@ fn paint(
         ];
         pctx.frame = &frame;
         let target = iron_sheets_app_core::plugins::LayerTarget::EditorOverlay;
-        crate::plugin_gpu::paint_layer(&painter, clip, &target, pctx);
-        crate::plugin_draw::paint_layer(&painter, clip, &target, pctx.host, pctx.assets);
+        let layer = ui.painter_at(full);
+        crate::plugin_gpu::paint_layer(&layer, full, &target, pctx);
+        crate::plugin_draw::paint_layer(&layer, full, &target, pctx.host, pctx.assets);
     }
     #[cfg(not(feature = "plugins"))]
     let _ = big;
@@ -5122,6 +5136,14 @@ fn paint_plugin_glyph_subs(
 }
 
 #[cfg(feature = "plugins")]
+fn fence_marker(line: &str) -> Option<(&str, &str)> {
+    let c = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let rest = line.trim_start_matches(c);
+    let marker = &line[..line.len() - rest.len()];
+    (marker.len() >= 3).then(|| (marker, rest.split_whitespace().next().unwrap_or("")))
+}
+
+#[cfg(feature = "plugins")]
 #[allow(clippy::too_many_arguments)]
 fn collect_plugin_snap(
     ui: &Ui,
@@ -5155,7 +5177,17 @@ fn collect_plugin_snap(
         .ctx()
         .pointer_latest_pos()
         .filter(|pt| p.viewport.contains(*pt));
-    let mut open_fence: Option<(usize, String, f32)> = None;
+    let mut open_fence = (doc.kind == FileKind::Markdown && !p.visible.is_empty())
+        .then(|| entry.lines.range(p.visible.start))
+        .flatten()
+        .and_then(|first| {
+            let big = entry.big.as_ref();
+            let opener = super::highlight::fence_opener_above(&doc.text, big, first.start)?;
+            let (marker, lang) = fence_marker(doc.text[opener.clone()].trim())?;
+            let above = doc.text[opener.start..first.start].matches('\n').count();
+            let line = first_line.saturating_sub(above);
+            Some((line, lang.to_string(), marker, p.viewport.top()))
+        });
     for u in p.visible.clone() {
         let Some((y, g)) = entry.lines.paragraph(u) else {
             continue;
@@ -5171,12 +5203,17 @@ fn collect_plugin_snap(
             .map_or(g.rect.height(), |(ny, _)| (ny - y).max(g.rect.height()));
         let rect_px = [p.origin.x, p.origin.y + y, p.viewport.width(), h];
         let trimmed = line_text.trim_start();
-        if let Some((start_l, ref lang, top_y)) = open_fence {
-            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if let Some((start_l, ref lang, marker, top_y)) = open_fence {
+            if trimmed.starts_with(marker)
+                && trimmed
+                    .trim_end()
+                    .bytes()
+                    .all(|b| marker.starts_with(b as char))
+            {
                 if visible_code_blocks.len() < MAX_ITEMS {
                     let bot_y = p.origin.y + y + h;
                     let rect = [
-                        p.origin.x,
+                        p.viewport.left(),
                         top_y,
                         p.viewport.width(),
                         (bot_y - top_y).max(1.0),
@@ -5199,12 +5236,8 @@ fn collect_plugin_snap(
                 open_fence = None;
                 continue;
             }
-        } else if let Some(rest) = trimmed
-            .strip_prefix("```")
-            .or_else(|| trimmed.strip_prefix("~~~"))
-        {
-            let lang = rest.split_whitespace().next().unwrap_or("").to_string();
-            open_fence = Some((line_num, lang, p.origin.y + y));
+        } else if let Some((marker, lang)) = fence_marker(trimmed) {
+            open_fence = Some((line_num, lang.to_string(), marker, p.origin.y + y));
             continue;
         }
         let hashes = line_text.bytes().take_while(|&b| b == b'#').count();
@@ -5241,12 +5274,12 @@ fn collect_plugin_snap(
             });
         }
     }
-    if let Some((start_l, lang, top_y)) = open_fence
+    if let Some((start_l, lang, _, top_y)) = open_fence
         && visible_code_blocks.len() < MAX_ITEMS
     {
         let bot_y = p.viewport.bottom();
         let rect = [
-            p.origin.x,
+            p.viewport.left(),
             top_y,
             p.viewport.width(),
             (bot_y - top_y).max(1.0),
@@ -5309,12 +5342,7 @@ fn collect_plugin_snap(
         pass: ui.ctx().cumulative_pass_nr(),
         surface: crate::plugin_decos::editor_surface(live),
         caret_rect: cursor_rect.map(|r| [r.left(), r.top(), r.width(), r.height()]),
-        editor_rect: [
-            p.viewport.left(),
-            p.viewport.top(),
-            p.viewport.width(),
-            p.viewport.height(),
-        ],
+        editor_rect: [p.full.left(), p.full.top(), p.full.width(), p.full.height()],
         scroll_offset: tab.editor_scroll.offset,
         viewport_h: p.viewport.height(),
         content_h,

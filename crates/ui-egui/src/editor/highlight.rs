@@ -1372,6 +1372,28 @@ fn md_fence_block(
     Some((opener_start..opener_end, opener_end..lines[hi].0 as usize))
 }
 
+#[cfg(feature = "plugins")]
+pub(crate) fn fence_opener_above(
+    text: &str,
+    big: Option<&iron_sheets_md::WindowHighlighter>,
+    at: usize,
+) -> Option<Range<usize>> {
+    let prev = text[..at.checked_sub(1)?].rfind('\n').map_or(0, |i| i + 1);
+    if is_big(text.len()) {
+        let big = big?;
+        let block = big
+            .fence_block(text, at)
+            .or_else(|| big.fence_block(text, prev));
+        return block.map(|b| b.0);
+    }
+    with_md_slot(text, &std::cell::Cell::new(None), |e| {
+        [at, prev].into_iter().find_map(|ls| {
+            let (li, ..) = line_slice(&e.lines, ls)?;
+            md_fence_block(text, &e.lines, e.hl.tokens(), li).map(|b| b.0)
+        })
+    })
+}
+
 pub(super) struct IncrementalSource<'a> {
     kind: FileKind,
     fmts: std::rc::Rc<Formats>,

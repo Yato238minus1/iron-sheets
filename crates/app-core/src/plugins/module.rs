@@ -245,7 +245,7 @@ pub struct PluginHost {
     huds: Vec<(String, HudWidget)>,
     gpu_shaders: Vec<(String, LoadedShader)>,
     gpu_buffers: Vec<(String, LoadedBuffer)>,
-    gpu_passes: Vec<(String, LoadedPass)>,
+    pub(super) gpu_passes: Vec<(String, LoadedPass)>,
     shaders_gen: u64,
     next_gpu_rev: u64,
 }
@@ -718,6 +718,17 @@ impl PluginHost {
         out
     }
 
+    pub fn gpu_live_feedback_keys(&self) -> Vec<(String, String)> {
+        self.gpu_passes
+            .iter()
+            .filter(|(_, pass)| pass.enabled && pass.feedback)
+            .map(|(p, pass)| {
+                let key = pass.output_target.as_ref().unwrap_or(&pass.id);
+                (p.clone(), key.clone())
+            })
+            .collect()
+    }
+
     pub fn gpu_passes_for(&self, target: &LayerTarget) -> Vec<(&str, &LoadedPass)> {
         let mut out: Vec<(&str, &LoadedPass)> = self
             .gpu_passes
@@ -817,6 +828,9 @@ impl PluginHost {
             .spawn(move || worker::run(jrx, mtx, waker, sp))
         {
             Ok(_) => {
+                if let Some(snap) = self.last_theme.clone() {
+                    let _ = jtx.send(Job::ThemeChanged(snap));
+                }
                 self.tx = Some(jtx);
                 self.rx = Some(mrx);
             }
