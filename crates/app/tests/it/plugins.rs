@@ -1407,3 +1407,70 @@ fn a_one_character_span_on_a_narrow_glyph_is_painted() {
     let n = green_in(&shot(&mut h, "plugins_preview_narrow"), r);
     assert!(n >= 4, "the 'i' is green: {n} pixels");
 }
+
+fn glyph_sub_shot(name: &str, file: &str, plugin: bool) -> image::RgbaImage {
+    let fx = Fx::new();
+    let p = fx.notes().join(file);
+    std::fs::write(&p, "one\n\nlet a -> b;\nlet c -> d;\n").expect("note");
+    let reply = r#"{"editor_style":{"glyph_substitutions":[["->","@@"]]}}"#;
+    let wasm = wat::parse_str(format!(
+        r#"(module
+  (import "iron" "reply" (func $reply (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{}")
+  (func (export "iron_call") (param i32) (result i32)
+    (call $reply (i32.const 0) (i32.const {}))
+    (i32.const 0)))"#,
+        reply.replace('"', "\\\""),
+        reply.len()
+    ))
+    .expect("fixture compiles");
+    let manifest = "[permissions]\nvisual = true\n[events]\nstartup = true\n";
+    plugins::install(&fx.dirs(), "subs", manifest, &wasm);
+    let mut o = fx.opts(vec![fx.notes()]);
+    if plugin {
+        plugins::grant(&mut o.config, "subs", false, false);
+        o.config.plugins.get_mut("subs").expect("grant").visual = true;
+    }
+    let mut h = harness(o);
+    h.set_size(vec2(900.0, 500.0));
+    open_note(&mut h, &p);
+    if plugin {
+        wait(&mut h, "the substitution", |s| {
+            s.modules
+                .get::<PluginHost>(PLUGINS)
+                .is_some_and(|p| p.editor_style().glyph_substitutions.is_some())
+        });
+    }
+    let t = Instant::now();
+    loop {
+        settle(&mut h);
+        if h.query_by_label_contains("Loading syntax").is_none() {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(30), "no highlighting");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let r = h
+        .get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .rect();
+    let img = image::open(shot(&mut h, name)).expect("png").to_rgba8();
+    image::imageops::crop_imm(
+        &img,
+        r.left() as u32,
+        r.top() as u32 + 30,
+        r.width() as u32 / 2,
+        80,
+    )
+    .to_image()
+}
+
+#[test]
+fn glyph_substitutions_apply_to_markdown_notes_only() {
+    let code = glyph_sub_shot("plugins_glyph_subs_rs", "code.rs", true);
+    let plain = glyph_sub_shot("plugins_glyph_subs_rs_off", "code.rs", false);
+    assert!(code == plain, "a .rs file is drawn as typed");
+    let note = glyph_sub_shot("plugins_glyph_subs_md", "Note.md", true);
+    let plain = glyph_sub_shot("plugins_glyph_subs_md_off", "Note.md", false);
+    assert!(note != plain, "a Markdown note shows the substitutions");
+}

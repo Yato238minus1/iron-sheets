@@ -2066,7 +2066,11 @@ pub(super) fn show_tab(
         block_w: if wrap.is_finite() { wrap } else { view_w },
         plugin_center_caret_y,
         #[cfg(feature = "plugins")]
-        plugin_glyph_subs,
+        plugin_glyph_subs: if kind == FileKind::Markdown {
+            plugin_glyph_subs
+        } else {
+            &[]
+        },
         #[cfg(feature = "plugins")]
         plugin_ctx: modules
             .get::<iron_sheets_app_core::plugins::PluginHost>(
