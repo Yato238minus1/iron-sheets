@@ -291,7 +291,7 @@ fn newtab_quote_never_overlaps_recent_notes_normal_window() {
 fn a_status_error_offers_its_next_action() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    settle(&mut h);
+    wait_background_idle(&mut h);
     st(&mut h)
         .status
         .error_with("Cannot open x.md: gone", "Retry", Command::About);

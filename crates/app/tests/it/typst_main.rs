@@ -894,11 +894,12 @@ fn a_running_export_can_be_cancelled_in_the_status_bar() {
     until(&mut h, "it ends", |h| {
         status(h).starts_with("Export cancelled")
     });
+    let told = status(&mut h);
     shot(&mut h, "export-cancelled");
     let n = files();
     assert!(n < PAGES, "{n}");
     let said = format!("Export cancelled after {n} of {} files", PAGES + 1);
-    assert_eq!(status(&mut h), said);
+    assert_eq!(told, said);
     assert!(h.query_by_label("Cancel export").is_none());
     for f in std::fs::read_dir(&dir).expect("dir") {
         let bytes = std::fs::read(f.expect("entry").path()).expect("read");
