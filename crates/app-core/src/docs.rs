@@ -982,7 +982,6 @@ impl DocStore {
             );
         }
         let res = self.prefetch.take_open_with_derived(path)?;
-        self.verify(path);
         let kind = FileKind::from_path(path);
         let doc = match res {
             Ok((loaded, derived)) => {
@@ -1003,6 +1002,7 @@ impl DocStore {
             Err(e) => return Some(Err(e)),
         };
         self.add(path, doc);
+        self.verify(path);
         self.request_undo(path);
         Some(
             self.docs
@@ -2334,6 +2334,31 @@ mod tests {
         doc.text.push_str(" d");
         doc.touch();
         assert_eq!(doc.counts(), (4, 7));
+    }
+
+    #[test]
+    fn a_new_date_on_a_prefetched_note_is_no_conflict() {
+        let waker: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        let d = tempfile::tempdir().expect("tmp");
+        let note = d.path().join("n.md");
+        std::fs::write(&note, "same").expect("write");
+        let mut s = DocStore::new(d.path().join("untitled"));
+        s.set_waker(&waker);
+        s.prefetch.request_open(&note, waker.clone());
+        s.prefetch.wait_idle(std::time::Duration::from_secs(30));
+        std::fs::File::options()
+            .write(true)
+            .open(&note)
+            .and_then(|f| f.set_modified(SystemTime::now() + Duration::from_secs(60)))
+            .expect("mtime");
+        let doc = s.take_open(&note).expect("ready").expect("ok");
+        doc.apply_edit(0..0, "mine ");
+        while s.checks_pending() > 0 {
+            s.poll_saves();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let doc = s.get(&note).expect("doc");
+        assert!(!doc.external_change && doc.is_dirty());
     }
 
     #[test]
