@@ -1028,10 +1028,7 @@ impl App {
             if let Some(host) = st.modules.get::<iron_sheets_app_core::plugins::PluginHost>(
                 iron_sheets_app_core::modules::PLUGINS,
             ) {
-                let fg = ctx.layer_painter(egui::LayerId::new(
-                    egui::Order::Foreground,
-                    egui::Id::NULL.with("plugin_window_overlay"),
-                ));
+                let fg = ctx.layer_painter(crate::plugin_draw::window_overlay_layer());
                 let rect = ctx.content_rect();
                 let target = iron_sheets_app_core::plugins::LayerTarget::WindowOverlay;
                 let pctx = crate::plugin_gpu::PluginRenderCtx {

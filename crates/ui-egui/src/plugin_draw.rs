@@ -610,6 +610,11 @@ pub fn dispatch_acts(host: &mut PluginHost, plugin: &str, acts: Vec<WidgetAct>) 
     }
 }
 
+pub(crate) fn window_overlay_layer() -> egui::LayerId {
+    let id = Id::NULL.with("plugin_window_overlay");
+    egui::LayerId::new(egui::Order::Foreground, id)
+}
+
 fn hud_pos(
     anchor: HudAnchor,
     offset: [f32; 2],
@@ -677,7 +682,7 @@ pub fn show_huds(ctx: &egui::Context, state: &mut AppState) {
                 .interactable(hud.interactive)
                 .pivot(pivot)
                 .fixed_pos(pos);
-            area.show(ctx, |ui| {
+            let shown = area.show(ctx, |ui| {
                 let frame = egui::Frame::window(ui.style())
                     .fill(ui.visuals().window_fill.gamma_multiply(0.92));
                 frame.show(ui, |ui| {
@@ -694,6 +699,9 @@ pub fn show_huds(ctx: &egui::Context, state: &mut AppState) {
                     render_widgets(ui, plugin, &surf, &hud.widgets, render, &mut acts);
                 });
             });
+            if hud.interactive {
+                ctx.set_sublayer(window_overlay_layer(), shown.response.layer_id);
+            }
             if !acts.is_empty() {
                 dispatched.push((plugin.clone(), acts));
             }

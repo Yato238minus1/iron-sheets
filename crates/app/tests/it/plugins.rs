@@ -1676,3 +1676,56 @@ fn theme_uniforms_are_the_editor_and_the_bar_backgrounds() {
     assert_eq!(byte(f.theme_bg), behind_text[..3], "u_theme_bg");
     assert_eq!(byte(f.theme_panel), bar[..3], "u_theme_panel");
 }
+
+#[test]
+fn a_window_overlay_stays_under_an_interactive_hud_and_menus_stay_above() {
+    let fx = Fx::new();
+    let reply = r##"{"huds":[{"id":"h","anchor":"top_left","offset":[0,60],"interactive":true,"widgets":[{"kind":"label","text":"HUD HUD HUD HUD HUD"}]}],"draw_layers":[{"id":"o","target":"window_overlay","z":0,"space":"norm","clear":true,"cmds":[{"op":"rect","x":0,"y":0,"w":1,"h":1,"fill":"#ff0000ff"}]}]}"##;
+    let wasm = wat::parse_str(format!(
+        r#"(module
+  (import "iron" "reply" (func $reply (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{}")
+  (func (export "iron_call") (param i32) (result i32)
+    (call $reply (i32.const 0) (i32.const {}))
+    (i32.const 0)))"#,
+        reply.replace('"', "\\\""),
+        reply.len()
+    ))
+    .expect("fixture compiles");
+    let manifest = "[permissions]\nvisual = true\n[events]\nstartup = true\n";
+    plugins::install(&fx.dirs(), "hud", manifest, &wasm);
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant(&mut o.config, "hud", false, false);
+    o.config.plugins.get_mut("hud").expect("grant").visual = true;
+    o.config.theme = iron_sheets_core::config::ThemePref::Dark;
+    let mut h = harness(o);
+    h.set_size(vec2(900.0, 500.0));
+    wait(&mut h, "the hud", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| !p.huds().is_empty())
+    });
+    settle(&mut h);
+    let red = |img: &image::RgbaImage, r: egui::Rect| {
+        let p = img.get_pixel(r.center().x as u32, r.center().y as u32).0;
+        p[0] > 200 && p[1] < 60
+    };
+    let img = image::open(shot(&mut h, "plugins_hud_overlay"))
+        .expect("png")
+        .to_rgba8();
+    let hud = h.get_by_label("HUD HUD HUD HUD HUD").rect();
+    let corner = egui::Rect::from_min_size(egui::pos2(600.0, 300.0), vec2(10.0, 10.0));
+    assert!(red(&img, corner), "the overlay covers the window");
+    assert!(!red(&img, hud), "the hud is above the overlay");
+    h.get_by_label("File").click();
+    settle(&mut h);
+    let img = image::open(shot(&mut h, "plugins_hud_menu"))
+        .expect("png")
+        .to_rgba8();
+    let item = h.get_by_label_contains("Settings").rect();
+    assert!(
+        !red(&img, item),
+        "the menu is above the overlay and the hud"
+    );
+}
