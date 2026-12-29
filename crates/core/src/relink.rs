@@ -868,7 +868,7 @@ mod tests {
         plan.stays(&p("a.png"));
         assert_eq!(
             (plan.names.clone(), skipped(&plan)),
-            (vec!["/r/b.png".into()], 0)
+            (vec![p("b.png").to_string_lossy().into_owned()], 0)
         );
         plan.stays(&p("a.png"));
         assert_eq!(plan.names.len(), 1);

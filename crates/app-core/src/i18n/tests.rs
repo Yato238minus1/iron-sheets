@@ -222,7 +222,7 @@ fn locations() -> HashMap<String, String> {
 fn english_catalogue_matches_the_sources() {
     let keys = scan();
     let want = generate(&keys);
-    if want == EN_FTL {
+    if want == EN_FTL.replace("\r\n", "\n") {
         return;
     }
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

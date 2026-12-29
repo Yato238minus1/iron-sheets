@@ -40,6 +40,7 @@ fn init_repo(dir: &Path) {
     git(dir, &["init", "-b", "main"]);
     git(dir, &["config", "user.email", "test@example.com"]);
     git(dir, &["config", "user.name", "Iron Sheets Test"]);
+    git(dir, &["config", "core.autocrlf", "false"]);
 }
 
 fn wait(h: &mut H, secs: u64, mut f: impl FnMut(&mut H) -> bool) -> bool {
@@ -697,7 +698,7 @@ fn git_panel_lists_repos_found_below_the_workspace_folder_with_their_own_status(
     }
     let fx = Fx::new();
     let notes = fx.notes();
-    for (sub, file) in [("projects/foo", "foo.md"), ("bar", "bar.md")] {
+    for (sub, file) in [("repos/foo", "foo.md"), ("bar", "bar.md")] {
         let dir = notes.join(sub);
         std::fs::create_dir_all(&dir).unwrap();
         init_repo(&dir);
@@ -717,7 +718,7 @@ fn git_panel_lists_repos_found_below_the_workspace_folder_with_their_own_status(
     );
     assert_eq!(availability(&mut h), GitAvailability::Ready);
     open_git_panel(&mut h);
-    for label in ["Repository notes/projects/foo", "Repository notes/bar"] {
+    for label in ["Repository notes/repos/foo", "Repository notes/bar"] {
         assert!(h.query_by_label(label).is_some(), "{label}");
     }
     assert!(
@@ -732,7 +733,7 @@ fn git_panel_lists_repos_found_below_the_workspace_folder_with_their_own_status(
     shot(&mut h, "git_panel_nested_repo_picked");
     assert!(h.query_by_label_contains("Commit (0)").is_some());
 
-    let note = notes.join("projects/foo/foo.md");
+    let note = notes.join("repos").join("foo").join("foo.md");
     st(&mut h).commands.push(Command::OpenPath {
         path: note.clone(),
         new_tab: true,

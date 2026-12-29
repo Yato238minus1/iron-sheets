@@ -888,6 +888,7 @@ mod tests {
         fn wake(&self) {}
     }
 
+    #[cfg(unix)]
     fn wait_for(p: &mut Page, until: impl Fn(&Page) -> bool) {
         let t = Instant::now();
         while !until(p) && t.elapsed() < std::time::Duration::from_secs(10) {

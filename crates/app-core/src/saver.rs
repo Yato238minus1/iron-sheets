@@ -129,6 +129,7 @@ pub(crate) struct Saver {
     pub fail_spawn: bool,
 }
 
+#[allow(clippy::result_large_err)]
 impl Saver {
     pub fn send(&mut self, job: SaveJob, waker: &Arc<dyn Waker>) -> Result<(), SaveJob> {
         match self.push(Job::Save(job), waker) {

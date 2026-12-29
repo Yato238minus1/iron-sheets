@@ -85,7 +85,77 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::rename(from, to)
 }
 
+#[cfg(windows)]
+pub mod trash_stand_in {
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    struct Kept {
+        dir: PathBuf,
+        made: usize,
+        files: Vec<(PathBuf, PathBuf)>,
+    }
+
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+
+    fn with<R>(f: impl FnOnce(&mut Kept) -> R) -> Option<R> {
+        let mut kept = KEPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.as_mut().map(f)
+    }
+
+    pub fn use_folder_instead_of_the_recycle_bin(dir: PathBuf) -> io::Result<()> {
+        std::fs::create_dir_all(&dir)?;
+        *KEPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Kept {
+            dir,
+            made: 0,
+            files: Vec::new(),
+        });
+        Ok(())
+    }
+
+    pub(super) fn trash(path: &Path) -> Option<io::Result<()>> {
+        with(|k| {
+            let to = k.dir.join(k.made.to_string());
+            std::fs::rename(path, &to)?;
+            k.made += 1;
+            k.files.push((path.to_path_buf(), to));
+            Ok(())
+        })
+    }
+
+    pub(super) fn restore_all(paths: &[PathBuf]) -> Option<Vec<io::Result<()>>> {
+        with(|k| paths.iter().map(|p| restore(k, p)).collect())
+    }
+
+    fn restore(k: &mut Kept, path: &Path) -> io::Result<()> {
+        if std::fs::symlink_metadata(path).is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let i = k
+            .files
+            .iter()
+            .rposition(|(from, _)| super::same_place(from, path))
+            .ok_or(io::ErrorKind::NotFound)?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::rename(&k.files[i].1, path)?;
+        k.files.remove(i);
+        Ok(())
+    }
+}
+
 pub fn trash(path: &Path) -> io::Result<()> {
+    std::fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    if let Some(done) = trash_stand_in::trash(path) {
+        return done;
+    }
     trash::delete(path).map_err(|e| match e {
         trash::Error::Unknown { description } | trash::Error::Os { description, .. } => {
             io::Error::other(description)
@@ -115,6 +185,10 @@ pub fn restore_from_trash(path: &Path) -> io::Result<()> {
     )
 ))]
 pub fn restore_all_from_trash(paths: &[PathBuf]) -> Vec<io::Result<()>> {
+    #[cfg(windows)]
+    if let Some(done) = trash_stand_in::restore_all(paths) {
+        return done;
+    }
     let trashed = trash::os_limited::list();
     let place = |p: &Path| {
         let dir = p
@@ -395,7 +469,12 @@ fn same_place(a: &Path, b: &Path) -> bool {
     }
     #[cfg(not(unix))]
     {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        let parts = |p: &Path| {
+            p.components()
+                .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+                .collect::<Vec<_>>()
+        };
+        parts(a) == parts(b)
     }
 }
 
@@ -647,7 +726,14 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let at = |n: &str| t.path().join(n);
         let old = SystemTime::now() - std::time::Duration::from_secs(25 * 3600);
-        let age = |p: &Path| std::fs::File::open(p).unwrap().set_modified(old).unwrap();
+        let age = |p: &Path| {
+            let mut open = std::fs::OpenOptions::new();
+            #[cfg(windows)]
+            std::os::windows::fs::OpenOptionsExt::custom_flags(open.write(true), 0x0200_0000);
+            #[cfg(not(windows))]
+            open.read(true);
+            open.open(p).unwrap().set_modified(old).unwrap();
+        };
         let other = std::process::id() + 1;
         let foreign = |n: &str| at(&format!(".{n}.{other}.copy.tmp"));
         let (left, folder, busy) = (foreign("note.md"), foreign("dir"), foreign("busy"));

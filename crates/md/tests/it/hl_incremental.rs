@@ -111,7 +111,7 @@ fn check(inc: &mut IncrementalHighlighter, text: &str, ctx: &str) {
 fn corpus(size: usize) -> String {
     let mut s = String::new();
     while s.len() < size {
-        s.push_str(RICH);
+        s.push_str(&RICH.replace("\r\n", "\n"));
     }
     s
 }

@@ -555,7 +555,7 @@ mod tests {
         assert_eq!(
             k.lookup(Key::F, Mods::COMMAND | Mods::ALT)
                 .map(|h| h.command),
-            Some(idx("edit.find"))
+            (!cfg!(windows)).then(|| idx("edit.find"))
         );
         assert_eq!(
             k.lookup(Key::F12, Mods::NONE).map(|h| h.command),

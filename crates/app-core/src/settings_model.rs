@@ -5383,6 +5383,7 @@ mod tests {
             st.workspace.roots.clone(),
             st.config.show_hidden_files,
         );
+        fresh_new.set_hide_os_hidden(st.config.hide_os_hidden_files);
         fresh_new.set_filter(
             st.config.show_other_files,
             ExcludeSet::new(&st.config.exclude_globs),
@@ -5399,6 +5400,7 @@ mod tests {
             st.workspace.roots.clone(),
             st.config.show_hidden_files,
         );
+        fresh_old.set_hide_os_hidden(st.config.hide_os_hidden_files);
         fresh_old.set_filter(st.config.show_other_files, ExcludeSet::new(&["drafts"]));
         fresh_old.set_filter_sig(crate::state::globs_sig(&["drafts".into()]));
         fresh_old.set_expanded(&st.workspace.roots[0], true);

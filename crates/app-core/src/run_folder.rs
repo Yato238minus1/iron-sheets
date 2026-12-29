@@ -15,6 +15,15 @@ pub fn one_temp_dir_for_this_run() {
         unsafe {
             std::env::set_var("XDG_DATA_HOME", run.join("data"));
             std::env::set_var("TMPDIR", &run);
+        }
+        #[cfg(windows)]
+        iron_sheets_core::ops::trash_stand_in::use_folder_instead_of_the_recycle_bin(
+            run.join("trash"),
+        )
+        .expect("trash folder");
+        #[cfg(any(target_os = "linux", windows))]
+        // SAFETY: `after_main` is a plain function that stays valid until the process ends.
+        unsafe {
             atexit(after_main);
         }
         lock
@@ -22,17 +31,17 @@ pub fn one_temp_dir_for_this_run() {
     std::sync::LazyLock::force(&HELD);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 unsafe extern "C" {
     fn atexit(f: extern "C" fn()) -> std::ffi::c_int;
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 extern "C" fn before_main() {
     one_temp_dir_for_this_run();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 extern "C" fn after_main() {
     let run = tempfile::env::temp_dir();
     for _ in 0..50 {
@@ -44,8 +53,9 @@ extern "C" fn after_main() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[used]
 // SAFETY: the loader calls each entry of this section once, before `main`; the type is the one it expects.
-#[unsafe(link_section = ".init_array")]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
 static BEFORE_MAIN: extern "C" fn() = before_main;

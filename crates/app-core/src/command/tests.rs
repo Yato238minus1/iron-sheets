@@ -3168,6 +3168,8 @@ fn name_problems_mark_each_bad_character() {
     assert_eq!(at.as_slice(), std::slice::from_ref(&(0..3)));
     assert_eq!(name_problem("console", false), None);
     assert!(name_problem("com1.md", false).is_some());
+    assert!(name_problem("COM0", false).is_some());
+    assert!(name_problem("lpt0.md", false).is_some());
 }
 
 #[test]
@@ -4863,6 +4865,35 @@ fn a_note_or_folder_that_cannot_be_made_says_what_is_missing() {
         said(&state).as_deref(),
         Some("Cannot move to trash: it does not exist (any more)")
     );
+}
+
+#[test]
+fn a_linked_note_with_a_name_windows_cannot_hold_is_refused() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "a")]);
+    let root = state.workspace.roots[0].clone();
+    for name in ["Meeting: x", "CON", "why?", "a*b", "x|y"] {
+        nav::create_linked_note(&mut state.core_mut(), name, None, false);
+        let said = state.status.current().expect("says why");
+        assert!(said.error, "{name}");
+        assert!(
+            said.text.starts_with("Cannot create note: "),
+            "{}",
+            said.text
+        );
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "{name}");
+    }
+    nav::create_linked_note(&mut state.core_mut(), "etc.", None, false);
+    assert!(root.join("etc..md").is_file());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_note_opened_under_another_spelling_is_the_same_note() {
+    let (_d, mut state) = crate::test_support::state_with(&[("Note.md", "a")]);
+    let root = state.workspace.roots[0].clone();
+    nav::open_created(&mut state.core_mut(), root.join("Note.md"), true);
+    nav::open_created(&mut state.core_mut(), root.join("NOTE.md"), true);
+    assert_eq!((state.tabs.tabs.len(), state.docs.len()), (1, 1));
 }
 
 #[test]

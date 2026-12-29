@@ -475,21 +475,34 @@ pub fn can_replace(exe: &Path) -> bool {
     ok
 }
 
+fn old_names(exe: &Path) -> impl Iterator<Item = PathBuf> {
+    ["", "1", "2", "3"]
+        .into_iter()
+        .map(|n| sibling(exe, &format!(".old{n}")))
+}
+
 fn cleanup(exe: &Path) {
-    let _ = std::fs::remove_file(sibling(exe, ".old"));
+    for old in old_names(exe) {
+        let _ = std::fs::remove_file(old);
+    }
 }
 
 pub fn replace(exe: &Path, bytes: &[u8]) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     let new = sibling(exe, ".new");
-    let old = sibling(exe, ".old");
+    let free = |old: &PathBuf| {
+        let _ = std::fs::remove_file(old);
+        !old.exists()
+    };
+    let old = old_names(exe)
+        .find(free)
+        .unwrap_or_else(|| sibling(exe, ".old"));
     let staged = std::fs::write(&new, bytes)
         .and_then(|()| std::fs::set_permissions(&new, std::fs::metadata(exe)?.permissions()));
     if let Err(e) = staged {
         let _ = std::fs::remove_file(&new);
         return Err(io(e));
     }
-    let _ = std::fs::remove_file(&old);
     if let Err(e) = std::fs::rename(exe, &old) {
         let _ = std::fs::remove_file(&new);
         return Err(io(e));

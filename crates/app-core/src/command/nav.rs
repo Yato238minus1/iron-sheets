@@ -76,6 +76,17 @@ pub(crate) fn open_created(state: &mut CoreMut<'_>, path: PathBuf, new_tab: bool
     let _ = open_path_ex(state, path, new_tab, None, true);
 }
 
+fn as_already_open(state: &CoreMut<'_>, path: PathBuf) -> PathBuf {
+    if !cfg!(windows) || state.tabs.find(&path).is_some() {
+        return path;
+    }
+    let tabs = state.tabs.tabs.iter().map(|t| &t.path);
+    tabs.chain(state.docs.iter().map(|d| &d.path))
+        .find(|open| ops::same_file(open, &path))
+        .cloned()
+        .unwrap_or(path)
+}
+
 pub(super) fn open_path_ex(
     state: &mut CoreMut<'_>,
     path: PathBuf,
@@ -83,7 +94,7 @@ pub(super) fn open_path_ex(
     line: Option<u32>,
     sync: bool,
 ) -> Option<usize> {
-    let path = lexical(&std::path::absolute(&path).unwrap_or(path));
+    let path = as_already_open(state, lexical(&std::path::absolute(&path).unwrap_or(path)));
     if sync && path.is_dir() {
         state.status.error(fill(
             tr("{path} is a folder"),
@@ -539,6 +550,12 @@ pub(super) fn create_linked_note(
         );
         return;
     };
+    if let Some((why, _)) = files::name_problem(&format!("{name}.md"), false) {
+        state
+            .status
+            .error(fill(tr("Cannot create note: {error}"), &[("error", &why)]));
+        return;
+    }
     let (stem, ext) = link_file(name);
     match ops::create_note(&dir, stem, ext, "") {
         Ok(p) => {

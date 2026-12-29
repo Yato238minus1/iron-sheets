@@ -478,6 +478,7 @@ fn draw_quote(ui: &mut egui::Ui, q: &Quote, full: Rect) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
     #[cfg(unix)]

@@ -342,8 +342,9 @@ mod tests {
         c.attachment_mode = AttachmentMode::Root;
         assert_eq!(attachment_dir(&c, note, &roots).0, Path::new("/ws/a"));
         c.attachment_mode = AttachmentMode::Folder;
-        c.attachment_folder = "/x/y".into();
-        assert_eq!(attachment_dir(&c, note, &roots).0, Path::new("/x/y"));
+        let absolute = if cfg!(windows) { "C:/x/y" } else { "/x/y" };
+        c.attachment_folder = absolute.into();
+        assert_eq!(attachment_dir(&c, note, &roots).0, Path::new(absolute));
         c.attachment_folder = "~/pics".into();
         assert_eq!(
             attachment_dir(&c, note, &roots).0,
@@ -395,10 +396,8 @@ mod tests {
         let dir = base.join("assets");
         let _ = std::fs::create_dir_all(&base);
         let url = |name: &str| {
-            format!(
-                "file://{}",
-                base.join(name).to_string_lossy().replace('\\', "/")
-            )
+            let path = base.join(name).to_string_lossy().replace('\\', "/");
+            format!("file:///{}", path.trim_start_matches('/'))
         };
         let _ = std::fs::write(
             base.join("fake.png"),
