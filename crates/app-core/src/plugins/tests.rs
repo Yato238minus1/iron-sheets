@@ -3333,4 +3333,44 @@ mod running {
             ["'yaw':2.0", "[11.0", "[12.0", "'yaw':3.0", "'yaw':4.0"]
         );
     }
+
+    #[test]
+    fn only_enabled_feedback_passes_keep_their_buffers() {
+        use crate::plugins::gpu::{BlendMode, DrawCall, LoadedPass};
+        let pass = LoadedPass {
+            id: "own".into(),
+            target: crate::plugins::LayerTarget::WindowBg,
+            z: 0,
+            shader: "s".into(),
+            blend: BlendMode::Alpha,
+            depth_test: false,
+            uniforms: Default::default(),
+            textures: Vec::new(),
+            draw: DrawCall::Fullscreen,
+            capture_screen: false,
+            feedback: true,
+            output_target: None,
+            resolution_scale: 1.0,
+            animated: false,
+            fps: 60,
+            enabled: true,
+        };
+        let mut named = pass.clone();
+        named.id = "writer".into();
+        named.output_target = Some("trail".into());
+        let mut off = pass.clone();
+        off.id = "off".into();
+        off.enabled = false;
+        let mut off_named = named.clone();
+        off_named.id = "off_writer".into();
+        off_named.output_target = Some("gone".into());
+        off_named.enabled = false;
+        let mut h = PluginHost::default();
+        h.gpu_passes
+            .extend([pass, named, off, off_named].map(|p| ("p".to_string(), p)));
+        assert_eq!(
+            h.gpu_live_feedback_keys(),
+            [("p", "own"), ("p", "trail")].map(|(p, k)| (p.to_string(), k.to_string()))
+        );
+    }
 }

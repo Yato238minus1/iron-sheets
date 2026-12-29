@@ -285,7 +285,7 @@ Plugins can register GLSL shaders, upload vertex/instance/index buffers, and att
 ### Multi-Pass Chaining & Offscreen Render Targets (`output_target`)
 Passes can render into up to **12 named offscreen RGBA8 render targets** (`api_minor = 2`) per plugin (`output_target: "<name>"`, `resolution_scale: 0.125..=1.0`) and subsequent passes can sample them via `textures: [{unit: 0..5, tex: "rt:<name>"}]`:
 - When `capture_screen: true` and `output_target` are combined on Pass 1, the host captures the live viewport into `u_screen` first, then binds the offscreen FBO (with `u_resolution` and `u_dpi` scaled by `resolution_scale`).
-- `output_target` with `feedback: true` (`api_minor = 2`) makes `<name>` a ping-pong pair at `resolution_scale`: `u_prev_frame` is the pass's previous output, later passes sample the latest one as `"rt:<name>"`, and nothing is composited to the screen (`feedback` without `output_target` still composites).
+- `output_target` with `feedback: true` (`api_minor = 2`) makes `<name>` a ping-pong pair at `resolution_scale`: `u_prev_frame` is the pass's previous output, later passes sample the latest one as `"rt:<name>"`, and nothing is composited to the screen (`feedback` without `output_target` still composites). A `feedback` pass set to `enabled: false` frees that pair; enabled again, it starts from a transparent `u_prev_frame`.
 - A pass cannot sample its own `output_target` (`"rt:<name>"` matching `output_target`) in the same draw.
 
 For example, a crisp **2-pass separable Gaussian bloom** sets Pass 1 (`z: 5`, `capture_screen: true`, `output_target: "bloom_h"`, `blend: "replace"`) for horizontal extraction/blur, and Pass 2 (`z: 6`, `textures: [{unit: 0, tex: "rt:bloom_h"}]`, `blend: "screen"`) for vertical blur onto the editor.
