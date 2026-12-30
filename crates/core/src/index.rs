@@ -1473,6 +1473,7 @@ struct Item {
     root: u16,
     rel: String,
     kind: FileKind,
+    listed: Option<(u64, u64)>,
 }
 
 struct Entry {
@@ -1596,11 +1597,16 @@ fn walk(
                         || (ft.is_symlink() && std::fs::metadata(&path).is_ok_and(|m| m.is_file()))
                     {
                         let kind = FileKind::from_path(&path);
+                        let listed = (cfg!(windows) && ft.is_file() && kind.is_note())
+                            .then(|| e.metadata().ok())
+                            .flatten()
+                            .map(|m| (mtime_ms_of(&m), m.len()));
                         files.push(Item {
                             path,
                             root: *root,
                             rel: child_rel,
                             kind,
+                            listed,
                         });
                         batch += 1;
                         if batch >= 64 {
@@ -2099,8 +2105,13 @@ impl Worker {
                             reused_notes.fetch_add(1, Ordering::Relaxed);
                             return Some(Entry { item, note: None });
                         }
-                        let md = std::fs::metadata(&item.path).ok()?;
-                        let (mtime_ms, size) = (mtime_ms_of(&md), md.len());
+                        let (mtime_ms, size) = match item.listed.filter(|_| !forced) {
+                            Some(l) if known(&item.path) == Some(l) => l,
+                            _ => {
+                                let md = std::fs::metadata(&item.path).ok()?;
+                                (mtime_ms_of(&md), md.len())
+                            }
+                        };
                         if !forced && known(&item.path) == Some((mtime_ms, size)) {
                             reused_notes.fetch_add(1, Ordering::Relaxed);
                             if let Some(p) = progress {
@@ -2457,6 +2468,7 @@ impl Worker {
             path,
             root,
             rel,
+            listed: None,
         }))
     }
 

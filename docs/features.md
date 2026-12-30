@@ -777,6 +777,14 @@ Steady, wheel and key frames after loading are unchanged.
 
 The indexer no longer sleeps a fixed 30 ms before its first scan: it waits for `Indexer::start_now`, which the frontend calls when frame 3 is out, or at most `index_start_timeout` (1 s in the binary, 0 in tests). Headless harness with the binary's settings, 20 000 notes in 200 folders, from harness creation to `IndexStatus::scanning == false`, perf profile, old and new binaries run in turn three times: cold 90.9 / 104.5 / 89.6 -> 65.7 / 63.2 / 57.5 ms, warm (index cache) 69.3 / 86.8 / 70.6 -> 47.5 / 52.6 / 45.2 ms; frames while indexing unchanged (median 0.19-0.22 -> 0.20-0.25 ms, max 1.1-3.7 -> 1.4-3.8 ms); first frame unchanged (median 4.3-4.9 -> 4.1-4.5 ms) (`cargo test -p iron-sheets --profile perf --test perf -- general::startup_ --nocapture --test-threads 1`). The harness runs frames back to back, so frame 3 comes after a few ms; in a window with vsync it comes after about 33 ms, close to the old fixed delay, but never before the first frames are out.
 
+On Windows the walk also keeps the date and size that the folder listing already holds, so a note that matches the index
+cache is not opened again to ask for them (`Item::listed`, `crates/core/src/index.rs`). 20 000 notes in 2 000 folders,
+warm start until the scan is done: 367-398 -> 49-60 ms (`cargo test -p iron-sheets-core --profile perf --test it
+cold_and_warm_index_20k -- --ignored --nocapture`, 9 runs each, old and new in turn, 2026-12-29); cold start unchanged
+(12.6-13.5 s, reading the files). Limit: NTFS updates the listing of a hard link only when the file is opened under that
+name, so a note edited through another name while the app was closed keeps its old index entry until it is opened or
+changed.
+
 Reconciling non-notes when every note is unchanged (an offline bulk add of 20 000 images to a 200-note workspace, warm start) now writes in sections of 1024 instead of one write: longest stretch a reader could not get the index lock 7.9 / 8.8 / 8.0 -> 2.6 / 3.1 / 2.0 ms, which is the level of plain hydration of the same index (the next, unchanged start: 1.5-6.0 ms with this box's noise); the scan finishes later because of the gaps between sections, 14-16 -> 26-55 ms, off the UI thread (`cargo test -p iron-sheets-core --profile perf --test it -- offline_bulk --ignored --nocapture --test-threads 1`).
 
 Folder notes of folders that are not loaded come from the index (`Index::folder_note`, a `by_stem` lookup) instead of a background read of the hovered folder, so no folder is read just to find its note. The tree caches the answer per folder row and asks again only when the index generation changes. A folder that has a folder note shows its name underlined, so it can be told apart from a plain folder.
