@@ -309,3 +309,36 @@ fn a_reading_view_opened_from_the_palette_gets_the_keys_and_not_the_tree_row() {
         "nothing was opened"
     );
 }
+
+#[test]
+fn an_alias_finds_its_note_in_quick_open_and_completion() {
+    let fx = Fx::new();
+    let aliased = fx.notes().join("Reading.md");
+    std::fs::write(&aliased, "---\naliases: [Bookshelf]\n---\n").expect("note");
+    let other = fx.notes().join("Math.md");
+    let mut h = ready(&fx);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::O);
+    settle(&mut h);
+    type_text(&mut h, "Booksh");
+    let t0 = std::time::Instant::now();
+    while st(&mut h).palette.rows().is_empty() && t0.elapsed().as_secs() < 10 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    settle(&mut h);
+    shot(&mut h, "alias-01-quick-open");
+    enter(&mut h);
+    wait_open(&mut h, &aliased);
+    assert_eq!(st(&mut h).active_path().as_deref(), Some(aliased.as_path()));
+    st(&mut h).commands.push(Command::OpenPath {
+        path: other.clone(),
+        new_tab: false,
+        line: None,
+    });
+    wait_open(&mut h, &other);
+    type_text(&mut h, "[[Booksh");
+    shot(&mut h, "alias-02-wiki-popup");
+    enter(&mut h);
+    let text = st(&mut h).docs.get(&other).expect("doc").text.clone();
+    assert!(text.contains("[[Reading|Bookshelf]]"), "{text}");
+}

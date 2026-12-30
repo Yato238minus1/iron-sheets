@@ -1,4 +1,7 @@
+use crate::parse::{Pre, parse_full};
+use comrak::Anchorizer;
 use smallvec::SmallVec;
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::ops::{BitOr, BitOrAssign, Range};
 
@@ -19,19 +22,19 @@ impl Document {
     }
 
     pub fn find_heading(&self, name: &str) -> Option<usize> {
-        let name = name.trim();
-        let lower = name.to_lowercase();
-        let name_slug = comrak::Anchorizer::new().anchorize(name);
-        self.blocks.iter().position(|b| match &b.kind {
-            BlockKind::Heading { content, slug, .. } => {
-                let t = content.text.replace('\u{FFFC}', "");
-                t.trim().to_lowercase() == lower
-                    || *slug == lower
-                    || *slug == name_slug
-                    || slug_base(slug) == name_slug
-            }
-            _ => false,
-        })
+        let heads = self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| match &b.kind {
+                BlockKind::Heading { content, slug, .. } => Some((
+                    i,
+                    content.text.replace('\u{FFFC}', ""),
+                    Cow::Borrowed(slug.as_str()),
+                )),
+                _ => None,
+            });
+        match_heading(heads, name)
     }
 
     pub fn block_at_line(&self, line: u32) -> Option<usize> {
@@ -39,6 +42,63 @@ impl Document {
         let i = i.checked_sub(1)?;
         (line < self.blocks[i].lines.end).then_some(i)
     }
+}
+
+pub fn heading_index(titles: &[&str], name: &str) -> Option<usize> {
+    let name_slug = Anchorizer::new().anchorize(name.trim());
+    let mut anchors = Anchorizer::new();
+    let heads = titles.iter().enumerate().map(|(i, title)| {
+        let (text, plain) = rendered(title, &name_slug);
+        (i, text, Cow::Owned(anchors.anchorize(&plain)))
+    });
+    let want = name.trim().to_lowercase();
+    match_heading(heads, name)
+        .or_else(|| titles.iter().position(|t| t.trim().to_lowercase() == want))
+}
+
+fn rendered<'a>(title: &'a str, name_slug: &str) -> (String, Cow<'a, str>) {
+    if changes_slug(title)
+        || title.contains(['*', '`', '~', '=', '\\', '^'])
+            && Anchorizer::new().anchorize(title) == name_slug
+    {
+        let src = format!("# {title}");
+        let (doc, plains, _) = parse_full(&src, &Pre::new(&src), true);
+        let head = doc.blocks.into_iter().next().map(|b| b.kind);
+        if let (Some(BlockKind::Heading { content, .. }), Some(plain)) =
+            (head, plains.into_iter().next())
+        {
+            return (content.text.replace('\u{FFFC}', ""), Cow::Owned(plain));
+        }
+    }
+    (title.to_string(), Cow::Borrowed(title))
+}
+
+fn changes_slug(title: &str) -> bool {
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    title.contains(['[', '<', '&', '$', '%'])
+        || title.matches(':').nth(1).is_some()
+        || title.match_indices('_').any(|(i, _)| {
+            !word(title[..i].chars().next_back()) || !word(title[i + 1..].chars().next())
+        })
+}
+
+fn match_heading<'a>(
+    heads: impl Iterator<Item = (usize, String, Cow<'a, str>)>,
+    name: &str,
+) -> Option<usize> {
+    let name = name.trim();
+    let lower = name.to_lowercase();
+    let name_slug = Anchorizer::new().anchorize(name);
+    let mut by_slug = None;
+    for (i, text, slug) in heads {
+        if text.trim().to_lowercase() == lower || slug == lower.as_str() {
+            return Some(i);
+        }
+        if by_slug.is_none() && (slug == name_slug.as_str() || slug_base(&slug) == name_slug) {
+            by_slug = Some(i);
+        }
+    }
+    by_slug
 }
 
 fn slug_base(slug: &str) -> &str {

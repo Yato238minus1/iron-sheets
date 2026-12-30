@@ -439,6 +439,19 @@ Above `SYNC_MAX` (512) indexed files, candidate rebuilds and broad queries (`sca
 - Parallel candidate build (`build_cands`: the snapshot is split into up to 8 chunks that are mapped and sorted on scoped threads, merged with a 16-byte key prefix compared before the full key, then the flag/mask pass runs per chunk split at key-group borders; no `String` allocated per candidate for the `[`/`#`/`|`/`^` check), 1M files, perf profile, two runs each: build after the lock 1.27 / 1.29 s -> **0.46 / 0.44 s** (prefix compare alone 0.64 s), cold first `[[` ready 1.12 / 1.13 s -> **0.27 / 0.28 s**, `prefetch bg` -> 0.28 s; lock and UI-thread frames unchanged (39-41 ms, worst frame 56-62 µs).
 - 50 000 files on disk in the app harness (`wikilink_autocomplete_stays_fast_over_50k_files`, `wiki_completion_cold_vs_prefetched_50k`): worst harness step 226 -> 1.3 ms; cold first-`[[` ready after 54.84 ms (43 frames) -> **36.66 ms (27 frames)** vs prefetched first-`[[` ready on **frame 1 (0.87 ms, 0 extra frames)** without `"Listing files..."`.
 
+### Aliases in quick open and `[[`, heading links (2026-12-29)
+
+Front-matter aliases are extra candidates appended behind the notes, only for notes that have them; a workspace without
+aliases adds one pass over the notes per candidate rebuild (on the worker for big ones) and nothing per candidate.
+Measured without aliases (perf profile, `big_palette` and `big_wiki_completion`, 17 000 notes, before / after in turn,
+three runs each, another build running for most of them): median keystroke frame in quick open 0.62-0.73 -> 0.57-0.65 ms,
+in `[[` completion 0.71-0.79 -> 0.74-0.83 ms: no difference. Keystroke cost with many aliases is not measured.
+
+`heading_section` (the heading box of Live preview, run once per edit of the embedded note), medians of 41 runs in turn,
+perf profile, 500 headings: plain titles 277 -> 201 µs, every title with `**bold**` 286 -> 594 µs (2 000 headings: 1.08 ->
+0.79 ms and 1.14 -> 2.39 ms). A title is run through the Markdown parser only when its markup changes the GitHub slug
+(links, HTML, `$math$`, `_emphasis_`, emoji) or when its slug is the one asked for.
+
 ### First command palette (Ctrl+P), 2026-12-19
 
 A report of a slow first Ctrl+P (with a plugin) is not reproduced in-process: `cargo test -p iron-sheets --profile perf --test perf --features plugins -- palette --nocapture --test-threads 1` (`perf_first_command_palette*`), first open: Ctrl+P frame + next frame 1.74 + 0.39 ms without plugins, 1.63 + 0.27 ms with 8 plugins and 400 commands; second open 0.5-0.9 + 0.3 ms; 5 302 px of new glyphs uploaded once; the frame after Ctrl+P is requested at once. The palette model, `setting_cmds`, translations and plugin commands are cheap, nothing was changed; what the harness cannot see is.

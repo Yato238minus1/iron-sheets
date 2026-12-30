@@ -948,9 +948,7 @@ fn image(b: &[u8], r: Range<usize>) -> Option<BlockKind> {
 }
 
 pub fn heading_section(text: &str, name: &str, at: Option<usize>) -> Option<Range<usize>> {
-    let want = name.trim().to_lowercase();
-    let slug = comrak::Anchorizer::new().anchorize(name.trim());
-    let mut heads: Vec<(usize, usize, bool)> = Vec::new();
+    let mut heads: Vec<(usize, usize, &str)> = Vec::new();
     let mut fence: Option<(u8, usize)> = None;
     let mut pos = 0;
     for line in text.split_inclusive('\n') {
@@ -983,15 +981,10 @@ pub fn heading_section(text: &str, name: &str, at: Option<usize>) -> Option<Rang
             continue;
         }
         let title = t[level..].trim().trim_end_matches('#').trim();
-        heads.push((
-            start,
-            level,
-            title.to_lowercase() == want || comrak::Anchorizer::new().anchorize(title) == slug,
-        ));
+        heads.push((start, level, title));
     }
-    let i = heads
-        .iter()
-        .position(|h| h.2)
+    let titles: Vec<&str> = heads.iter().map(|h| h.2).collect();
+    let i = crate::model::heading_index(&titles, name)
         .or_else(|| heads.iter().position(|h| Some(h.0) == at))?;
     let (start, level, _) = heads[i];
     Some(

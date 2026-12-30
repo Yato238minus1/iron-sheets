@@ -91,6 +91,35 @@ fn headings_and_outline() {
 }
 
 #[test]
+fn heading_links_match_text_first_then_slugs() {
+    let titles = ["My **Heading**!", "Other", "My Heading", "[a link](x.md)"];
+    let at = |name| iron_sheets_md::model::heading_index(&titles, name);
+    assert_eq!(at("my heading"), Some(2));
+    assert_eq!(at("my-heading"), Some(0));
+    assert_eq!(at("my-heading-1"), Some(2));
+    assert_eq!(at("a link"), Some(3));
+    assert_eq!(at("[a link](x.md)"), Some(3));
+    assert_eq!(at("nope"), None);
+    let marked = [
+        "**Bold** one",
+        "_Em_ two",
+        "`a_b` code",
+        "Bold one",
+        "[[Page|Shown]]",
+    ];
+    let at = |name| iron_sheets_md::model::heading_index(&marked, name);
+    assert_eq!(at("bold one"), Some(0));
+    assert_eq!(at("bold-one-1"), Some(3));
+    assert_eq!(at("em two"), Some(1));
+    assert_eq!(at("em-two"), Some(1));
+    assert_eq!(at("a_b code"), Some(2));
+    assert_eq!(at("shown"), Some(4));
+    let live = "## Part\na\n## Part\nb\n";
+    let sec = iron_sheets_md::live::heading_section(live, "part-1", None);
+    assert_eq!(sec.map(|r| &live[r]), Some("## Part\nb\n"));
+}
+
+#[test]
 fn block_at_line_binary_search() {
     let t = "# A\n\npara\nlines\n\n```\ncode\n```\n";
     let d = parse_checked(t);
