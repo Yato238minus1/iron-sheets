@@ -804,6 +804,63 @@ fn settings_install_button_and_drag_drop_install() {
 }
 
 #[test]
+fn installing_over_a_plugin_asks_and_can_remember_the_answer() {
+    let fx = Fx::new();
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.module_plugins = true;
+    let mut h = harness(o);
+    h.set_size(vec2(1100.0, 720.0));
+    st(&mut h).settings.open = true;
+    st(&mut h).settings.section = iron_sheets::settings::Section::Plugins;
+    settle(&mut h);
+    let dir = iron_sheets_core::plugins::plugins_dir(&fx.dirs()).join("hello");
+    let src = fx.dir.path().join("hello_build.wasm");
+    let drop = |h: &mut H, version: &str| {
+        let manifest =
+            format!("id = \"hello\"\nname = \"Hello\"\nversion = \"{version}\"\napi = 1\n");
+        std::fs::write(&src, wasm_with_manifest(&hello(), &manifest)).expect("write source");
+        let file = std::sync::Arc::new(TestDroppedFile(src.clone()));
+        h.input_mut().dropped_files.push(file);
+    };
+    let installed = |version: &str| {
+        std::fs::read_to_string(dir.join("plugin.toml"))
+            .is_ok_and(|t| t.contains(&format!("\"{version}\"")))
+    };
+    drop(&mut h, "0.1.0");
+    wait(&mut h, "a new plugin needs no question", |_| {
+        installed("0.1.0")
+    });
+    std::fs::write(dir.join("kv.json"), "{}").expect("saved data");
+
+    drop(&mut h, "0.2.0");
+    wait(&mut h, "asked", |s| s.dialogs.current.is_some());
+    settle(&mut h);
+    h.get_by_label_contains("Hello 0.1.0 is already installed. Replace it with Hello 0.2.0?");
+    shot(&mut h, "plugins_install_over");
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(st(&mut h).dialogs.current.is_none());
+    assert!(installed("0.1.0"), "Cancel changes nothing");
+
+    drop(&mut h, "0.2.0");
+    wait(&mut h, "asked again", |s| s.dialogs.current.is_some());
+    settle(&mut h);
+    h.get_by_label("Always use this option").click();
+    settle(&mut h);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Replace")
+        .click();
+    wait(&mut h, "replaced", |_| installed("0.2.0"));
+    assert!(dir.join("kv.json").is_file(), "saved data stays");
+    assert!(!st(&mut h).config.confirm_plugin_replace);
+
+    drop(&mut h, "0.3.0");
+    wait(&mut h, "replaced without a question", |s| {
+        assert!(s.dialogs.current.is_none());
+        installed("0.3.0")
+    });
+}
+
+#[test]
 fn a_replace_that_ends_with_settings_closed_is_told_and_reloads() {
     let fx = Fx::new();
     let dir = iron_sheets_core::plugins::plugins_dir(&fx.dirs()).join("hello");

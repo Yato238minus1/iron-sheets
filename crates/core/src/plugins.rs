@@ -490,8 +490,36 @@ pub fn install_plugin(src: &Path, dirs: &AppDirs) -> Result<Manifest, String> {
     let root = plugins_dir(dirs);
     locked(&root, || {
         restore_aside(&root);
-        write_plugin_files(&source, &root.join(&source.manifest.id))
+        let dest = root.join(&source.manifest.id);
+        if dest.symlink_metadata().is_ok() {
+            return Err(taken(&source.manifest.id));
+        }
+        swap_in(&source, &root, &crate::ops::trash)
     })
+}
+
+fn taken(id: &str) -> String {
+    format!("a plugin with the id \"{id}\" is already installed; uninstall it first")
+}
+
+pub struct Update {
+    pub new: Manifest,
+    pub old: Option<Manifest>,
+}
+
+pub fn update_of(src: &Path, dirs: &AppDirs) -> Result<Option<Update>, String> {
+    let new = read_plugin_source(src)?.manifest;
+    let root = plugins_dir(dirs);
+    recover(&root);
+    let dir = root.join(&new.id);
+    if dir.symlink_metadata().is_err() {
+        return Ok(None);
+    }
+    let old = read_manifest(&dir.join(MANIFEST)).ok();
+    Ok(Some(Update {
+        new,
+        old: old.and_then(|t| parse_manifest(&t).ok()),
+    }))
 }
 
 fn swap_in(
@@ -570,9 +598,7 @@ fn replace_with(
         restore_aside(&root);
         let id = &source.manifest.id;
         if id != old_id && root.join(id).symlink_metadata().is_ok() {
-            return Err(format!(
-                "a plugin with the id \"{id}\" is already installed; uninstall it first"
-            ));
+            return Err(taken(id));
         }
         let manifest = swap_in(&source, &root, &trash)?;
         let old_dir = root.join(old_id);
@@ -1263,8 +1289,25 @@ when_selection = true
         let dir = installed_with_data(src.path(), &dirs, "a");
         replace_with("a", &dir.join(MANIFEST), &dirs, no_trash).unwrap();
         intact(&dir);
-        install_plugin(&dir.join(MANIFEST), &dirs).unwrap();
+    }
+
+    #[test]
+    fn installing_over_a_plugin_is_refused_and_names_both_versions() {
+        let (src, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dirs = AppDirs::at(home.path());
+        let new = tempfile::tempdir().unwrap();
+        let toml = toml_source(new.path(), "a", "");
+        assert!(update_of(&toml, &dirs).unwrap().is_none());
+        let dir = installed_with_data(src.path(), &dirs, "a");
+        assert!(install_plugin(&toml, &dirs).is_err());
         intact(&dir);
+        let update = update_of(&toml, &dirs).unwrap().unwrap();
+        assert_eq!(
+            (update.new.id, update.old.unwrap().id),
+            ("a".into(), "a".into())
+        );
+        std::fs::write(dir.join(MANIFEST), "id = 1").unwrap();
+        assert!(update_of(&toml, &dirs).unwrap().unwrap().old.is_none());
     }
 
     #[test]

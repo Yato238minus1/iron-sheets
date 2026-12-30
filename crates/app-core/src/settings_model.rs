@@ -825,7 +825,11 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
         S::Plugins,
         &[(
             crate::tr_noop!("Plugins"),
-            &["Plugins", "Installed plugins"],
+            &[
+                "Plugins",
+                "Confirm before replacing a plugin",
+                "Installed plugins",
+            ],
         )],
     ),
 ];
@@ -2476,6 +2480,14 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!("Run sandboxed WASM plugins from the plugins folder once you enable each"),
         false,
         Kind::Bool(|c| &mut c.module_plugins),
+    ),
+    #[cfg(feature = "plugins")]
+    item(
+        S::Plugins,
+        crate::tr_noop!("Confirm before replacing a plugin"),
+        crate::tr_noop!("Ask when a plugin you install is already installed"),
+        false,
+        Kind::Bool(|c| &mut c.confirm_plugin_replace),
     ),
     #[cfg(feature = "plugins")]
     item(

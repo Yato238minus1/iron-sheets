@@ -370,6 +370,13 @@ pub enum Command {
     DropUntitled(PathBuf),
     SetConfirmTrash(bool),
     SetConfirmDropFolder(bool),
+    #[cfg(feature = "plugins")]
+    SetConfirmPluginReplace(bool),
+    #[cfg(feature = "plugins")]
+    ReplacePlugin {
+        id: String,
+        src: PathBuf,
+    },
     SetDropExternal(iron_sheets_core::config::DropExternal),
     SetUpdateLinks(iron_sheets_core::config::UpdateLinks),
     NoteExt(String),
@@ -1972,6 +1979,8 @@ fn execute_inner(
         | Command::Dock(_)) => Some(c),
         #[cfg(feature = "collab")]
         c @ Command::Collab(_) => Some(c),
+        #[cfg(feature = "plugins")]
+        c @ Command::ReplacePlugin { .. } => Some(c),
         #[cfg(feature = "graph")]
         c @ Command::OpenGraph => Some(c),
         #[cfg(feature = "d2")]
@@ -2208,6 +2217,11 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         } => copy::drop_external(state, doc, at, paths, copy),
         SetConfirmDropFolder(on) => {
             state.config.confirm_drop_folder = on;
+            state.touch_config();
+        }
+        #[cfg(feature = "plugins")]
+        SetConfirmPluginReplace(on) => {
+            state.config.confirm_plugin_replace = on;
             state.touch_config();
         }
         SetDropExternal(d) => {

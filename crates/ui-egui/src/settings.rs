@@ -2476,7 +2476,13 @@ fn plugin_install_id() -> egui::Id {
 const SLOW_INSTALL: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[cfg(feature = "plugins")]
-type PluginOutcome = Result<iron_sheets_core::plugins::Replaced, String>;
+enum Installed {
+    Done(Box<iron_sheets_core::plugins::Replaced>),
+    Asks(Box<iron_sheets_core::plugins::Update>, PathBuf),
+}
+
+#[cfg(feature = "plugins")]
+type PluginOutcome = Result<Installed, String>;
 
 #[cfg(feature = "plugins")]
 #[derive(Clone)]
@@ -2525,14 +2531,22 @@ pub fn start_plugin_job(
     let _ = std::thread::Builder::new()
         .name("iron-sheets-plugin-install".into())
         .spawn(move || {
-            let work = || match &old {
-                Some(old) => iron_sheets_core::plugins::replace_plugin(old, &src, &dirs),
-                None => iron_sheets_core::plugins::install_plugin(&src, &dirs).map(|manifest| {
-                    iron_sheets_core::plugins::Replaced {
+            let work = || {
+                use iron_sheets_core::plugins::{
+                    Replaced, install_plugin, replace_plugin, update_of,
+                };
+                if let Some(old) = &old {
+                    return replace_plugin(old, &src, &dirs).map(|r| Installed::Done(Box::new(r)));
+                }
+                if let Some(update) = update_of(&src, &dirs)? {
+                    return Ok(Installed::Asks(Box::new(update), src.clone()));
+                }
+                install_plugin(&src, &dirs).map(|manifest| {
+                    Installed::Done(Box::new(Replaced {
                         manifest,
                         old_left: None,
-                    }
-                }),
+                    }))
+                })
             };
             if let Ok(done) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
                 let _ = tx.send(done);
@@ -2554,14 +2568,25 @@ pub fn start_plugin_job(
 #[cfg(feature = "plugins")]
 pub(crate) fn poll_plugin_jobs(state: &mut AppState, ctx: &egui::Context) {
     use crossbeam_channel::TryRecvError;
+    for (id, src) in std::mem::take(&mut state.ui.plugin_replace) {
+        start_plugin_job(ctx, &state.dirs, src, Some(id));
+    }
     let mut jobs = plugin_jobs(ctx);
-    if jobs.is_empty() {
+    if jobs.is_empty() || state.dialogs.current.is_some() {
         return;
     }
     let mut feedback = None;
     jobs.retain_mut(|job| {
+        if state.dialogs.current.is_some() {
+            return true;
+        }
         let done = match job.rx.try_recv() {
-            Ok(done) => done,
+            Ok(Ok(Installed::Asks(update, src))) => {
+                ask_to_replace(state, ctx, &update, src);
+                return false;
+            }
+            Ok(Ok(Installed::Done(done))) => Ok(*done),
+            Ok(Err(e)) => Err(e),
             Err(TryRecvError::Disconnected) => {
                 Err(tr("the installation stopped unexpectedly").to_string())
             }
@@ -2581,6 +2606,9 @@ pub(crate) fn poll_plugin_jobs(state: &mut AppState, ctx: &egui::Context) {
         feedback = Some(plugin_job_done(state, job.replace.take(), done));
         false
     });
+    if jobs.len() < plugin_jobs(ctx).len() {
+        repaint_all(ctx);
+    }
     ctx.data_mut(|d| d.insert_temp(plugin_jobs_id(), jobs));
     if let Some(feedback) = feedback {
         let mut ui: PluginInstallUi = ctx
@@ -2588,15 +2616,57 @@ pub(crate) fn poll_plugin_jobs(state: &mut AppState, ctx: &egui::Context) {
             .unwrap_or_default();
         ui.feedback = Some(feedback);
         ctx.data_mut(|d| d.insert_temp(plugin_install_id(), ui));
-        repaint_all(ctx);
     }
+}
+
+#[cfg(feature = "plugins")]
+fn ask_to_replace(
+    state: &mut AppState,
+    ctx: &egui::Context,
+    update: &iron_sheets_core::plugins::Update,
+    src: PathBuf,
+) {
+    let named = |m: &iron_sheets_core::plugins::Manifest| {
+        format!("{} {}", m.name, m.version).trim_end().to_string()
+    };
+    let (id, new) = (update.new.id.clone(), named(&update.new));
+    let old = update.old.as_ref().map_or_else(|| id.clone(), named);
+    let replace = Command::ReplacePlugin { id, src };
+    if !state.config.confirm_plugin_replace {
+        state.commands.push(replace);
+        return;
+    }
+    state.dialogs.current = Some(iron_sheets_app_core::dialogs::Dialog::Confirm {
+        title: fill(tr("Replace plugin {name}"), &[("name", &old)]),
+        message: fill(
+            tr(
+                "{old} is already installed. Replace it with {new}? Its saved data and permissions are kept.",
+            ),
+            &[("old", &old), ("new", &new)],
+        ),
+        ok_label: tr("Replace").into(),
+        on_ok: vec![replace],
+        alt: Vec::new(),
+        dont_ask: Some((
+            false,
+            vec![Command::SetConfirmPluginReplace(false)],
+            vec![Vec::new()],
+        )),
+        details: String::new(),
+        details_rows: 0,
+        focus: true,
+        safe: false,
+        cancel_label: String::new(),
+        link: None,
+    });
+    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
 }
 
 #[cfg(feature = "plugins")]
 fn plugin_job_done(
     state: &mut AppState,
     replaced: Option<String>,
-    done: PluginOutcome,
+    done: Result<iron_sheets_core::plugins::Replaced, String>,
 ) -> Result<String, String> {
     let done = done.map_err(|e| install_failed(&mut state.status, &e))?;
     let m = done.manifest;
