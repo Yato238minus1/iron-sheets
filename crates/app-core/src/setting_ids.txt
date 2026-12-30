@@ -31,6 +31,7 @@ setting:Code highlighting
 setting:Complete links and tags while typing
 setting:Confirm before adding a dropped folder
 setting:Confirm before moving to trash
+setting:Confirm before replacing a plugin
 setting:Counted in=days
 setting:Counted in=starts
 setting:Ctrl+E skips hidden view buttons
