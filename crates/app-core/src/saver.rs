@@ -181,6 +181,11 @@ impl Saver {
         tx.send(job).map_err(|e| e.0)
     }
 
+    #[cfg(test)]
+    pub fn die(&mut self) {
+        self.rx = Some(unbounded().1);
+    }
+
     pub fn recv(&self) -> Option<Done> {
         self.rx.as_ref()?.recv().ok()
     }
