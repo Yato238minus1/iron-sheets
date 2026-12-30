@@ -392,3 +392,27 @@ fn save_all_writes_in_the_background_and_a_failure_is_still_told() {
     assert!(state.docs.get(&a).unwrap().is_dirty());
     assert!(state.status.msgs.iter().any(|m| m.error));
 }
+
+#[test]
+fn closing_one_copy_of_an_unsaved_note_closes_that_copy_without_a_question() {
+    for others in [false, true] {
+        let (_d, mut state, [a, b]) = two_notes(false);
+        for p in [&b, &a] {
+            let view = state.tabs.tabs[0].view;
+            state.tabs.push_tab(p.clone(), view, true);
+        }
+        assert_eq!(state.tabs.tabs.len(), 3);
+        typed(&mut state, &a, "new ");
+        if others {
+            super::super::tabs::close_tabs(&mut state.core_mut(), |j| j == 2);
+        } else {
+            let _ = execute(&mut state, &mut TestPlatform, Command::CloseTab(2));
+        }
+        assert!(state.dialogs.current.is_none(), "others: {others}");
+        let open: Vec<_> = state.tabs.tabs.iter().map(|t| t.path.clone()).collect();
+        assert_eq!(open, [a.clone(), b], "others: {others}");
+        assert!(state.docs.get(&a).unwrap().is_dirty());
+        let _ = execute(&mut state, &mut TestPlatform, Command::CloseTab(0));
+        assert!(state.dialogs.current.is_some(), "the last copy asks");
+    }
+}

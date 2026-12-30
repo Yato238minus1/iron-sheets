@@ -598,7 +598,12 @@ impl FindModel {
         } else if self.error().is_some() {
             crate::i18n::tr("bad regex").to_string()
         } else if let Some(n) = self.replaced() {
-            crate::i18n::fill(crate::i18n::tr("{n} replaced"), &[("n", &n.to_string())])
+            let text = if n < MAX_MATCHES {
+                crate::i18n::tr("{n} replaced")
+            } else {
+                crate::i18n::tr("{n} replaced, more remain")
+            };
+            crate::i18n::fill(text, &[("n", &n.to_string())])
         } else if self.matches.is_empty() {
             crate::i18n::tr("No matches").to_string()
         } else {
@@ -1090,6 +1095,16 @@ mod tests {
                 .apply_edit(0..0, "zero ");
             assert!(f.select_current(&mut state, 0));
             assert_eq!(state.tabs.tabs[0].pending_cursor, Some(9..12));
+        }
+
+        #[test]
+        fn replace_all_tells_when_it_stopped_at_the_limit() {
+            let (_d, mut state) = setup(&"a".repeat(MAX_MATCHES + 1));
+            let mut f = model(&state, "a", "b");
+            assert!(f.replace_all(&mut state, 0));
+            settle(&mut f, &state);
+            assert_eq!(f.label(), "200000 replaced, more remain");
+            assert!(text(&state).ends_with("ba"));
         }
 
         #[test]

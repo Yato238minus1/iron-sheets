@@ -755,3 +755,19 @@ fn completion_prefetch_stays_idle_and_opens_wiki_popup_on_first_frame() {
         "tag completion reuses prefetched tags"
     );
 }
+
+#[test]
+fn esc_closes_the_link_popup_and_typing_goes_on() {
+    let (_fx, mut h, p) = setup("T.md", "");
+    h.get_by_role(Role::MultilineTextInput).type_text("[[Id");
+    settle(&mut h);
+    assert!(
+        h.get_all_by_label("Ideas").count() >= 1,
+        "the popup is open"
+    );
+    key(&mut h, Key::Escape);
+    assert_eq!(h.query_all_by_label("Ideas").count(), 0, "Esc closes it");
+    h.event(egui::Event::Text("x".into()));
+    settle(&mut h);
+    assert_eq!(text(&mut h, &p), "[[Idx");
+}

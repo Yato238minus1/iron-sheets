@@ -86,7 +86,8 @@ pub(super) fn close_tabs(state: &mut CoreMut<'_>, pick: impl Fn(usize) -> bool) 
         if state.config.autosave {
             autosave_path_inner(state, &p);
         }
-        if state.docs.get(&p).is_some_and(Doc::is_dirty) {
+        let twice = state.tabs.tabs.iter().filter(|t| t.path == p).count() > 1;
+        if !twice && state.docs.get(&p).is_some_and(Doc::is_dirty) {
             skipped += 1;
         } else {
             do_close(state, j, false);
@@ -179,7 +180,7 @@ pub(super) fn request_close(state: &mut CoreMut<'_>, i: usize) {
     }
     let twice = state.tabs.tabs.iter().filter(|t| t.path == path).count() > 1;
     let gone = state.docs.get(&path).is_some_and(Doc::is_last_copy);
-    if gone && !twice || state.docs.get(&path).is_some_and(Doc::is_dirty) {
+    if !twice && (gone || state.docs.get(&path).is_some_and(Doc::is_dirty)) {
         let question = if gone {
             tr("{name} was deleted on disk. Save it again before closing?")
         } else {
