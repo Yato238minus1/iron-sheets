@@ -840,7 +840,7 @@ fn a_plugin_is_uninstalled_after_a_question_and_its_approval_is_gone() {
         host.plugins()
             .unwrap_or_default()
             .iter()
-            .map(|p| p.id())
+            .map(iron_sheets_app_core::plugins::PluginInfo::id)
             .collect()
     };
     wait(&mut h, "plugins listed", |s| ids(s).len() == 3);
