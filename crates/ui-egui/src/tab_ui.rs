@@ -566,7 +566,8 @@ fn empty_page(ui: &mut egui::Ui, state: &mut AppState) {
     let keyboard_free = !ctx.text_edit_focused()
         && state.dialogs.current.is_none()
         && !state.palette.open
-        && !(state.settings.open && ctx.embed_viewports());
+        && !(state.settings.open && ctx.embed_viewports())
+        && crate::sidebar::files::focused_row(&ctx).is_none();
     if keyboard_free {
         if let Some(text) = typed_text(&ctx) {
             out.push(Command::StartUntitled { text });

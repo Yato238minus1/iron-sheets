@@ -346,6 +346,8 @@ mod tree_reveal;
 mod tree_select;
 #[path = "it/tree_states.rs"]
 mod tree_states;
+#[path = "it/tree_typeahead.rs"]
+mod tree_typeahead;
 #[path = "it/tree_ux.rs"]
 mod tree_ux;
 #[path = "it/typewriter.rs"]

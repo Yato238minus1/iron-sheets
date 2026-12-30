@@ -860,23 +860,27 @@ fn media_text(state: &AppState, p: &std::path::Path) -> Option<String> {
     }
 }
 
+const NOTICE_REST: std::time::Duration = std::time::Duration::from_secs(2);
+
 fn toast(ui: &Ui, state: &mut AppState, out: &mut Vec<Command>) {
-    let Some(n) = &state.notice else { return };
+    let Some(n) = &mut state.notice else { return };
     let now = std::time::Instant::now();
-    if n.until <= now {
+    if n.held.is_none() && n.until <= now {
         state.notice = None;
         return;
     }
     let ctx = ui.ctx();
-    ctx.request_repaint_after(n.until - now);
     let mut clicked = false;
     let r = ui.max_rect();
-    let (pivot, x) = if state.status.current().is_some_and(|m| m.action.is_some()) {
+    let right = n
+        .held
+        .unwrap_or_else(|| state.status.current().is_some_and(|m| m.action.is_some()));
+    let (pivot, x) = if right {
         (egui::Align2::RIGHT_BOTTOM, r.right() - 8.0)
     } else {
         (egui::Align2::LEFT_BOTTOM, r.left() + 8.0)
     };
-    egui::Area::new(egui::Id::NULL.with("notice"))
+    let area = egui::Area::new(egui::Id::NULL.with("notice"))
         .order(egui::Order::Foreground)
         .pivot(pivot)
         .fixed_pos(pos2(x, r.top() - 8.0))
@@ -894,6 +898,20 @@ fn toast(ui: &Ui, state: &mut AppState, out: &mut Vec<Command>) {
                 });
             });
         });
+    let layer = area.response.layer_id;
+    let focused = ctx.memory(egui::Memory::focused);
+    if area.response.contains_pointer()
+        || focused
+            .and_then(|id| ctx.read_response(id))
+            .is_some_and(|r| r.layer_id == layer)
+    {
+        n.held = Some(right);
+    } else {
+        if n.held.take().is_some() {
+            n.until = n.until.max(now + NOTICE_REST);
+        }
+        ctx.request_repaint_after(n.until.saturating_duration_since(now));
+    }
     if clicked && let Some(n) = state.notice.take() {
         state.status.end(|m| m.text == n.text);
     }
