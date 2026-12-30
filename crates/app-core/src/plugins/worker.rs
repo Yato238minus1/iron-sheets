@@ -967,6 +967,7 @@ impl Worker {
     }
 
     fn list(&mut self) {
+        iron_sheets_core::plugins::recover(&self.dir);
         let found = discover(&self.dir);
         self.slots = found
             .iter()

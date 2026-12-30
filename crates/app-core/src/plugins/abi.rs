@@ -15,13 +15,13 @@ pub const MAX_COLS: usize = 64;
 pub const MAX_CELL_TEXT: usize = 8;
 pub const MAX_STATE: usize = 256 << 10;
 pub const MAX_KV_KEYS: usize = 256;
-pub const MAX_ASSET: usize = 1 << 20;
+pub use iron_sheets_core::plugins::MAX_ASSET;
 pub const MAX_SETTINGS: usize = 128;
 pub const MAX_SELECT_OPTIONS: usize = 64;
 pub const MAX_HTTP_REQS: usize = 4;
-pub const MAX_FONT_BYTES: usize = 8 << 20;
+pub use iron_sheets_core::plugins::MAX_FONT_BYTES;
 pub const MAX_TEX_DIM: u32 = 2048;
-pub const MAX_TEX_BYTES: usize = 16 << 20;
+pub use iron_sheets_core::plugins::MAX_TEX_BYTES;
 pub const MAX_THEME_TOKENS: usize = 128;
 
 pub type Span = [usize; 2];

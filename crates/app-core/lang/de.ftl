@@ -134,6 +134,9 @@ failed-reason = fehlgeschlagen: { $reason }
 ignore = Ignorieren
 install-plugin = Plugin installieren …
 install-plugin-2 = Plugin installieren
+installed-plugin-name-but-old-is = Plugin { $name } installiert, aber { $old } ist noch installiert: { $error }
+installing = Wird installiert…
+installing-the-plugin-takes-too-long = Die Installation des Plugins dauert zu lange; sie wird vielleicht noch fertig
 no-native-file-dialog-available-drop = Kein Dateidialog des Systems verfügbar; ziehe plugin.toml oder eine .wasm-Datei ins Fenster
 no-plugins-in-path = Keine Plugins in { $path }
 not-approved = nicht freigegeben
@@ -3072,6 +3075,7 @@ folder-folder = Ordner: { $folder }
 in-folder-folder = Im Ordner: { $folder }
 changed-settings = Geänderte Einstellungen
 the-filter-searches-all-commands = Der Filter durchsucht alle Befehle
+the-installation-stopped-unexpectedly = die Installation wurde unerwartet beendet
 
 quick-search = Schnellsuche...
 show-git = Git anzeigen

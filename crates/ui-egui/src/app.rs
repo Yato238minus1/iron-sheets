@@ -23,37 +23,6 @@ fn is_plugin_drop(path: &std::path::Path) -> bool {
             .is_some_and(|e| e.eq_ignore_ascii_case("wasm"))
 }
 
-#[cfg(feature = "plugins")]
-fn install_dropped_plugin(st: &mut AppState, path: &std::path::Path) {
-    match iron_sheets_core::plugins::install_plugin(path, &st.dirs) {
-        Ok(m) => {
-            if st
-                .modules
-                .get::<iron_sheets_app_core::plugins::PluginHost>(
-                    iron_sheets_app_core::modules::PLUGINS,
-                )
-                .is_some()
-            {
-                st.status
-                    .info(fill(tr("Installed plugin {name}"), &[("name", &m.name)]));
-                st.commands.push(Command::Plugin {
-                    id: Arc::from("@reload"),
-                    arg: String::new(),
-                });
-            } else {
-                st.status.info(fill(
-                    tr("Installed plugin {name}; turn Plugins on in Settings > Plugins"),
-                    &[("name", &m.name)],
-                ));
-            }
-        }
-        Err(e) => {
-            st.status
-                .error(fill(tr("Cannot install plugin: {error}"), &[("error", &e)]));
-        }
-    }
-}
-
 pub struct App {
     pub state: AppState,
     font_missing: crate::sysfont::Missing,
@@ -666,7 +635,7 @@ impl App {
         for p in dropped {
             #[cfg(feature = "plugins")]
             if is_plugin_drop(&p) {
-                install_dropped_plugin(st, &p);
+                crate::settings::start_plugin_job(ctx, &st.dirs, p, None);
                 continue;
             }
             st.commands.push(Command::OpenPath {
@@ -707,6 +676,8 @@ impl App {
 
     fn poll_modules(st: &mut AppState, ctx: &egui::Context) {
         crate::preview::typst::poll(st, ctx);
+        #[cfg(feature = "plugins")]
+        crate::settings::poll_plugin_jobs(st, ctx);
         if iron_sheets_app_core::applink::poll(st) {
             use egui::{UserAttentionType::Informational, ViewportCommand as Cmd};
             for cmd in [Cmd::Focus, Cmd::RequestUserAttention(Informational)] {

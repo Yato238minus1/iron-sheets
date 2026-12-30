@@ -4,6 +4,10 @@ use std::path::{Component, Path, PathBuf};
 
 pub const API: u32 = 1;
 pub const MAX_WASM: u64 = 8 << 20;
+pub const MAX_ASSET: usize = 1 << 20;
+pub const MAX_FONT_BYTES: usize = 8 << 20;
+pub const MAX_TEX_BYTES: usize = 16 << 20;
+pub const MAX_ASSETS_TOTAL: u64 = 64 << 20;
 pub const MANIFEST: &str = "plugin.toml";
 pub const MANIFEST_SECTION: &str = "iron-sheets.manifest";
 
@@ -347,9 +351,41 @@ pub fn parse(dir: &Path, text: &str) -> Result<Manifest, String> {
     Ok(m)
 }
 
-type LoadedPluginSource = (String, Vec<u8>, Manifest, Option<PathBuf>);
+struct Source {
+    text: String,
+    wasm: Vec<u8>,
+    manifest: Manifest,
+    assets: Vec<(String, Vec<u8>)>,
+}
 
-fn read_plugin_source(src: &Path) -> Result<LoadedPluginSource, String> {
+fn read_assets(manifest: &Manifest, src_dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let kinds = [
+        (&manifest.themes, MAX_ASSET),
+        (&manifest.fonts, MAX_FONT_BYTES),
+        (&manifest.textures, MAX_TEX_BYTES),
+    ];
+    let mut assets = Vec::new();
+    let mut total = 0;
+    for (list, max) in kinds {
+        for a in list {
+            let from = src_dir.join(&a.file);
+            if from.is_file() {
+                let bytes = read_capped(&from, &a.file, max as u64)?;
+                total += bytes.len() as u64;
+                if total > MAX_ASSETS_TOTAL {
+                    return Err(format!(
+                        "the plugin's assets are over the {} MB limit",
+                        MAX_ASSETS_TOTAL >> 20
+                    ));
+                }
+                assets.push((a.file.clone(), bytes));
+            }
+        }
+    }
+    Ok(assets)
+}
+
+fn read_plugin_source(src: &Path) -> Result<Source, String> {
     let md = std::fs::metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
     if !md.is_file() {
         return Err(format!("{} is not a file", src.display()));
@@ -368,16 +404,21 @@ fn read_plugin_source(src: &Path) -> Result<LoadedPluginSource, String> {
         let src_dir = src
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf();
-        let wasm_bytes = read_wasm(&src_dir.join(&manifest.wasm), &manifest.wasm)?;
-        Ok((text, wasm_bytes, manifest, Some(src_dir)))
+            .unwrap_or_else(|| Path::new("."));
+        let wasm = read_capped(&src_dir.join(&manifest.wasm), &manifest.wasm, MAX_WASM)?;
+        let assets = read_assets(&manifest, src_dir)?;
+        Ok(Source {
+            text,
+            wasm,
+            manifest,
+            assets,
+        })
     } else if is_wasm {
         let label = src
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("plugin.wasm");
-        let wasm_bytes = read_wasm(src, label)?;
+        let wasm_bytes = read_capped(src, label, MAX_WASM)?;
         let raw = extract_manifest_section(&wasm_bytes)?;
         if raw.len() as u64 > MAX_MANIFEST {
             return Err(format!(
@@ -388,97 +429,188 @@ fn read_plugin_source(src: &Path) -> Result<LoadedPluginSource, String> {
             .map_err(|_| format!("{MANIFEST_SECTION} custom section is not valid UTF-8"))?
             .to_string();
         let manifest = parse_manifest(&text)?;
-        Ok((text, wasm_bytes, manifest, None))
+        Ok(Source {
+            text,
+            wasm: wasm_bytes,
+            manifest,
+            assets: Vec::new(),
+        })
     } else {
         Err(format!("expected {MANIFEST} or a .wasm file"))
     }
 }
 
-fn write_plugin_files(
-    text: &str,
-    wasm_bytes: &[u8],
-    mut manifest: Manifest,
-    asset_src: Option<PathBuf>,
-    dirs: &AppDirs,
-) -> Result<Manifest, String> {
-    let dest = plugins_dir(dirs).join(&manifest.id);
-    std::fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-    let wasm_dest = dest.join(&manifest.wasm);
-    std::fs::write(&wasm_dest, wasm_bytes).map_err(|e| format!("{}: {e}", wasm_dest.display()))?;
-    let manifest_dest = dest.join(MANIFEST);
-    std::fs::write(&manifest_dest, text.as_bytes())
-        .map_err(|e| format!("{}: {e}", manifest_dest.display()))?;
-    if let Some(src_dir) = asset_src {
-        for a in manifest
-            .themes
-            .iter()
-            .chain(&manifest.fonts)
-            .chain(&manifest.textures)
-        {
-            let from = src_dir.join(&a.file);
-            if from.is_file() {
-                let to = dest.join(&a.file);
-                if let Some(parent) = to.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("{}: {e}", parent.display()))?;
-                }
-                std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
-            }
+fn write_plugin_files(source: &Source, dest: &Path) -> Result<Manifest, String> {
+    let write = |path: PathBuf, bytes: &[u8]| {
+        std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    std::fs::create_dir_all(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    write(dest.join(&source.manifest.wasm), &source.wasm)?;
+    write(dest.join(MANIFEST), source.text.as_bytes())?;
+    for (file, bytes) in &source.assets {
+        let to = dest.join(file);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
+        write(to, bytes)?;
     }
-    manifest.dir = dest;
+    let mut manifest = source.manifest.clone();
+    manifest.dir = dest.to_path_buf();
     Ok(manifest)
 }
 
-pub fn install_plugin(src: &Path, dirs: &AppDirs) -> Result<Manifest, String> {
-    let (text, wasm_bytes, manifest, asset_src) = read_plugin_source(src)?;
-    write_plugin_files(&text, &wasm_bytes, manifest, asset_src, dirs)
+const SAVED_DATA: [&str; 2] = ["state.json", "kv.json"];
+
+fn locked<R>(root: &Path, work: impl FnOnce() -> R) -> R {
+    crate::instance::locked(&root.with_file_name("plugins.lock"), work)
 }
 
-pub fn replace_plugin(old_id: &str, src: &Path, dirs: &AppDirs) -> Result<Manifest, String> {
+fn restore_aside(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root.with_file_name("plugins.old")) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let dest = root.join(&name);
+        if name.to_str().is_some_and(valid_id) && dest.symlink_metadata().is_err() {
+            let _ = std::fs::create_dir_all(root);
+            let _ = std::fs::rename(e.path(), dest);
+        } else if name.to_str().is_some_and(|n| n.ends_with(".done")) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+pub fn recover(root: &Path) {
+    locked(root, || restore_aside(root));
+}
+
+pub fn install_plugin(src: &Path, dirs: &AppDirs) -> Result<Manifest, String> {
+    let source = read_plugin_source(src)?;
+    let root = plugins_dir(dirs);
+    locked(&root, || {
+        restore_aside(&root);
+        write_plugin_files(&source, &root.join(&source.manifest.id))
+    })
+}
+
+fn swap_in(
+    source: &Source,
+    root: &Path,
+    trash: &impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<Manifest, String> {
+    let id = &source.manifest.id;
+    let dest = root.join(id);
+    let staging = root.with_file_name("plugins.new").join(id);
+    let old = root.with_file_name("plugins.old");
+    let aside = old.join(id);
+    let at = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    if staging.symlink_metadata().is_ok() {
+        std::fs::remove_dir_all(&staging).map_err(|e| at(&staging, e))?;
+    }
+    let swap = || {
+        let mut manifest = write_plugin_files(source, &staging)?;
+        for file in SAVED_DATA {
+            let from = dest.join(file);
+            match std::fs::copy(&from, staging.join(file)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(at(&from, e)),
+                _ => {}
+            }
+        }
+        std::fs::create_dir_all(root).map_err(|e| at(root, e))?;
+        let replacing = dest.symlink_metadata().is_ok();
+        if replacing {
+            if aside.symlink_metadata().is_ok() {
+                trash(&aside).map_err(|e| at(&aside, e))?;
+            }
+            std::fs::create_dir_all(&old).map_err(|e| at(&old, e))?;
+            std::fs::rename(&dest, &aside).map_err(|e| at(&dest, e))?;
+        }
+        if let Err(e) = std::fs::rename(&staging, &dest) {
+            if replacing {
+                let _ = std::fs::rename(&aside, &dest);
+            }
+            return Err(at(&dest, e));
+        }
+        if replacing {
+            let done = old.join(format!("{id}.done"));
+            let _ = std::fs::remove_dir_all(&done);
+            if std::fs::rename(&aside, &done).is_ok() {
+                let _ = std::fs::remove_dir_all(&done);
+            }
+        }
+        manifest.dir = dest.clone();
+        Ok(manifest)
+    };
+    let result = swap();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    result
+}
+
+#[derive(Debug)]
+pub struct Replaced {
+    pub manifest: Manifest,
+    pub old_left: Option<String>,
+}
+
+fn replace_with(
+    old_id: &str,
+    src: &Path,
+    dirs: &AppDirs,
+    trash: impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<Replaced, String> {
     if !valid_id(old_id) {
         return Err(format!("invalid plugin id \"{old_id}\""));
     }
-    let (text, wasm_bytes, manifest, asset_src) = read_plugin_source(src)?;
+    let source = read_plugin_source(src)?;
     let root = plugins_dir(dirs);
-    let old_dir = root.join(old_id);
-    if old_dir.exists() {
-        std::fs::remove_dir_all(&old_dir)
-            .map_err(|e| format!("cannot remove {}: {e}", old_dir.display()))?;
-    }
-    if manifest.id != old_id {
-        let new_dir = root.join(&manifest.id);
-        if new_dir.exists() {
-            std::fs::remove_dir_all(&new_dir)
-                .map_err(|e| format!("cannot remove {}: {e}", new_dir.display()))?;
+    locked(&root, || {
+        restore_aside(&root);
+        let id = &source.manifest.id;
+        if id != old_id && root.join(id).symlink_metadata().is_ok() {
+            return Err(format!(
+                "a plugin with the id \"{id}\" is already installed; uninstall it first"
+            ));
         }
-    }
-    write_plugin_files(&text, &wasm_bytes, manifest, asset_src, dirs)
+        let manifest = swap_in(&source, &root, &trash)?;
+        let old_dir = root.join(old_id);
+        let old_left = (manifest.id != old_id && old_dir.symlink_metadata().is_ok())
+            .then(|| trash(&old_dir).err())
+            .flatten()
+            .map(|e| e.to_string());
+        Ok(Replaced { manifest, old_left })
+    })
 }
 
-fn read_wasm(path: &Path, label: &str) -> Result<Vec<u8>, String> {
+pub fn replace_plugin(old_id: &str, src: &Path, dirs: &AppDirs) -> Result<Replaced, String> {
+    replace_with(old_id, src, dirs, crate::ops::trash)
+}
+
+fn read_capped(path: &Path, label: &str, max: u64) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let f = std::fs::File::open(path).map_err(|e| format!("{label}: {e}"))?;
     let md = f.metadata().map_err(|e| format!("{label}: {e}"))?;
     if !md.is_file() {
         return Err(format!("{label} is not a file"));
     }
-    if md.len() > MAX_WASM {
+    if md.len() > max {
         return Err(format!(
             "{label} is {} bytes, more than the {} MB limit",
             md.len(),
-            MAX_WASM >> 20
+            max >> 20
         ));
     }
     let mut bytes = Vec::with_capacity(md.len() as usize);
-    f.take(MAX_WASM + 1)
+    f.take(max + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("{label}: {e}"))?;
-    if bytes.len() as u64 > MAX_WASM {
+    if bytes.len() as u64 > max {
         return Err(format!(
             "{label} is {} bytes, more than the {} MB limit",
             bytes.len(),
-            MAX_WASM >> 20
+            max >> 20
         ));
     }
     Ok(bytes)
@@ -1057,7 +1189,7 @@ when_selection = true
 
         let bad_src = src.path().join("bad.wasm");
         std::fs::write(&bad_src, b"not wasm").unwrap();
-        assert!(replace_plugin("word-count", &bad_src, &dirs).is_err());
+        assert!(replace_with("word-count", &bad_src, &dirs, no_trash).is_err());
         assert!(installed.dir.join("stale.txt").is_file());
 
         let new_toml = GOOD
@@ -1068,9 +1200,149 @@ when_selection = true
         let new_src = src.path().join("new.wasm");
         std::fs::write(&new_src, &new_wasm).unwrap();
 
-        let replaced = replace_plugin("word-count", &new_src, &dirs).unwrap();
-        assert_eq!(replaced.id, "word-count-v2");
+        let gone = |old: &Path| std::fs::remove_dir_all(old);
+        let done = replace_with("word-count", &new_src, &dirs, gone).unwrap();
+        assert_eq!(done.manifest.id, "word-count-v2");
         assert!(!installed.dir.exists());
-        assert!(replaced.dir.join("plugin.wasm").is_file());
+        assert!(done.manifest.dir.join("plugin.wasm").is_file());
+    }
+
+    fn toml_source(root: &Path, id: &str, extra: &str) -> PathBuf {
+        let manifest = format!("{}{extra}", GOOD.replace("word-count", id));
+        let d = plugin(root, id, &manifest, None);
+        std::fs::write(d.join("plugin.wasm"), b"\0asm\x01\0\0\0").unwrap();
+        d.join(MANIFEST)
+    }
+
+    const THEME: &str = "\n[[themes]]\nid = \"rose\"\nfile = \"rose.toml\"\n";
+
+    fn installed_with_data(src: &Path, dirs: &AppDirs, id: &str) -> PathBuf {
+        let toml = toml_source(src, id, THEME);
+        std::fs::write(toml.with_file_name("rose.toml"), "rose").unwrap();
+        let dir = install_plugin(&toml, dirs).unwrap().dir;
+        std::fs::write(dir.join("state.json"), "state").unwrap();
+        std::fs::write(dir.join("kv.json"), "kv").unwrap();
+        dir
+    }
+
+    fn intact(dir: &Path) {
+        for (file, want) in [
+            ("state.json", "state"),
+            ("kv.json", "kv"),
+            ("rose.toml", "rose"),
+        ] {
+            let got = std::fs::read_to_string(dir.join(file));
+            assert_eq!(got.ok().as_deref(), Some(want), "{file}");
+        }
+        assert!(dir.join(MANIFEST).is_file() && dir.join("plugin.wasm").is_file());
+    }
+
+    fn no_trash(p: &Path) -> std::io::Result<()> {
+        panic!("trashed {}", p.display())
+    }
+
+    #[test]
+    fn a_newer_build_keeps_the_saved_data() {
+        let (src, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dirs = AppDirs::at(home.path());
+        let dir = installed_with_data(src.path(), &dirs, "a");
+        let new = tempfile::tempdir().unwrap();
+        let toml = toml_source(new.path(), "a", THEME);
+        std::fs::write(toml.with_file_name("rose.toml"), "rose").unwrap();
+        std::fs::write(dir.join("stale.txt"), "old").unwrap();
+        replace_with("a", &toml, &dirs, no_trash).unwrap();
+        intact(&dir);
+        assert!(!dir.join("stale.txt").exists());
+        assert_eq!(discover(&plugins_dir(&dirs)).len(), 1);
+    }
+
+    #[test]
+    fn replacing_from_the_installed_folder_keeps_the_assets() {
+        let (src, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dirs = AppDirs::at(home.path());
+        let dir = installed_with_data(src.path(), &dirs, "a");
+        replace_with("a", &dir.join(MANIFEST), &dirs, no_trash).unwrap();
+        intact(&dir);
+        install_plugin(&dir.join(MANIFEST), &dirs).unwrap();
+        intact(&dir);
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_old_plugin() {
+        let (src, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dirs = AppDirs::at(home.path());
+        let dir = installed_with_data(src.path(), &dirs, "a");
+        std::fs::remove_file(dir.join("kv.json")).unwrap();
+        std::fs::create_dir(dir.join("kv.json")).unwrap();
+        let new = tempfile::tempdir().unwrap();
+        let toml = toml_source(new.path(), "a", "");
+        assert!(replace_with("a", &toml, &dirs, no_trash).is_err());
+        assert!(dir.join("rose.toml").is_file() && dir.join("state.json").is_file());
+        assert!(dir.join("plugin.wasm").is_file() && dir.join("kv.json").is_dir());
+    }
+
+    #[test]
+    fn an_oversized_asset_is_refused_before_anything_changes() {
+        let (src, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dirs = AppDirs::at(home.path());
+        let dir = installed_with_data(src.path(), &dirs, "a");
+        let new = tempfile::tempdir().unwrap();
+        let toml = toml_source(new.path(), "a", THEME);
+        let big = std::fs::File::create(toml.with_file_name("rose.toml")).unwrap();
+        big.set_len((1 << 20) + 1).unwrap();
+        let err = replace_with("a", &toml, &dirs, no_trash).unwrap_err();
+        assert!(err.contains("rose.toml") && err.contains("1 MB"), "{err}");
+        intact(&dir);
+    }
+
+    #[test]
+    fn replacing_one_plugin_never_takes_over_another() {
+        let (src, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dirs = AppDirs::at(home.path());
+        let a = installed_with_data(src.path(), &dirs, "a");
+        let b = installed_with_data(src.path(), &dirs, "b");
+        let new = tempfile::tempdir().unwrap();
+        let toml = toml_source(new.path(), "b", "");
+        let err = replace_with("a", &toml, &dirs, no_trash).unwrap_err();
+        assert!(err.contains("already installed"), "{err}");
+        intact(&a);
+        intact(&b);
+    }
+
+    #[test]
+    fn another_id_is_installed_before_the_old_plugin_goes_to_the_trash() {
+        let (src, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dirs = AppDirs::at(home.path());
+        let a = installed_with_data(src.path(), &dirs, "a");
+        let toml = toml_source(src.path(), "c", "");
+        let c = plugins_dir(&dirs).join("c");
+        let done = replace_with("a", &toml, &dirs, |old| {
+            assert!(old == a && c.join(MANIFEST).is_file());
+            Err(std::io::Error::other("bin is full"))
+        })
+        .unwrap();
+        assert_eq!(done.manifest.dir, c);
+        assert_eq!(done.old_left.as_deref(), Some("bin is full"));
+        intact(&a);
+    }
+
+    #[test]
+    fn an_interrupted_swap_is_undone_and_stale_staging_is_harmless() {
+        let (src, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dirs = AppDirs::at(home.path());
+        let dir = installed_with_data(src.path(), &dirs, "a");
+        let aside = dirs.config.join("plugins.old");
+        let staging = dirs.config.join("plugins.new").join("a");
+        std::fs::create_dir_all(&aside).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("state.json"), "half").unwrap();
+        std::fs::rename(&dir, aside.join("a")).unwrap();
+        std::fs::create_dir_all(aside.join("b.done")).unwrap();
+        recover(&plugins_dir(&dirs));
+        intact(&dir);
+        assert!(!plugins_dir(&dirs).join("b.done").exists());
+        replace_with("a", &dir.join(MANIFEST), &dirs, no_trash).unwrap();
+        intact(&dir);
+        assert!(!staging.exists() && !aside.join("a").exists());
     }
 }

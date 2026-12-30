@@ -778,14 +778,11 @@ fn settings_install_button_and_drag_drop_install() {
     h.input_mut()
         .dropped_files
         .push(std::sync::Arc::new(TestDroppedFile(wasm_path)));
-    settle(&mut h);
-    assert!(
-        st(&mut h)
-            .status
+    wait(&mut h, "install told", |s| {
+        s.status
             .current()
-            .is_some_and(|m| !m.error && m.text == "Installed plugin Hello"),
-        "statusbar shows install confirmation"
-    );
+            .is_some_and(|m| !m.error && m.text == "Installed plugin Hello")
+    });
     wait(&mut h, "dropped plugin listed", |s| {
         s.modules
             .get::<PluginHost>(PLUGINS)
@@ -799,13 +796,53 @@ fn settings_install_button_and_drag_drop_install() {
     h.input_mut()
         .dropped_files
         .push(std::sync::Arc::new(TestDroppedFile(bad_path)));
-    settle(&mut h);
-    assert!(
-        st(&mut h)
-            .status
+    wait(&mut h, "install error told", |s| {
+        s.status
             .current()
-            .is_some_and(|m| m.error && m.text.starts_with("Cannot install plugin:")),
-        "statusbar shows install error"
+            .is_some_and(|m| m.error && m.text.starts_with("Cannot install plugin:"))
+    });
+}
+
+#[test]
+fn a_replace_that_ends_with_settings_closed_is_told_and_reloads() {
+    let fx = Fx::new();
+    let dir = iron_sheets_core::plugins::plugins_dir(&fx.dirs()).join("hello");
+    std::fs::create_dir_all(&dir).expect("plugin dir");
+    std::fs::write(
+        dir.join("plugin.toml"),
+        "id = \"hello\"\nname = \"Hello\"\napi = 1\n",
+    )
+    .expect("manifest");
+    write_wasm(&dir, &hello());
+    let src = fx.dir.path().join("hi.wasm");
+    let manifest = "id = \"hi\"\nname = \"Hi\"\napi = 1\n";
+    std::fs::write(&src, wasm_with_manifest(&hello(), manifest)).expect("write source");
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.module_plugins = true;
+    let on = iron_sheets_core::config::PluginGrant {
+        enabled: true,
+        ..Default::default()
+    };
+    o.config.plugins.insert("hello".into(), on);
+    let mut h = harness(o);
+    let listed = |s: &AppState, id: &str| {
+        let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+        host.plugins()
+            .is_some_and(|l| l.len() == 1 && l[0].id() == id)
+    };
+    wait(&mut h, "old one listed", |s| listed(s, "hello"));
+    let dirs = st(&mut h).dirs.clone();
+    let ctx = h.ctx.clone();
+    iron_sheets::settings::start_plugin_job(&ctx, &dirs, src, Some("hello".into()));
+    assert!(!st(&mut h).settings.open);
+    wait(&mut h, "new one listed", |s| listed(s, "hi"));
+    assert!(!dir.exists());
+    let s = st(&mut h);
+    assert!(!s.config.plugins.contains_key("hello"));
+    assert!(
+        s.status
+            .current()
+            .is_some_and(|m| !m.error && m.text == "Replaced plugin hello with Hi")
     );
 }
 
