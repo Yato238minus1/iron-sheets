@@ -88,11 +88,30 @@ pub fn load_text_bounded(path: &Path, max_bytes: u64) -> Result<LoadedText, Boun
     load_text_from_file_bounded(file, &meta, max_bytes)
 }
 
+pub fn load_text_capped(path: &Path, max_bytes: u64) -> Result<LoadedText, BoundedLoadError> {
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    let bytes = read_capped(file, &meta, max_bytes)?;
+    Ok(decode(bytes, meta.modified().ok()))
+}
+
 pub fn load_text_from_file_bounded(
     file: File,
     meta: &std::fs::Metadata,
     max_bytes: u64,
 ) -> Result<LoadedText, BoundedLoadError> {
+    let buf = read_capped(file, meta, max_bytes)?;
+    if memchr::memchr(0, &buf[..buf.len().min(BINARY_SNIFF_BYTES)]).is_some() {
+        return Err(BoundedLoadError::Binary);
+    }
+    Ok(decode(buf, meta.modified().ok()))
+}
+
+fn read_capped(
+    file: File,
+    meta: &std::fs::Metadata,
+    max_bytes: u64,
+) -> Result<Vec<u8>, BoundedLoadError> {
     if meta.is_dir() {
         return Err(BoundedLoadError::Io(io::Error::from(
             io::ErrorKind::IsADirectory,
@@ -105,7 +124,6 @@ pub fn load_text_from_file_bounded(
             limit: max_bytes,
         });
     }
-    let mtime = meta.modified().ok();
     let mut buf = Vec::with_capacity(initial_capacity(len));
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)?;
@@ -115,10 +133,7 @@ pub fn load_text_from_file_bounded(
             limit: max_bytes,
         });
     }
-    if memchr::memchr(0, &buf[..buf.len().min(BINARY_SNIFF_BYTES)]).is_some() {
-        return Err(BoundedLoadError::Binary);
-    }
-    Ok(decode(buf, mtime))
+    Ok(buf)
 }
 
 pub(crate) fn decode(mut bytes: Vec<u8>, mtime: Option<SystemTime>) -> LoadedText {

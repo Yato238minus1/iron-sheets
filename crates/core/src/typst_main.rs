@@ -94,7 +94,8 @@ pub fn find_main_in(index: &RwLock<Index>, opened: &Path) -> Option<PathBuf> {
     let mut files: Vec<TypFile> = paths
         .into_iter()
         .filter_map(|(path, root)| {
-            let text = crate::textio::load_text(&path).ok()?.text;
+            let max = crate::index::MAX_NOTE_BYTES;
+            let text = crate::textio::load_text_bounded(&path, max).ok()?.text;
             Some(TypFile { path, root, text })
         })
         .collect();
@@ -111,6 +112,31 @@ mod tests {
             root: PathBuf::from("/w"),
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn a_huge_file_is_not_read_to_find_the_main_file() {
+        let t = tempfile::tempdir().unwrap();
+        let main = t.path().join("main.typ");
+        let opened = t.path().join("a.typ");
+        std::fs::write(&main, "#include \"a.typ\"\n").unwrap();
+        std::fs::write(&opened, "x").unwrap();
+        let mut ix = Index::new();
+        ix.set_roots(vec![t.path().to_path_buf()]);
+        for p in [&main, &opened] {
+            let rel = p.file_name().unwrap().to_string_lossy().into_owned();
+            let note = crate::index::NoteData {
+                mtime_ms: 1,
+                size: 1,
+                scan: Default::default(),
+            };
+            ix.insert(p.clone(), 0, rel, FileKind::Typst, Some(note));
+        }
+        let ix = RwLock::new(ix);
+        assert_eq!(find_main_in(&ix, &opened).as_deref(), Some(main.as_path()));
+        let file = std::fs::OpenOptions::new().write(true).open(&main).unwrap();
+        file.set_len(crate::index::MAX_NOTE_BYTES + 1).unwrap();
+        assert_eq!(find_main_in(&ix, &opened), None);
     }
 
     #[test]

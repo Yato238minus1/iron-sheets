@@ -167,7 +167,10 @@ fn run(job: Job) -> Reply {
         Job::Parse(p, None) => {
             let s = file_stamp(&p);
             let d = (s != 0)
-                .then(|| iron_sheets_core::textio::load_text(&p).ok())
+                .then(|| {
+                    let max = iron_sheets_core::index::MAX_NOTE_BYTES;
+                    iron_sheets_core::textio::load_text_bounded(&p, max).ok()
+                })
                 .flatten()
                 .map(|t| parse_for(&p, &t.text));
             Reply::Parsed(p, s, d)
@@ -548,6 +551,23 @@ mod tests {
         );
         assert_eq!(parse_target("Note#^abc").part, Part::Block("abc".into()));
         assert_eq!(parse_target("Note#").part, Part::Whole);
+    }
+
+    #[test]
+    fn a_huge_embedded_note_is_not_read() {
+        let t = tempfile::tempdir().unwrap();
+        let note = t.path().join("huge.md");
+        std::fs::write(&note, "# title\n").unwrap();
+        let parsed = || {
+            matches!(
+                run(Job::Parse(note.clone(), None)),
+                Reply::Parsed(_, _, Some(_))
+            )
+        };
+        assert!(parsed());
+        let file = std::fs::OpenOptions::new().write(true).open(&note).unwrap();
+        file.set_len(64 * 1024 * 1024).unwrap();
+        assert!(!parsed());
     }
 
     #[test]

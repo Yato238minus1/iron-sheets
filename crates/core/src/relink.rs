@@ -577,7 +577,7 @@ fn rewrite_file_with(
             "read-only file",
         ));
     }
-    let l = textio::load_text(&path)?;
+    let l = textio::load_text_bounded(&path, crate::index::MAX_NOTE_BYTES)?;
     if l.lossy {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1175,6 +1175,17 @@ mod tests {
             b"\xEF\xBB\xBFa [[new]]\r\nb\r\n"
         );
         assert_eq!(done().unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn rewrite_file_refuses_a_note_that_grew_huge() {
+        let t = tempfile::tempdir().unwrap();
+        let (n, plan) = renamed(t.path(), b"[[old]]\n");
+        let file = std::fs::OpenOptions::new().write(true).open(&n).unwrap();
+        file.set_len(crate::index::MAX_NOTE_BYTES + 1).unwrap();
+        drop(file);
+        let e = rewrite_file(&n, &plan).map(|r| r.links).unwrap_err();
+        assert_eq!(e.to_string(), "file is too large to open");
     }
 
     #[test]
