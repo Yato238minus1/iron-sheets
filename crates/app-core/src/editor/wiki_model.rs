@@ -30,6 +30,7 @@ const FLAG_DUP: u8 = 2;
 const FLAG_HAS_FILE: u8 = 4;
 const FLAG_DIR: u8 = 8;
 const FLAG_TWIN: u8 = 16;
+const FLAG_ALIAS: u8 = 32;
 
 struct Cand {
     label: String,
@@ -44,6 +45,10 @@ impl Cand {
         self.flags & FLAG_DIR != 0
     }
 
+    fn is_alias(&self) -> bool {
+        self.flags & FLAG_ALIAS != 0
+    }
+
     fn insert_target(&self) -> String {
         if self.is_dir() {
             return format!("{}/", self.rel.replace('\\', "/"));
@@ -55,6 +60,9 @@ impl Cand {
             (true, true, true) => self.rel.replace('\\', "/"),
             (true, true, false) => strip_rel_note_ext(&self.rel),
             (true, false, _) => self.rel.replace('\\', "/"),
+            _ if self.is_alias() => FileKind::note_stem(Path::new(&*self.rel))
+                .unwrap_or_default()
+                .into_owned(),
             _ => self.label.clone(),
         }
     }
@@ -67,11 +75,16 @@ impl Cand {
             .replace('\\', "/");
         Item {
             label: self.label.clone(),
-            dim: dir,
+            dim: if self.is_alias() {
+                strip_rel_note_ext(&self.rel)
+            } else {
+                dir
+            },
             insert: self.insert_target(),
             rel: Some((self.root, self.rel.clone())),
             dir: self.is_dir(),
             twin: self.flags & FLAG_TWIN != 0,
+            alias: self.is_alias(),
         }
     }
 }
@@ -141,6 +154,47 @@ fn fold_label(s: &str) -> String {
 }
 
 type Raw = (Arc<str>, Option<String>, u16);
+
+type RawAlias = (String, u16, String);
+
+fn alias_snapshot(ix: &Index) -> Vec<RawAlias> {
+    let bad = |a: &str| a.trim().is_empty() || a.contains(['|', '[', ']', '\n']);
+    ix.notes()
+        .filter(|n| !n.aliases.is_empty())
+        .flat_map(|n| {
+            let writable = n.aliases.iter().filter(move |a| !bad(a));
+            writable.map(|a| (n.rel.clone(), n.root, a.clone()))
+        })
+        .collect()
+}
+
+fn with_aliases(mut out: CandIndex, aliases: Vec<RawAlias>) -> CandIndex {
+    if aliases.is_empty() {
+        return out;
+    }
+    let wanted: FxHashSet<(u16, &str)> = aliases.iter().map(|a| (a.1, a.0.as_str())).collect();
+    let notes: rustc_hash::FxHashMap<(u16, Arc<str>), u8> = out
+        .cands
+        .iter()
+        .filter(|c| c.flags & FLAG_NOTE != 0 && wanted.contains(&(c.root, &*c.rel)))
+        .map(|c| ((c.root, c.rel.clone()), c.flags & !FLAG_TWIN))
+        .collect();
+    for (rel, root, label) in aliases {
+        let Some(((_, rel), flags)) = notes.get_key_value(&(root, Arc::from(rel))) else {
+            continue;
+        };
+        let label_folded = fold_label(&label);
+        out.masks.push(char_mask(&label_folded));
+        out.cands.push(Cand {
+            label,
+            label_folded,
+            rel: rel.clone(),
+            root,
+            flags: flags | FLAG_ALIAS,
+        });
+    }
+    out
+}
 
 fn snapshot(ix: &Index) -> Vec<Raw> {
     let mut out = Vec::with_capacity(ix.file_count() + ix.len());
@@ -228,7 +282,9 @@ impl Folder {
         let pick = |hit: &dyn Fn(&Cand, &str) -> bool| -> Vec<&'a Cand> {
             ix.cands
                 .iter()
-                .filter(|c| hit(c, c.rel.rfind(['/', '\\']).map_or("", |i| &c.rel[..i])))
+                .filter(|c| {
+                    !c.is_alias() && hit(c, c.rel.rfind(['/', '\\']).map_or("", |i| &c.rel[..i]))
+                })
                 .collect()
         };
         let direct = pick(&|c, dir| {
@@ -481,7 +537,7 @@ fn same_folded(a: &str, b: &str) -> bool {
 fn top_items(ix: &CandIndex) -> Vec<Item> {
     ix.cands
         .iter()
-        .filter(|c| !c.is_dir())
+        .filter(|c| !c.is_dir() && !c.is_alias())
         .take(LIMIT)
         .map(Cand::to_item)
         .collect()
@@ -500,10 +556,9 @@ fn prefix_items(ix: &CandIndex, query: &str) -> Vec<Item> {
     if q_key.is_empty() {
         return Vec::new();
     }
-    let start = ix
-        .cands
-        .partition_point(|c| sort_key_cmp(c, &q_key).is_lt());
-    ix.cands[start..]
+    let sorted = &ix.cands[..ix.cands.partition_point(|c| !c.is_alias())];
+    let start = sorted.partition_point(|c| sort_key_cmp(c, &q_key).is_lt());
+    sorted[start..]
         .iter()
         .take_while(|c| {
             if c.label_folded.is_ascii() && c.label.trim().len() == c.label.len() {
@@ -562,10 +617,13 @@ fn narrow(ix: &CandIndex, base: Option<&Pool>, ql: &[char]) -> Pool {
 fn rank_items<'a>(cands: impl Iterator<Item = &'a Cand>, query: &str) -> Vec<Item> {
     let q = fold_label(query.trim());
     let shown = cands.filter(|c| !c.is_dir() || c.label_folded.contains(&q));
-    fuzzy_rank_scores(query, shown.map(|c| (c, c.label.as_str())), LIMIT)
-        .into_iter()
-        .map(|(c, _)| c.to_item())
-        .collect()
+    let mut found = fuzzy_rank_scores(query, shown.map(|c| (c, c.label.as_str())), LIMIT);
+    if found.iter().any(|(c, _)| c.is_alias()) {
+        found.sort_by_key(|(c, _)| c.is_alias() || c.label_folded != q);
+        let mut listed = FxHashSet::default();
+        found.retain(|(c, _)| listed.insert((c.root, &*c.rel)));
+    }
+    found.into_iter().map(|(c, _)| c.to_item()).collect()
 }
 
 struct Request {
@@ -614,7 +672,7 @@ fn spawn_worker() -> Option<Worker> {
                     let key = (g.generation(), g.file_count());
                     let tags = (req.want_tags && cached_tags_gen != Some(key.0))
                         .then(|| (key.0, g.all_tags()));
-                    (snapshot(&g), key, tags)
+                    ((snapshot(&g), alias_snapshot(&g)), key, tags)
                 };
                 if let Some((tg, t)) = tags {
                     cached_tags_gen = Some(tg);
@@ -625,7 +683,7 @@ fn spawn_worker() -> Option<Worker> {
                 {
                     tags_out = Some((tg, cached_tags.clone()));
                 }
-                let built = Arc::new(build_cands(raw));
+                let built = Arc::new(with_aliases(build_cands(raw.0), raw.1));
                 let top = top_items(&built);
                 cached_key = Some(key);
                 cached_cands = built.clone();
@@ -754,6 +812,7 @@ pub struct Item {
     rel: Option<(u16, Arc<str>)>,
     dir: bool,
     twin: bool,
+    alias: bool,
 }
 
 impl Item {
@@ -765,6 +824,7 @@ impl Item {
             rel: None,
             dir: false,
             twin: false,
+            alias: false,
         }
     }
 }
@@ -970,7 +1030,7 @@ impl WikiModel {
         self.gen_key = Some(key);
         self.ranked_for = None;
         self.pool_stack.clear();
-        self.cands = Arc::new(build_cands(snapshot(ix)));
+        self.cands = Arc::new(with_aliases(build_cands(snapshot(ix)), alias_snapshot(ix)));
         self.top_items = top_items(&self.cands);
     }
 
@@ -1242,6 +1302,12 @@ impl WikiModel {
         }
     }
 
+    fn drop_md_aliases(&mut self) {
+        if self.ctx.is_some_and(|c| c.md.is_some()) {
+            self.items.retain(|i| !i.alias);
+        }
+    }
+
     fn apply_items(
         &mut self,
         key: RankKey,
@@ -1256,6 +1322,7 @@ impl WikiModel {
         self.ranked_query.clear();
         self.ranked_query.push_str(query);
         self.items = items;
+        self.drop_md_aliases();
         let kept = picked.and_then(|p| self.items.iter().position(|i| i.insert == p));
         self.chosen = kept.is_some();
         self.sel = kept.unwrap_or(0);
@@ -1459,13 +1526,15 @@ impl WikiModel {
         } else if let Some(c) =
             wikilink_context(text, cursor).filter(|_| !self.in_code(text, cursor))
         {
+            let line = &text[text[..cursor].rfind('\n').map_or(0, |i| i + 1)..];
+            let row = line.trim_start().starts_with('|');
             (
                 Ctx {
                     start: c.start,
                     end: cursor,
                     tag: false,
                     soft: false,
-                    suffix: "",
+                    suffix: if row { "\\|" } else { "|" },
                     rest_follows: false,
                     md: None,
                 },
@@ -1630,6 +1699,7 @@ impl WikiModel {
             None => self.rank_items(ix, note, tag, query, from),
         }
         self.ranked_folder = folder;
+        self.drop_md_aliases();
         if let Some(i) = picked.and_then(|p| self.items.iter().position(|i| i.insert == p)) {
             self.sel = i;
             self.chosen = true;
@@ -1648,6 +1718,7 @@ impl WikiModel {
                         rel: None,
                         dir: false,
                         twin: false,
+                        alias: false,
                     });
                 }
             }
@@ -1691,6 +1762,7 @@ impl WikiModel {
                             rel: None,
                             dir: false,
                             twin: false,
+                            alias: false,
                         });
                     }
                 }
@@ -1793,6 +1865,10 @@ impl WikiModel {
         }
         let mut insert = self.wiki_insert(item);
         if !ctx.rest_follows {
+            if item.alias {
+                insert.push_str(ctx.suffix);
+                insert.push_str(&item.label);
+            }
             insert.push_str("]]");
         }
         let at = ctx.start + insert.len();
@@ -2193,6 +2269,35 @@ mod tests {
         assert_eq!(m.selected(), 2);
         update(&mut m, &state, "[[R", 3);
         assert_eq!(m.selected(), 0, "new query resets the selection");
+    }
+
+    #[test]
+    fn an_alias_is_offered_and_inserts_the_note_with_it() {
+        let (_d, state) = state_with(&[
+            ("a/Real.md", "---\naliases: [Nick, Twin, 'bad]one']\n---\n"),
+            ("b/Real.md", "x\n"),
+            ("Solo.md", "---\naliases: [Other, Solo too]\n---\n"),
+            ("Twin.md", "x\n"),
+        ]);
+        let mut m = WikiModel::default();
+        let accepted = |m: &mut WikiModel, text: &str| {
+            update(m, &state, text, text.len());
+            m.accept(0).expect("edit").apply(text)
+        };
+        assert_eq!(accepted(&mut m, "[[nick"), "[[a/Real|Nick]]");
+        assert_eq!(accepted(&mut m, "[[other"), "[[Solo|Other]]");
+        assert_eq!(accepted(&mut m, "| [[other"), "| [[Solo\\|Other]]");
+        assert_eq!(accepted(&mut m, "[[twin"), "[[Twin]]", "the name first");
+        update(&mut m, &state, "[[solo", 6);
+        assert_eq!(labels(&m), ["Solo"], "name and alias match: one row");
+        update(&mut m, &state, "[[nick", 6);
+        assert_eq!(m.items()[0].dim, "a/Real");
+        update(&mut m, &state, "[[bad", 5);
+        assert!(!labels(&m).contains(&"bad]one"));
+        update(&mut m, &state, "[x](nick", 8);
+        assert!(!labels(&m).contains(&"Nick"), "a path has no alias");
+        update(&mut m, &state, "[[", 2);
+        assert!(!labels(&m).contains(&"Nick"), "{:?}", labels(&m));
     }
 
     #[test]

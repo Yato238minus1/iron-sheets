@@ -201,7 +201,13 @@ impl CandOpts {
     }
 }
 
-fn snapshot(ix: &Index, opts: &CandOpts) -> Vec<RawCand> {
+struct RawAlias {
+    path: PathBuf,
+    rel: String,
+    alias: String,
+}
+
+fn snapshot(ix: &Index, opts: &CandOpts) -> (Vec<RawCand>, Vec<RawAlias>) {
     let hidden = ExcludeSet::new(&opts.hide);
     let prefix = root_prefixes(ix.roots(), &opts.labels);
     let with_root = |root: u16, rel: &str| match prefix.get(root as usize) {
@@ -252,7 +258,19 @@ fn snapshot(ix: &Index, opts: &CandOpts) -> Vec<RawCand> {
             }
         }
     }
-    cands
+    let aliases = ix
+        .notes()
+        .filter(|n| !n.aliases.is_empty() && !hidden.matches_within(&n.rel))
+        .flat_map(|n| {
+            let rel = with_root(n.root, &n.rel);
+            n.aliases.iter().map(move |a| RawAlias {
+                path: n.path.clone(),
+                rel: rel.clone(),
+                alias: a.clone(),
+            })
+        })
+        .collect();
+    (cands, aliases)
 }
 
 fn subseq(q: &[char], hay: &[char]) -> bool {
@@ -455,6 +473,7 @@ struct Job {
 #[derive(Default)]
 struct Ranker {
     cands: Vec<Cand>,
+    alias_notes: Vec<String>,
     key: Option<u64>,
     pool: Vec<u32>,
     pool_q: Vec<char>,
@@ -463,8 +482,22 @@ struct Ranker {
 }
 
 impl Ranker {
-    fn load(&mut self, raw: Vec<RawCand>, key: u64) {
+    fn load(&mut self, (raw, aliases): (Vec<RawCand>, Vec<RawAlias>), key: u64) {
         self.cands = raw.into_iter().map(Cand::from).collect();
+        self.alias_notes = aliases
+            .into_iter()
+            .map(|a| {
+                self.cands.push(Cand::from(RawCand {
+                    path: a.path,
+                    stem: a.alias.clone(),
+                    rel: a.alias,
+                    note: true,
+                }));
+                let last = self.cands.len() - 1;
+                self.cands[last].name_off = 0;
+                a.rel
+            })
+            .collect();
         self.key = Some(key);
         self.pool_q.clear();
     }
@@ -519,20 +552,37 @@ impl Ranker {
         let mut rows = Vec::new();
         let mut scores = Vec::new();
         let nq = NameQuery::new(qt);
-        for (c, m) in fuzzy_rank_words(
+        let alias_from = self.cands.len() - self.alias_notes.len();
+        let aliased = !self.alias_notes.is_empty();
+        let mut listed = rustc_hash::FxHashSet::default();
+        for (i, m) in fuzzy_rank_words(
             qt,
-            self.pool
-                .iter()
-                .map(|&i| &self.cands[i as usize])
-                .map(|c| (c, c.rel.as_str(), nq.bonus(&c.stem_words))),
-            LIMIT,
+            self.pool.iter().map(|&i| {
+                let c = &self.cands[i as usize];
+                let mut bonus = nq.bonus(&c.stem_words);
+                if i as usize >= alias_from {
+                    bonus = (bonus - 500).max(0);
+                }
+                (i as usize, c.rel.as_str(), bonus)
+            }),
+            if aliased { 2 * LIMIT } else { LIMIT },
         ) {
-            let (kind, hint) = if c.note {
-                (RowKind::File(c.path.clone()), "")
+            let c = &self.cands[i];
+            if aliased && !listed.insert(c.path.as_path()) {
+                continue;
+            }
+            rows.push(if let Some(a) = i.checked_sub(alias_from) {
+                let note = &self.alias_notes[a];
+                let kind = RowKind::File(c.path.clone());
+                match_row(kind, note, name_off(note), &[], &c.rel)
             } else {
-                (RowKind::Folder(c.path.clone()), tr("Folder"))
-            };
-            rows.push(match_row(kind, &c.rel, c.name_off, &m.positions, hint));
+                let (kind, hint) = if c.note {
+                    (RowKind::File(c.path.clone()), "")
+                } else {
+                    (RowKind::Folder(c.path.clone()), tr("Folder"))
+                };
+                match_row(kind, &c.rel, c.name_off, &m.positions, hint)
+            });
             scores.push(m.score);
         }
         let outside: Vec<(&Row, String)> = job
@@ -2447,6 +2497,40 @@ mod tests {
     fn query(m: &mut PaletteModel, state: &AppState, q: &str) {
         m.query = q.into();
         m.refresh(state);
+    }
+
+    #[test]
+    fn a_note_is_found_by_its_alias_and_listed_once() {
+        let (_d, mut state) = state_with(&[
+            (
+                "sub/Real.md",
+                "---\naliases: [Nick Name, Real notes, Zeta]\n---\n",
+            ),
+            ("Zeta.md", "x\n"),
+        ]);
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        query(&mut m, &state, "nick name");
+        assert_eq!(first_file(&m), Some(state.vault_path("sub/Real.md")));
+        let row = &m.rows()[0];
+        assert_eq!(
+            (&*row.name, &*row.dir, &*row.hint),
+            ("Real.md", "sub", "Nick Name")
+        );
+        assert_eq!(m.rows().len(), 1, "no Create row");
+        query(&mut m, &state, "real");
+        assert_eq!(names(&m), ["Real.md"], "name and alias match: one row");
+        query(&mut m, &state, "zeta");
+        assert_eq!(names(&m), ["Zeta.md", "Real.md"], "the name ranks first");
+        query(&mut m, &state, "nick name");
+        m.activate(0, false, &mut state);
+        assert!(
+            state.commands.iter().any(
+                |c| matches!(c, Command::OpenPath { path, .. } if *path == state.vault_path("sub/Real.md"))
+            ),
+            "{:?}",
+            state.commands
+        );
     }
 
     #[test]
