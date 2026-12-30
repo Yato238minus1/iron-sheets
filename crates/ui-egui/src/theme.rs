@@ -940,6 +940,14 @@ pub fn name_field(resp: &egui::Response, name: &str) {
         .accesskit_node_builder(resp.id, |b| b.set_label(name));
 }
 
+pub fn active_row(row: &egui::Response, input: Option<egui::Id>) {
+    if let Some(id) = input.filter(|&id| row.ctx.memory(|m| m.has_focus(id))) {
+        row.ctx.accesskit_node_builder(id, |b| {
+            b.set_active_descendant(row.id.accesskit_id());
+        });
+    }
+}
+
 pub fn tip_label(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
     ui.set_max_width(ui.spacing().tooltip_width);
     ui.label(text)

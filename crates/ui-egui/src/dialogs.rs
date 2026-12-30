@@ -727,11 +727,13 @@ fn prompt(
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                     for &i in &dir_shown[range] {
                         let (name, path) = &dirs[i];
-                        if ui
-                            .selectable_label(i == *dir_sel, name.as_str())
-                            .on_hover_text(path.display().to_string())
-                            .clicked()
-                        {
+                        let r = ui.selectable_label(i == *dir_sel, name.as_str());
+                        if i == *dir_sel {
+                            let typing = ui.memory(egui::Memory::focused);
+                            let typing = typing.filter(|&f| f == name_id || f == filter_id);
+                            crate::theme::active_row(&r, typing);
+                        }
+                        if r.on_hover_text(path.display().to_string()).clicked() {
                             *dir_sel = i;
                         }
                     }

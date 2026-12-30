@@ -144,7 +144,11 @@ pub fn run(state: &mut AppState, op: DockOp) {
         }
         op => {
             if let Some(tab) = dock.layout.focused_tab() {
-                dock.act(state, tab, op);
+                if matches!(op, DockOp::FocusStep { .. }) {
+                    dock.ask(tab, op);
+                } else {
+                    dock.act(state, tab, op);
+                }
             }
         }
     });
@@ -428,21 +432,11 @@ impl Dock {
             DockOp::To(area) => Some(Place::Area(area)),
             DockOp::NewWindow => Some(Place::NewWindow),
             DockOp::MoveStep { forward } => self.layout.step(from, forward).map(last),
-            DockOp::FocusStep { forward } => {
-                if let Some(g) = self.layout.step(from, forward) {
-                    self.layout.focus(g);
-                    if let Some(t) = self.layout.focused_tab() {
-                        self.arrived(state, &[t]);
-                        self.take_focus = Some(t);
-                    }
-                }
-                None
-            }
             DockOp::AnotherTree => {
                 self.another_tree(state, Some(tab));
                 None
             }
-            DockOp::ToggleRight | DockOp::Reset => None,
+            DockOp::FocusStep { .. } | DockOp::ToggleRight | DockOp::Reset => None,
         };
         if let Some(place) = place {
             let to = match op {
@@ -455,6 +449,42 @@ impl Dock {
                     "Nothing to move: the tab is alone in its pane or already there",
                 ));
             }
+        }
+    }
+
+    fn focus_step(&mut self, ctx: &Context, state: &mut AppState, forward: bool) {
+        if state.settings.open || state.palette.open || state.dialogs.current.is_some() {
+            return;
+        }
+        let here = ctx.memory(egui::Memory::focused);
+        let here = here.and_then(|id| ctx.read_response(id));
+        let here = here.and_then(|r| {
+            let (at, vid) = (r.rect.center(), ctx.viewport_id());
+            let mut groups = self.frames.groups.iter();
+            groups.find(|g| g.viewport == vid && g.rect.contains(at))
+        });
+        let from = here.map(|g| g.group);
+        let Some(mut to) = from.or_else(|| self.layout.focused().map(|(_, g)| g.id)) else {
+            return;
+        };
+        for _ in 0..self.layout.groups().len() {
+            let Some(next) = self.layout.step(to, forward) else {
+                return;
+            };
+            to = next;
+            let visible = match self.layout.group(to).map(|(a, _)| a) {
+                Some(Area::Left) => state.config.sidebar_visible,
+                Some(Area::Right) => state.config.right_sidebar_visible,
+                _ => true,
+            };
+            if visible {
+                break;
+            }
+        }
+        self.layout.focus(to);
+        if let Some(t) = self.layout.focused_tab() {
+            self.arrived(state, &[t]);
+            self.move_focus(ctx, state, t);
         }
     }
 
@@ -548,6 +578,11 @@ impl Dock {
         if let Some(vid) = vid.filter(|_| !ctx.embed_viewports()) {
             ctx.send_viewport_cmd_to(vid, egui::ViewportCommand::Focus);
         }
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
         if let Some(v) = SidebarView::from_tab_id(tab) {
             (state.sidebar_view, self.side_view) = (v, Some(v));
             state.focus_sidebar = true;
@@ -879,7 +914,10 @@ impl Dock {
         let asks = std::mem::take(&mut self.asks);
         let acted = !asks.is_empty() || self.clicked.is_some() || !self.closing.is_empty();
         for (tab, op) in asks {
-            self.act(state, tab, op);
+            match op {
+                DockOp::FocusStep { forward } => self.focus_step(ctx, state, forward),
+                op => self.act(state, tab, op),
+            }
         }
         if let Some(tab) = self.clicked.take() {
             self.layout.show(tab);

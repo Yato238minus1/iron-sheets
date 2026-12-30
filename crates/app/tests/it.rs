@@ -1,5 +1,7 @@
 mod common;
 
+#[path = "it/a11y.rs"]
+mod a11y;
 #[path = "it/alt_keys.rs"]
 mod alt_keys;
 #[path = "it/anim2.rs"]
