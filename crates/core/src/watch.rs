@@ -149,6 +149,7 @@ struct Engine {
     first: Option<Instant>,
     last: Option<Instant>,
     rel_scratch: String,
+    new_roots: bool,
     #[cfg(target_os = "linux")]
     watched: FxHashSet<PathBuf>,
     #[cfg(target_os = "linux")]
@@ -171,6 +172,7 @@ impl Engine {
             first: None,
             last: None,
             rel_scratch: String::new(),
+            new_roots: true,
             #[cfg(target_os = "linux")]
             watched: FxHashSet::default(),
             #[cfg(target_os = "linux")]
@@ -206,6 +208,7 @@ impl Engine {
     fn apply_single_cmd(&mut self, cmd: WatchCmd) -> bool {
         match cmd {
             WatchCmd::SetRoots(roots) => {
+                self.new_roots |= roots.iter().any(|r| !self.roots.contains(r));
                 self.roots = roots;
                 self.prune_pending();
                 true
@@ -720,6 +723,7 @@ fn run_loop(
     on_events: impl Fn(Vec<FsEvent>),
     registered: Arc<AtomicBool>,
     limit: Arc<AtomicBool>,
+    now_watched: Arc<AtomicBool>,
 ) {
     let mut engine = Engine::new(inner, roots, excludes);
     if !engine.sync_watches(&cmd_rx, &ev_rx, &on_events) {
@@ -735,6 +739,10 @@ fn run_loop(
     }
 
     'outer: loop {
+        if std::mem::take(&mut engine.new_roots) {
+            now_watched.store(true, Ordering::Release);
+            on_events(Vec::new());
+        }
         let hit = engine.limit_hit();
         if limit.swap(hit, Ordering::Relaxed) != hit {
             on_events(Vec::new());
@@ -810,6 +818,7 @@ fn run_loop(
 }
 
 pub struct Watcher {
+    now_watched: Arc<AtomicBool>,
     cmd_tx: Sender<WatchCmd>,
     registered: Arc<AtomicBool>,
     limit: Arc<AtomicBool>,
@@ -839,15 +848,26 @@ impl Watcher {
         let flag = registered.clone();
         let limit = Arc::new(AtomicBool::new(false));
         let limit_flag = limit.clone();
+        let now_watched = Arc::new(AtomicBool::new(false));
+        let watched_flag = now_watched.clone();
         std::thread::Builder::new()
             .name("iron-sheets-watch".into())
             .spawn(move || {
                 run_loop(
-                    inner, init_roots, excludes, cmd_rx, ev_rx, on_events, flag, limit_flag,
+                    inner,
+                    init_roots,
+                    excludes,
+                    cmd_rx,
+                    ev_rx,
+                    on_events,
+                    flag,
+                    limit_flag,
+                    watched_flag,
                 );
             })
             .ok()?;
         Some(Watcher {
+            now_watched,
             cmd_tx,
             registered,
             limit,
@@ -856,6 +876,10 @@ impl Watcher {
 
     pub fn registered(&self) -> bool {
         self.registered.load(Ordering::Acquire)
+    }
+
+    pub fn take_now_watched(&self) -> bool {
+        self.now_watched.swap(false, Ordering::AcqRel)
     }
 
     pub fn limit_hit(&self) -> bool {
@@ -908,6 +932,37 @@ mod tests {
             all.extend(v);
         }
         all
+    }
+
+    #[test]
+    fn watching_new_roots_is_told_once_and_removing_one_is_not() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (a, b) = (a.path().to_path_buf(), b.path().to_path_buf());
+        let (tx, rx) = mpsc::channel();
+        let Some(mut w) = Watcher::new(std::slice::from_ref(&a), move |e| {
+            let _ = tx.send(e);
+        }) else {
+            return;
+        };
+        let told = |w: &Watcher| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < end {
+                let _ = rx.recv_timeout(Duration::from_millis(20));
+                if w.take_now_watched() {
+                    return true;
+                }
+            }
+            false
+        };
+        assert!(told(&w), "at the start");
+        assert!(w.registered() && !w.take_now_watched());
+        w.set_roots(&[a.clone(), b]);
+        assert!(told(&w), "a folder was added");
+        w.set_roots(std::slice::from_ref(&a));
+        let note = a.join("n.md");
+        std::fs::write(&note, "x").unwrap();
+        assert!(wait_for(&rx, |e| *e == FsEvent::Changed(note.clone()), 20));
+        assert!(!w.take_now_watched(), "a folder was removed");
     }
 
     #[test]
@@ -1363,6 +1418,7 @@ mod tests {
                 move |evs| {
                     let _ = out_tx.send(evs);
                 },
+                Default::default(),
                 Default::default(),
                 Default::default(),
             );

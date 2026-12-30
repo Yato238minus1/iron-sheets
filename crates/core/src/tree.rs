@@ -2097,19 +2097,28 @@ impl TreeModel {
         }
         let cached: Vec<PathBuf> = self.children.keys().cloned().collect();
         for dir in cached {
-            if self.is_dir_visible_expanded(&dir) {
-                self.enqueue(dir, LoadPriority::Low, None);
-            } else {
+            if !self.is_dir_visible_expanded(&dir) {
                 self.children.remove(&dir);
                 self.dir_meta.remove(&dir);
                 self.dirty = true;
             }
         }
-        let in_flight: Vec<PathBuf> = self.loading.keys().cloned().collect();
-        for dir in in_flight {
-            if self.is_dir_visible_expanded(&dir) {
-                self.enqueue(dir, LoadPriority::Low, None);
-            }
+        self.recheck_shown();
+    }
+
+    pub fn recheck_shown(&mut self) {
+        if self.async_loader.is_none() {
+            return;
+        }
+        let known = self.children.keys().chain(self.loading.keys());
+        let mut shown: Vec<PathBuf> = known
+            .filter(|d| self.is_dir_visible_expanded(d))
+            .cloned()
+            .collect();
+        shown.sort();
+        shown.dedup();
+        for dir in shown {
+            self.enqueue(dir, LoadPriority::Low, None);
         }
     }
 

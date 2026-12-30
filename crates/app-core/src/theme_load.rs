@@ -249,7 +249,10 @@ fn rewatch<U>(st: &mut AppState<U>) {
         st.config.snippets.clone(),
         st.waker.clone(),
     );
-    live.watcher = Watcher::new(&roots, move |_| {
+    live.watcher = Watcher::new(&roots, move |evs| {
+        if evs.is_empty() {
+            return;
+        }
         let _ = tx.send(Loaded {
             auto: true,
             ..load(&dirs, &theme_id, &ids)

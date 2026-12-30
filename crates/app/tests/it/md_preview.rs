@@ -1437,12 +1437,6 @@ fn emoji_are_drawn_in_colour_in_tree_tab_editor_and_preview() {
     let mut h = harness(fx.opts(vec![fx.notes()]));
     h.ctx
         .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
-    wait_until(&mut h, "files watched", |h| {
-        let watcher = &h.state_mut().app().state.watcher;
-        watcher
-            .as_ref()
-            .is_some_and(iron_sheets_core::watch::Watcher::registered)
-    });
     let p = write(
         &fx,
         "\u{1F680} Launch.md",

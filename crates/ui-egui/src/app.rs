@@ -217,6 +217,9 @@ impl App {
     }
 
     pub fn handle_fs(state: &mut AppState, evs: Vec<FsEvent>) {
+        if evs.is_empty() {
+            return;
+        }
         state.modules.on_fs_event(&evs);
         #[cfg(feature = "typst")]
         state.ui.typst_preview.fs_changed();
@@ -551,6 +554,11 @@ impl App {
         crate::sidebar::trees::poll(st);
         while let Ok(evs) = st.fs_rx.try_recv() {
             Self::handle_fs(st, evs);
+        }
+        if (st.watcher.as_ref()).is_some_and(iron_sheets_core::watch::Watcher::take_now_watched) {
+            st.tree.recheck_shown();
+            st.docs.verify_all();
+            st.indexer.rescan_if_begun();
         }
         let stale = st.docs.prefetch.take_stale();
         if !stale.is_empty() {

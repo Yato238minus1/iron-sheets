@@ -969,6 +969,7 @@ struct Shared {
     pending: AtomicUsize,
     scans_pending: AtomicUsize,
     partial: AtomicBool,
+    began: AtomicBool,
 }
 
 impl Shared {
@@ -1060,6 +1061,7 @@ impl Indexer {
             pending: AtomicUsize::new(1),
             scans_pending: AtomicUsize::new(1),
             partial: AtomicBool::new(false),
+            began: AtomicBool::new(false),
         });
         let (tx, rx) = unbounded();
         let (start, start_rx) = bounded(1);
@@ -1171,6 +1173,12 @@ impl Indexer {
 
     pub fn rescan(&self) {
         self.send(Cmd::Rescan, true);
+    }
+
+    pub fn rescan_if_begun(&self) {
+        if self.shared.began.load(Ordering::SeqCst) {
+            self.rescan();
+        }
     }
 
     pub fn file_changed(&self, path: PathBuf) {
@@ -2289,6 +2297,7 @@ impl Worker {
     }
 
     fn full_scan(&mut self, force_persist: bool) -> Option<PathBuf> {
+        self.shared.began.store(true, Ordering::SeqCst);
         let t0 = Instant::now();
         let (pool, shared, notify, excludes) = (
             self.pool.clone(),
@@ -3682,6 +3691,7 @@ mod tests {
             pending: AtomicUsize::new(0),
             scans_pending: AtomicUsize::new(1),
             partial: AtomicBool::new(false),
+            began: AtomicBool::new(false),
         });
         let hits = AtomicUsize::new(0);
         let notify = || {
@@ -3707,6 +3717,7 @@ mod tests {
             pending: AtomicUsize::new(0),
             scans_pending: AtomicUsize::new(1),
             partial: AtomicBool::new(false),
+            began: AtomicBool::new(false),
         });
         let p2 = Progress::with_floor(
             &shared2,
