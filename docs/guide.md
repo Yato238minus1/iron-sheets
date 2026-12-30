@@ -262,7 +262,7 @@ the file has a workspace part; keys it cannot use are listed in the status bar. 
 
 ### Accessibility
 
-all controls and list rows carry accessible names, roles and selection state (AccessKit); the file tree and lists work with the keyboard; focus is visible; text colours meet WCAG AA contrast in dark, light and high-contrast themes (checked by a test); state is never shown by colour alone. The editor exposes to a screen reader only the text of the lines in view (and the selection within them), for every note: there is no whole-note text node and no SetValue, so a screen reader reads a note by scrolling it. Until slice S8 notes up to 500 KB kept egui's `TextEdit` while a screen reader was connected, which exposed the whole note; that editor is gone.
+all controls and list rows carry accessible names, roles and selection state (AccessKit); the file tree and lists work with the keyboard; focus is visible; text colours meet WCAG AA contrast in dark, light and high-contrast themes (checked by a test); state is never shown by colour alone. While you type in a list's text field (command palette, quick open, completion popups in the editor, search results, the folder list of the new-note and move dialogs, the Git branch and stash lists), the arrow keys move the selection and the screen reader announces the selected row. The editor exposes to a screen reader only the text of the lines in view (and the selection within them), for every note: there is no whole-note text node and no SetValue, so a screen reader reads a note by scrolling it. Until slice S8 notes up to 500 KB kept egui's `TextEdit` while a screen reader was connected, which exposed the whole note; that editor is gone.
 
 ## Themes, professional mode, new-tab page
 

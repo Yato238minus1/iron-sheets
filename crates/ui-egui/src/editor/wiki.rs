@@ -234,6 +234,9 @@ impl Wiki {
                                 job.append(&dim, 0.0, egui::TextFormat::simple(f.clone(), weak));
                             }
                             let r = ui.selectable_label(i == sel, job);
+                            if i == sel {
+                                crate::theme::active_row(&r, ui.memory(egui::Memory::focused));
+                            }
                             if i == sel && moved {
                                 r.scroll_to_me(None);
                             }

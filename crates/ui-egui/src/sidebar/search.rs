@@ -132,7 +132,7 @@ impl SearchPanel {
         if row_step != 0 {
             self.step(row_step);
         }
-        let (clicked, row_had_focus) = self.results(ui, n);
+        let (clicked, row_had_focus) = self.results(ui, n, input_id);
         let left = ui.memory(|m| m.focused().is_some()) || ui.input(|i| i.pointer.any_pressed());
         let waits = self.keyboard_on_row && self.model.selected().is_none() && !left;
         self.keyboard_on_row = row_had_focus || waits || self.pending_focus_row.is_some();
@@ -292,7 +292,12 @@ impl SearchPanel {
         (step, enter, cleared)
     }
 
-    fn results(&mut self, ui: &mut egui::Ui, n: usize) -> (Option<(usize, bool)>, bool) {
+    fn results(
+        &mut self,
+        ui: &mut egui::Ui,
+        n: usize,
+        input_id: egui::Id,
+    ) -> (Option<(usize, bool)>, bool) {
         let mut area = egui::ScrollArea::vertical()
             .id_salt("search_results")
             .auto_shrink(false);
@@ -330,6 +335,9 @@ impl SearchPanel {
                     });
                 }
                 paint_row(ui, model, rows[i], rect, &resp, sel == Some(i));
+                if sel == Some(i) {
+                    crate::theme::active_row(&resp, Some(input_id));
+                }
                 if resp.clicked() || resp.middle_clicked() {
                     clicked = Some((
                         i,

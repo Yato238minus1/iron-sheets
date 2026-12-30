@@ -583,7 +583,11 @@ impl D2Ide {
                             if !it.detail.is_empty() {
                                 job.append(&it.detail, 12.0, font(weak));
                             }
-                            if ui.selectable_label(i == sel, job).clicked() {
+                            let r = ui.selectable_label(i == sel, job);
+                            if i == sel {
+                                crate::theme::active_row(&r, ui.memory(egui::Memory::focused));
+                            }
+                            if r.clicked() {
                                 clicked = Some(i);
                             }
                         }

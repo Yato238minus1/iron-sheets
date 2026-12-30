@@ -261,8 +261,16 @@ impl Palette {
                         let (rect, resp) = ui
                             .allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
                         resp.widget_info(|| {
-                            WidgetInfo::selected(egui::Role::Button, true, i == sel, &row.name)
+                            WidgetInfo::selected(
+                                egui::Role::ListBoxOption,
+                                true,
+                                i == sel,
+                                &row.name,
+                            )
                         });
+                        if i == sel {
+                            crate::theme::active_row(&resp, Some(r.id));
+                        }
                         crate::theme::focus_ring(ui, rect, &resp);
                         if i == sel {
                             ui.painter().rect_filled(

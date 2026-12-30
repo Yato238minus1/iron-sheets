@@ -321,6 +321,9 @@ fn show_picker(p: &mut Picker, ctx: &egui::Context, state: &mut AppState) -> boo
                 resp.widget_info(|| {
                     WidgetInfo::selected(egui::Role::Button, true, i == sel, &label)
                 });
+                if i == sel {
+                    crate::theme::active_row(&resp, Some(r.id));
+                }
                 crate::theme::focus_ring(ui, rect, &resp);
                 if i == sel {
                     ui.painter()
@@ -791,6 +794,9 @@ fn show_stashes(d: &mut Stashes, ctx: &egui::Context, state: &mut AppState) -> b
                     }
                 };
                 let (rect, resp) = list_row(ui, i == sel, &label);
+                if i == sel {
+                    crate::theme::active_row(&resp, Some(r.id));
+                }
                 let kind = if i == sel {
                     crate::theme::RowKind::Active
                 } else {
