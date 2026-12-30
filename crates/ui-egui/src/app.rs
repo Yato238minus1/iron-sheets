@@ -700,6 +700,8 @@ impl App {
         }
         #[cfg(feature = "office")]
         st.ui.sheets.poll(&st.docs, &mut st.tabs, &mut st.status);
+        #[cfg(all(windows, feature = "office", feature = "pdf-view"))]
+        st.ui.office_exact.prune(&st.tabs);
         if st.modules.any() {
             iron_sheets_app_core::vlinks::feed(st);
             let doc = st

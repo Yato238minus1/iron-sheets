@@ -3317,3 +3317,11 @@ the-file-or-its-folder-does = die Datei oder ihr Ordner existiert nicht (mehr)
 no-permission = keine Berechtigung
 read-only-file = schreibgeschützt
 the-disk-is-full = der Datenträger ist voll
+
+## crates/ui-egui/src/office_exact.rs
+
+exact-view = Exakte Ansicht
+program-could-not-show-the-file = { $program } konnte die Datei nicht anzeigen: { $error }
+program-is-preparing-the-pages = { $program } bereitet die Seiten vor...
+shows-the-pages-as-program-prints = Zeigt die Seiten so, wie { $program } sie druckt; { $program } muss installiert sein
+this-file-was-downloaded-from-the = Diese Datei wurde aus dem Internet geladen. Wenn du ihr vertraust, lass sie zuerst in ihren Windows-Eigenschaften zu

@@ -350,6 +350,8 @@ pub struct EguiUi {
     pub to_math: crate::to_math::ToMath,
     #[cfg(feature = "office")]
     pub sheets: crate::sheet_view::Sheets,
+    #[cfg(all(windows, feature = "office", feature = "pdf-view"))]
+    pub office_exact: crate::office_exact::ExactViews,
     #[cfg(feature = "pdf-view")]
     pub pdf_preview: crate::pdf::PdfPreview,
     pub dock: crate::dock::Dock,

@@ -38,6 +38,8 @@ pub mod kanban;
 pub mod keys_egui;
 pub mod menu;
 pub mod newtab;
+#[cfg(all(windows, feature = "office", feature = "pdf-view"))]
+pub mod office_exact;
 pub mod os_clip;
 pub mod os_drag;
 pub mod palette;

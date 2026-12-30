@@ -290,6 +290,13 @@ Measured 2026-12-23 (`cargo test -p iron-sheets --features office --profile perf
 copying all 3.2 million cells takes 63 ms on the UI thread (27 MB of text). A document of 20 000 paragraphs converts in 48 ms.
 Binary size (release, Linux x86-64): 82 094 248 bytes without, 82 940 520 with `office` (+0.8 MiB).
 
+Exact view (Windows, `pdf-view`; `crates/ui-egui/src/office_exact.rs`): a worker copies the file to a temporary folder, and the script
+`office_exact.ps1` lets the installed Office export the copy as PDF through COM automation; the bytes go to the PDF viewer and the
+folder is removed. One export at a time, macros disabled (`AutomationSecurity`), 2 minutes at most; a cancelled one runs to its end so that Office closes itself; after a failure only the Office
+process this export started is ended, and only while it has no window. Limits: Excel shows printed pages, not the grid; quitting
+during an export can leave the temporary copy behind. Measured 2026-12-30 on tiny files: Word 3.9 to 8.9 s, Excel 2.8 to 5.6 s,
+PowerPoint 1.9 to 7.5 s, nearly all of it the start of the program.
+
 Without it: these files are plain other files and open externally
 
 ### `webview`
