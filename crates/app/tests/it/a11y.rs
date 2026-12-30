@@ -1,5 +1,7 @@
 use crate::common::*;
-use egui::accesskit::Role;
+use egui::accesskit::{
+    Action, ActionData, ActionRequest, Role, TextPosition, TextSelection, TreeId,
+};
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -59,4 +61,114 @@ fn completion_popup_selection_is_announced_from_the_editor() {
     assert_eq!(focused(&h).1.trim(), "Ideas");
     press(&mut h, Modifiers::NONE, Key::Enter);
     assert_eq!(focused(&h).0, Role::MultilineTextInput);
+}
+
+fn editor_doc(h: &mut H, name: &str) -> (String, std::ops::Range<usize>) {
+    let state = &mut h.state_mut().app().state;
+    let tab = state.tabs.active_tab().expect("tab");
+    let sel = tab.sel.primary();
+    let range = sel.anchor..sel.head;
+    let path = tab.path.clone();
+    assert!(path.ends_with(name));
+    (state.docs.get(&path).expect("doc").text.clone(), range)
+}
+
+fn runs(h: &H) -> Vec<(egui::accesskit::NodeId, String)> {
+    h.get_by_role(Role::MultilineTextInput)
+        .accesskit_node()
+        .children()
+        .filter(|n| n.role() == Role::TextRun)
+        .map(|n| (n.locate().0, n.value().unwrap_or_default()))
+        .collect()
+}
+
+fn ask(h: &mut H, action: Action, target: egui::accesskit::NodeId, data: Option<ActionData>) {
+    h.input_mut()
+        .events
+        .push(egui::Event::AccessKitActionRequest(ActionRequest {
+            action,
+            target_tree: TreeId::ROOT,
+            target_node: target,
+            data,
+        }));
+    settle(h);
+}
+
+fn select(
+    h: &mut H,
+    anchor: (egui::accesskit::NodeId, usize),
+    focus: (egui::accesskit::NodeId, usize),
+) {
+    let editor = h
+        .get_by_role(Role::MultilineTextInput)
+        .accesskit_node()
+        .locate()
+        .0;
+    let at = |(node, character_index)| TextPosition {
+        node,
+        character_index,
+    };
+    let data = ActionData::SetTextSelection(TextSelection {
+        anchor: at(anchor),
+        focus: at(focus),
+    });
+    ask(h, Action::SetTextSelection, editor, Some(data));
+}
+
+#[test]
+fn a_screen_reader_can_move_the_caret_and_select() {
+    let fx = Fx::new();
+    let long = "word ".repeat(80);
+    let text = format!("# Üb\n\n{long}\nlast line\n");
+    let mut h = open(&fx, "S.md", &text);
+    let r = runs(&h);
+    let last = r
+        .iter()
+        .find(|(_, v)| v == "last line\n")
+        .expect("last run")
+        .0;
+    let wrapped = r
+        .iter()
+        .filter(|(_, v)| v.starts_with("word"))
+        .nth(1)
+        .expect("wrapped")
+        .0;
+
+    select(&mut h, (last, 0), (last, 4));
+    let (t, sel) = editor_doc(&mut h, "S.md");
+    assert_eq!(&t[sel], "last");
+
+    let before = editor_doc(&mut h, "S.md").1;
+    select(&mut h, (last, 500), (last, 500));
+    select(&mut h, (egui::accesskit::NodeId(7), 0), (last, 0));
+    assert_eq!(editor_doc(&mut h, "S.md").1, before);
+
+    let row = r
+        .iter()
+        .find(|(id, _)| *id == wrapped)
+        .expect("row")
+        .1
+        .clone();
+    select(&mut h, (wrapped, 0), (wrapped, 4));
+    let (t, sel) = editor_doc(&mut h, "S.md");
+    assert!(sel.start > t.find("word").expect("first word"), "{sel:?}");
+    assert!(row.starts_with(&t[sel]));
+}
+
+#[test]
+fn a_screen_reader_can_scroll_a_text_run_into_view() {
+    let fx = Fx::new();
+    let text: String = (0..300).map(|i| format!("line {i}\n")).collect();
+    let mut h = open(&fx, "L.txt", &text);
+    let offset = |h: &mut H| {
+        let state = &mut h.state_mut().app().state;
+        state.tabs.active_tab().expect("tab").editor_scroll.offset
+    };
+    let caret = editor_doc(&mut h, "L.txt").1;
+    for _ in 0..2 {
+        let below = runs(&h).pop().expect("runs").0;
+        ask(&mut h, Action::ScrollIntoView, below, None);
+    }
+    assert!(offset(&mut h) > 0.0);
+    assert_eq!(editor_doc(&mut h, "L.txt").1, caret);
 }

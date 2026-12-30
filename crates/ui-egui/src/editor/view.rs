@@ -729,6 +729,7 @@ fn accessible(
     };
     let p = sel.primary();
     let range = CCursorRange::two(chars(p.anchor), chars(p.head));
+    ui.data_mut(|d| d.insert_temp(access_map_id(id), (first.start, galley.clone())));
     let to_screen =
         egui::emath::TSTransform::from_translation(canvas.origin.to_vec2() + egui::Vec2::Y * y);
     egui::text_selection::accesskit_text::update_accesskit_for_text_widget(
@@ -738,6 +739,88 @@ fn accessible(
         to_screen,
         &galley,
     );
+}
+
+fn access_map_id(id: egui::Id) -> egui::Id {
+    id.with("access_map")
+}
+
+fn access_byte(
+    id: egui::Id,
+    start: usize,
+    galley: &Galley,
+    at: egui::accesskit::TextPosition,
+) -> Option<usize> {
+    const RUN: usize = 255;
+    let mut before = 0;
+    for (row_index, row) in galley.rows.iter().enumerate() {
+        let total = row.char_count_including_newline().0;
+        for chunk in 0..total.div_ceil(RUN).max(1) {
+            if id.with(row_index).with(chunk).accesskit_id() == at.node {
+                let fits = at.character_index <= total.saturating_sub(chunk * RUN).min(RUN);
+                let c = before + chunk * RUN + at.character_index;
+                return fits.then(|| start + byte_of(galley.text(), c));
+            }
+        }
+        before += total;
+    }
+    None
+}
+
+fn take_access(p: &Pass<'_>) -> Vec<Input> {
+    use egui::accesskit::{Action, ActionData, TreeId};
+    let (ui, id) = (p.ui, p.env.id);
+    let asked: Vec<_> = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::AccessKitActionRequest(r)
+                    if r.target_tree == TreeId::ROOT
+                        && matches!(
+                            r.action,
+                            Action::SetTextSelection | Action::ScrollIntoView
+                        ) =>
+                {
+                    Some(r.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    });
+    if asked.is_empty() {
+        return Vec::new();
+    }
+    let map = ui.data(|d| d.get_temp::<(usize, Arc<Galley>)>(access_map_id(id)));
+    let Some((start, galley)) = map else {
+        return Vec::new();
+    };
+    let shown = p.doc.text.get(start..start + galley.text().len());
+    if shown != Some(galley.text()) {
+        return Vec::new();
+    }
+    let byte = |at| access_byte(id, start, &galley, at);
+    let mut out = Vec::new();
+    for r in asked {
+        match (r.action, r.data) {
+            (Action::SetTextSelection, Some(ActionData::SetTextSelection(s)))
+                if r.target_node == id.accesskit_id() =>
+            {
+                if let (Some(a), Some(b)) = (byte(s.anchor), byte(s.focus)) {
+                    ui.memory_mut(|m| m.request_focus(id));
+                    out.push(Input::Select(a, b));
+                }
+            }
+            (Action::ScrollIntoView, _) => {
+                let at = byte(egui::accesskit::TextPosition {
+                    node: r.target_node,
+                    character_index: 0,
+                });
+                out.extend(at.map(Input::Show));
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 pub fn access_builds_id() -> egui::Id {
@@ -1235,6 +1318,8 @@ enum Input {
     UndoCaret,
     Collapse,
     Break,
+    Select(usize, usize),
+    Show(usize),
 }
 
 fn take_input(
@@ -1767,6 +1852,7 @@ struct Typed {
     known: Option<(usize, usize)>,
     applied: Vec<Transaction>,
     moved: bool,
+    show: Option<usize>,
     deferred: Vec<Input>,
     enter: Option<(usize, bool, Sel)>,
     leave: Option<bool>,
@@ -2265,7 +2351,8 @@ pub(super) fn show_tab(
     tab.editor_scroll = scroll;
     let pointer_sel = p.new_sel.is_some();
     take_pointer_sel(ui, doc, tab, p.new_sel.take());
-    tab.editor_scroll.touched |= typed.moved || typed.edited() || pointer_sel;
+    tab.editor_scroll.touched |=
+        typed.moved || typed.show.is_some() || typed.edited() || pointer_sel;
     let caret_moved = pending.is_some()
         || typed.moved
         || typed.edited()
@@ -2550,7 +2637,8 @@ fn run_input(p: &mut Pass<'_>, jumped: bool) -> Typed {
         p.entry.view.deferred.push(run.1);
     }
     out.has_focus = ui.memory(|m| m.has_focus(id));
-    let middle = take_middle(p, out.has_focus);
+    let mut middle = take_middle(p, out.has_focus);
+    let access = take_access(p);
     if jumped {
         let own = |pos: Pos2| {
             Canvas {
@@ -2562,16 +2650,16 @@ fn run_input(p: &mut Pass<'_>, jumped: bool) -> Typed {
             .cursor_at(pos)
             .is_some()
         };
-        let keep = if out.has_focus {
-            take_input(ui, id, env.keymap, markdown, own_esc, &own)
-        } else {
-            middle
-        };
+        let mut keep = access;
+        keep.append(&mut middle);
+        if out.has_focus {
+            keep.extend(take_input(ui, id, env.keymap, markdown, own_esc, &own));
+        }
         if !keep.is_empty() {
             p.entry.view.deferred.extend(keep);
             ui.ctx().request_repaint();
         }
-    } else if out.has_focus || !middle.is_empty() {
+    } else if out.has_focus || !middle.is_empty() || !access.is_empty() {
         let mut inputs = std::mem::take(&mut p.entry.view.deferred);
         let own = |pos: Pos2| {
             Canvas {
@@ -2583,12 +2671,11 @@ fn run_input(p: &mut Pass<'_>, jumped: bool) -> Typed {
             .cursor_at(pos)
             .is_some()
         };
-        let taken = if out.has_focus {
-            take_input(ui, id, env.keymap, markdown, own_esc, &own)
-        } else {
-            middle
-        };
-        inputs.extend(taken);
+        inputs.extend(access);
+        inputs.append(&mut middle);
+        if out.has_focus {
+            inputs.extend(take_input(ui, id, env.keymap, markdown, own_esc, &own));
+        }
         run_queue(p, &mut out, inputs, in_cell0);
     }
     if out.edited() {
@@ -2802,6 +2889,26 @@ fn run_queue(p: &mut Pass<'_>, out: &mut Typed, inputs: Vec<Input>, in_cell0: bo
                 Composition::preedit(p.composition, p.sel.primary_range().start, &text, active);
             }
             Input::Preedit(..) => {}
+            Input::Show(at) => out.show = Some(at),
+            Input::Select(anchor, head) => {
+                let outside = |b| p.range.as_ref().is_some_and(|r| b < r.start || b > r.end);
+                let hidden = |b| {
+                    p.entry.live.as_ref().is_some_and(|l| {
+                        l.table_at(&p.doc.text, b).is_some() && l.grid_cell(b).is_none()
+                    })
+                };
+                if p.composition.is_some()
+                    || [anchor, head].into_iter().any(|b| outside(b) || hidden(b))
+                {
+                    continue;
+                }
+                *p.sel = Selections::new(vec![Sel::new(anchor, head)], 0);
+                p.entry.view.pref = None;
+                p.entry.view.gesture = None;
+                p.entry.view.caret_undo.clear();
+                p.doc.close_history_group();
+                out.moved = true;
+            }
             Input::ImeOff => *p.composition = None,
             Input::Do(a) => {
                 p.entry.view.caret_undo.clear();
@@ -3395,7 +3502,7 @@ fn lay_out(
             entry.view.show_x = Some(x);
         }
     }
-    let caret = |entry: &Cached| {
+    let caret = |entry: &Cached, head: usize| {
         (Canvas {
             live: entry.live.as_ref(),
             lines: &entry.lines,
@@ -3405,8 +3512,10 @@ fn lay_out(
         .caret_rect_at(head, entry.view.prefer_next(head))
     };
     let now = ui.input(|i| i.time);
-    if (edited || moved || env.switched_on) && pending.is_none() {
-        if let Some(r) = caret(entry) {
+    let shown = typed.show;
+    if (edited || moved || shown.is_some() || env.switched_on) && pending.is_none() {
+        let head = shown.unwrap_or(head);
+        if let Some(r) = caret(entry, head) {
             let max_y = entry.lines.content_height() + env.end_pad - view.h;
             let (y, x) = reveal_with(
                 r,
@@ -3436,7 +3545,7 @@ fn lay_out(
                 view.y = y;
                 scroll.follow = None;
                 let _ = refocus(entry, ui, &view, kind, style, code_hl, decos);
-                if typewriter && let Some(r2) = caret(entry) {
+                if typewriter && let Some(r2) = caret(entry, head) {
                     let max_y = entry.lines.content_height() + env.end_pad - view.h;
                     view.y = typewriter_y(r2, view.h, tw_height, max_y);
                 }
@@ -3453,7 +3562,7 @@ fn lay_out(
         && typewriter
         && pending.is_none()
         && (view_y - g.at).abs() <= 1.5
-        && let Some(r) = caret(entry)
+        && let Some(r) = caret(entry, head)
     {
         let max_y = entry.lines.content_height() + env.end_pad - view.h;
         let t = ((now - g.start) / GLIDE_SECONDS).clamp(0.0, 1.0) as f32;
@@ -4126,6 +4235,7 @@ fn paint(
             } else {
                 n.add_action(egui::accesskit::Action::ReplaceSelectedText);
             }
+            n.add_action(egui::accesskit::Action::SetTextSelection);
         })
         .is_some()
     {
