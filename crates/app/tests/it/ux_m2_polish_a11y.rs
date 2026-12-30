@@ -143,6 +143,7 @@ fn statusbar_dots_conflict_outlines_and_error_tooltip() {
         line: None,
     });
     settle(&mut h);
+    wait_background_idle(&mut h);
     assert!(h.query_by_label("Saved").is_some());
 
     {
@@ -152,6 +153,7 @@ fn statusbar_dots_conflict_outlines_and_error_tooltip() {
     }
     st(&mut h).status.error("Very long status error message describing an actionable storage failure condition for verification");
     settle(&mut h);
+    wait_background_idle(&mut h);
 
     assert!(h.query_by_label("Unsaved").is_some());
     assert!(h.query_by_label("Reload").is_some());

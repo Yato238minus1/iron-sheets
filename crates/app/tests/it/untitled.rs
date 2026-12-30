@@ -397,8 +397,14 @@ fn save_as_never_overwrites_and_reports_the_clash() {
     key_with(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
     assert!(dialog_is_save_prompt(&mut h), "Ctrl+Shift+S is Save as");
     let before = std::fs::read_to_string(fx.notes().join("Welcome.md")).expect("read");
+    wait_background_idle(&mut h);
     h.get_by_label("Save").click();
-    settle(&mut h);
+    wait_until(&mut h, "the clash reported", |h| {
+        st(h)
+            .status
+            .current()
+            .is_some_and(|m| m.error && m.text.contains("already exists"))
+    });
     assert_eq!(
         std::fs::read_to_string(fx.notes().join("Welcome.md")).expect("read"),
         before
@@ -407,11 +413,6 @@ fn save_as_never_overwrites_and_reports_the_clash() {
     assert!(
         s.tabs.is_untitled(s.tabs.active_path().expect("active")),
         "the note stays untitled"
-    );
-    assert!(
-        s.status
-            .current()
-            .is_some_and(|m| m.error && m.text.contains("already exists"))
     );
 }
 
@@ -646,16 +647,19 @@ fn closing_an_untitled_note_with_save_saves_then_closes_it() {
     key_with(&mut h, Modifiers::COMMAND, Key::T);
     type_text(&mut h, "worth keeping");
     key_with(&mut h, Modifiers::COMMAND, Key::W);
+    wait_background_idle(&mut h);
     h.get_by_label("Save").click();
-    settle(&mut h);
-    assert!(dialog_is_save_prompt(&mut h));
+    wait_until(&mut h, "the save prompt", dialog_is_save_prompt);
+    wait_background_idle(&mut h);
     h.get_by_label("Save").click();
-    settle(&mut h);
+    wait_until(&mut h, "the tab closed after saving", |h| {
+        st(h).tabs.tabs.len() == 1
+    });
+    wait_background_idle(&mut h);
     assert_eq!(
         std::fs::read_to_string(fx.notes().join("worth keeping.md")).expect("saved"),
         "worth keeping"
     );
-    assert_eq!(st(&mut h).tabs.tabs.len(), 1, "the tab closed after saving");
     assert!(untitled_files(&fx).is_empty());
 }
 

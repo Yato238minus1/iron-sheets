@@ -138,13 +138,13 @@ fn task_checkbox_toggles_text() {
 fn wiki_link_click_opens_target() {
     let fx = Fx::new();
     let mut h = open(&fx, "Welcome.md", ViewMode::Preview);
+    wait_background_idle(&mut h);
     let r = find_hit(&mut h, "link:Ideas");
     click(&mut h, r.center(), Modifiers::NONE);
-    let st = &h.state_mut().app().state;
-    assert_eq!(
-        st.tabs.active_path(),
-        Some(fx.notes().join("Ideas.md").as_path())
-    );
+    let ideas = fx.notes().join("Ideas.md");
+    wait_until(&mut h, "the target opened", |h| {
+        h.state_mut().app().state.tabs.active_path() == Some(ideas.as_path())
+    });
 }
 
 fn long_note(n: usize) -> String {
@@ -1437,6 +1437,12 @@ fn emoji_are_drawn_in_colour_in_tree_tab_editor_and_preview() {
     let mut h = harness(fx.opts(vec![fx.notes()]));
     h.ctx
         .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    wait_until(&mut h, "files watched", |h| {
+        let watcher = &h.state_mut().app().state.watcher;
+        watcher
+            .as_ref()
+            .is_some_and(iron_sheets_core::watch::Watcher::registered)
+    });
     let p = write(
         &fx,
         "\u{1F680} Launch.md",
@@ -1471,6 +1477,12 @@ fn emoji_are_drawn_in_colour_in_tree_tab_editor_and_preview() {
     }
     assert!(rocket(&mut h), "the system emoji font was not picked up");
     wait_idle(&mut h);
+    wait_until(&mut h, "the note listed in the tree", |h| {
+        use egui_kittest::kittest::Queryable;
+        h.query_all_by_label_contains("Launch")
+            .any(|n| n.rect().right() <= 268.0)
+    });
+    wait_background_idle(&mut h);
     shot(&mut h, "emoji-colour");
     let img = {
         let _g = GPU_LOCK

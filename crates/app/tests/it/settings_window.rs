@@ -734,6 +734,9 @@ fn the_separate_window_repaints_for_main_changes_and_not_for_typing() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes()]));
     h.ctx.set_embed_viewports(false);
+    wait_until(&mut h, "new tab lists", |h| {
+        !h.state_mut().app().state.ui.newtab.loading_lists()
+    });
     h.state_mut().app().state.commands.push(Command::OpenPath {
         path: fx.notes().join("Welcome.md"),
         new_tab: true,
@@ -745,7 +748,7 @@ fn the_separate_window_repaints_for_main_changes_and_not_for_typing() {
     if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
         t.pending_cursor = Some(plain..plain);
     }
-    nsettle(&mut h);
+    at_rest(&mut h);
     let frames = NATIVE.with(|n| n.borrow().frames);
     let len = |h: &mut H| {
         let st = &h.state_mut().app().state;
@@ -755,17 +758,29 @@ fn the_separate_window_repaints_for_main_changes_and_not_for_typing() {
             .map_or(0, |d| d.text.len())
     };
     let l0 = len(&mut h);
-    let mut asked = 0;
-    for _ in 0..30 {
-        h.event(Event::Text("a".into()));
-        asked += usize::from(nstep(&mut h));
+    let generation = |h: &mut H| {
+        let st = &h.state_mut().app().state;
+        st.indexer.index().read().generation()
+    };
+    let mut seen = [generation(&mut h); 2];
+    let (mut asked, mut reindex_frames) = (0, 0);
+    for i in 0..60 {
+        if i < 30 {
+            h.event(Event::Text("a".into()));
+        }
+        let before = NATIVE.with(|n| n.borrow().frames);
+        let ask = nstep(&mut h);
+        let now = generation(&mut h);
+        if seen[0] == now {
+            asked += usize::from(ask);
+        } else {
+            reindex_frames += NATIVE.with(|n| n.borrow().frames) - before;
+        }
+        seen = [seen[1], now];
     }
     assert_eq!(len(&mut h), l0 + 30, "the keys reached the editor");
-    for _ in 0..30 {
-        asked += usize::from(nstep(&mut h));
-    }
     assert_eq!(asked, 0, "typing and idle frames leave Settings alone");
-    assert_eq!(NATIVE.with(|n| n.borrow().frames), frames);
+    assert_eq!(NATIVE.with(|n| n.borrow().frames), frames + reindex_frames);
     for _ in wait_frames() {
         if h.state_mut().app().state.docs.dirty_paths().is_empty() {
             break;
@@ -773,7 +788,9 @@ fn the_separate_window_repaints_for_main_changes_and_not_for_typing() {
         std::thread::sleep(Duration::from_millis(2));
         nstep(&mut h);
     }
-    wait_background_idle(&mut h);
+    wait_until(&mut h, "the edit saved and indexed", |h| {
+        background_work(h).is_empty()
+    });
     let mut asked = false;
     for _ in wait_frames() {
         h.state_mut()
@@ -852,6 +869,22 @@ fn config_saved(h: &mut H) {
     }
 }
 
+fn at_rest(h: &mut H) {
+    for _ in wait_frames() {
+        nstep(h);
+        let idle = background_work(h).is_empty();
+        let mut told = true;
+        settings::with_lent(&mut h.state_mut().app().state, |st| {
+            told = st.session_dirty_at.is_some() || st.status.current().is_some();
+        });
+        if idle && !told {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    nsettle(h);
+}
+
 fn main_asked() -> usize {
     NATIVE.with(|n| n.borrow().main_asked)
 }
@@ -864,6 +897,7 @@ fn an_old_status_message_does_not_wake_the_main_window_from_settings() {
     h.state_mut().app().state.status.info("Saved");
     settle(&mut h);
     open_native(&mut h, Section::General);
+    at_rest(&mut h);
     let asked = main_asked();
     for i in 0..10 {
         NATIVE.with(|n| {

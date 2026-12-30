@@ -296,15 +296,35 @@ pub fn background_work(h: &mut Harness<'static, Slot>) -> Vec<(&'static str, usi
         .copied()
         .filter(|(_, n)| *n > 0)
         .collect();
-    if tree > 0 {
-        busy.push(("tree loads", tree));
-    }
+    let checks = st.docs.checks_pending();
+    let copies = usize::from(st.has_pending_copies());
+    let other = [
+        ("tree loads", tree),
+        ("disk checks", checks),
+        ("file jobs", copies),
+    ];
+    busy.extend(other.into_iter().filter(|(_, n)| *n > 0));
     busy
 }
 
 pub fn wait_frames() -> impl Iterator<Item = usize> {
     let start = std::time::Instant::now();
     (0..).take_while(move |_| start.elapsed() < std::time::Duration::from_secs(120))
+}
+
+pub fn wait_until(
+    h: &mut Harness<'static, Slot>,
+    what: &str,
+    mut done: impl FnMut(&mut Harness<'static, Slot>) -> bool,
+) {
+    for _ in wait_frames() {
+        h.step();
+        if done(h) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("timeout waiting for {what}");
 }
 
 pub fn wait_background_idle(h: &mut Harness<'static, Slot>) {

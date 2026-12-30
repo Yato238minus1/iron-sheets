@@ -345,14 +345,10 @@ fn a_rotated_arrow_is_recognised_and_the_toolbar_is_one_row() {
     drag(&mut h, &poly(&[(-1.0, 0.0), (1.0, 0.0)]));
     drag(&mut h, &poly(&[(0.6, -0.4), (1.0, 0.0), (0.6, 0.4)]));
     assert!(
-        wait(&mut h, 20, |h| !h
-            .state_mut()
-            .app()
-            .state
-            .ui
-            .symbols
-            .candidate_names()
-            .is_empty()),
+        wait(&mut h, 20, |h| {
+            let symbols = &h.state_mut().app().state.ui.symbols;
+            symbols.answered() && !symbols.candidate_names().is_empty()
+        }),
         "candidates for the arrow"
     );
     settle(&mut h);

@@ -244,6 +244,7 @@ fn jump_far_below_like_find_does() {
 #[test]
 fn find_far_below_selects_and_scrolls() {
     let mut o = open(ViewMode::Source, 100);
+    wait_background_idle(&mut o.h);
     o.h.state_mut().app().state.find_request = true;
     frames(&mut o.h, 3);
     {
@@ -254,13 +255,15 @@ fn find_far_below_selects_and_scrolls() {
                 .expect("find field");
         q.type_text("Section 350");
     }
-    frames(&mut o.h, 10);
-    {
+    wait_until(&mut o.h, "the match counted", |h| {
         use egui_kittest::kittest::Queryable;
-        o.h.get_by_label("1/1");
-    }
-    let (off, _, ch) = scroll(&mut o.h);
-    assert!(off > 0.3 * ch, "scrolled to the match: {off} of {ch}");
+        h.query_by_label("1/1").is_some()
+    });
+    wait_until(&mut o.h, "scrolled to the match", |h| {
+        let (off, _, ch) = scroll(h);
+        off > 0.3 * ch
+    });
+    wait_background_idle(&mut o.h);
     assert_no_blank_bands(&render(&mut o.h), "after find");
     shot(&mut o.h, "open-05-find");
 }

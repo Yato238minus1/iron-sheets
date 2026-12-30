@@ -101,6 +101,10 @@ fn approve_run_fail_and_retry_a_plugin() {
     let mut h = harness(fx.opts(vec![fx.notes()]));
     h.set_size(vec2(1100.0, 720.0));
     wait(&mut h, "review toast", |s| notice(s) == "1 new plugin");
+    wait_until(&mut h, "review button", |h| {
+        h.query_by_label("Review").is_some()
+    });
+    wait_background_idle(&mut h);
     h.get_by_label("Review").click();
     settle(&mut h);
     assert!(st(&mut h).settings.open);
