@@ -244,6 +244,9 @@ fn click_at(h: &mut H, pos: egui::Pos2) {
 }
 
 fn still(h: &mut H, what: &str) {
+    until(h, "session stored", |h| {
+        h.state_mut().app().state.session_dirty_at.is_none()
+    });
     run(h, 0.3);
     assert!(
         repaint_delay(h) > Duration::from_millis(100),

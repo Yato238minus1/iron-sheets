@@ -596,6 +596,7 @@ fn an_embed_with_text_on_the_next_line_is_still_a_box_in_preview() {
                 || st(h).ui.pdf_preview.typ_page_textures(&typ) > 0),
             "{name}: the page box renders"
         );
+        wait_background_idle(&mut h);
         settle(&mut h);
         shot(&mut h, &format!("embed-then-text-{name}"));
         let pv = &st(&mut h).ui.md_preview;

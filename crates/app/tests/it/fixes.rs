@@ -77,8 +77,13 @@ fn folder_rename_keeps_unsaved_edits() {
             "sub2".into(),
         ));
     }
-    settle(&mut h);
     let to = fx.notes().join("sub2").join("a.md");
+    for _ in wait_frames() {
+        settle(&mut h);
+        if h.state_mut().app().state.docs.get(&to).is_some() {
+            break;
+        }
+    }
     let st = &h.state_mut().app().state;
     let d = st.docs.get(&to).expect("doc re-keyed");
     assert!(d.is_dirty() && d.text.starts_with("EDIT"));

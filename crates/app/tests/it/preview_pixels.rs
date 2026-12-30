@@ -121,12 +121,16 @@ fn the_bar_of_a_quote_in_an_embedded_note_has_no_seam() {
                 .expect("write");
             let mut h = open(&fx, "a\n\n![[In]]\n", ppp, font, 0.0);
             let bar = h.state_mut().app().state.ui.theme.preview.quote_bar;
-            let img = h.render().expect("render");
-            let on: Vec<(u32, u32)> = img
-                .enumerate_pixels()
-                .filter(|(.., p)| p.0 == bar.to_array())
-                .map(|(x, y, _)| (x, y))
-                .collect();
+            let mut on: Vec<(u32, u32)> = Vec::new();
+            wait_until(&mut h, "the embedded quote", |h| {
+                let img = h.render().expect("render");
+                on = img
+                    .enumerate_pixels()
+                    .filter(|(.., p)| p.0 == bar.to_array())
+                    .map(|(x, y, _)| (x, y))
+                    .collect();
+                !on.is_empty()
+            });
             let x = on.iter().map(|p| p.0).min().expect("a bar") + 1;
             let ys: Vec<u32> = on.iter().filter(|p| p.0 == x).map(|p| p.1).collect();
             let (y0, y1) = (ys[0], ys[ys.len() - 1]);

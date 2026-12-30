@@ -129,6 +129,7 @@ fn git_init_failure_shows_git_line_and_keeps_the_button() {
         .is_some_and(iron_sheets_app_core::git::GitModule::scanning)));
     std::fs::write(notes.join(".git"), "not a gitdir").unwrap();
     open_git_panel(&mut h);
+    wait_background_idle(&mut h);
     h.get_by_label("Initialize repository in notes").click();
     assert!(
         wait(&mut h, 10, |h| GitModule::of(st(h))

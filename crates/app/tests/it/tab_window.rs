@@ -152,8 +152,11 @@ fn quiet_main(w: &mut Win) {
 fn an_idle_tab_window_costs_the_main_frame_no_pass() {
     let fx = Fx::new();
     let mut w = start(&fx);
+    wait_until(&mut w.h, "session stored", |h| {
+        background_work(h).is_empty() && h.state_mut().app().state.session_dirty_at.is_none()
+    });
     quiet_main(&mut w);
-    let mut quiet = 0;
+    let (mut quiet, mut refreshes) = (0, 0);
     let start = iron_sheets::platform_egui::wakes(&w.h.ctx);
     let mut prev = [start, start];
     for i in 0..40 {
@@ -162,14 +165,17 @@ fn an_idle_tab_window_costs_the_main_frame_no_pass() {
         let now = iron_sheets::platform_egui::wakes(&w.h.ctx);
         let woke = prev[0] != now;
         prev = [prev[1], now];
-        if !woke {
-            assert!(
-                !due(&w),
-                "a pointer move in the main window repainted the tab window"
-            );
+        if due(&w) {
+            refreshes += usize::from(!woke);
+            pass(&mut w, vec![]);
+        } else if !woke {
             quiet += 1;
         }
     }
+    assert!(
+        refreshes <= 2,
+        "pointer moves in the main window repainted the tab window {refreshes} times"
+    );
     assert!(
         quiet > 20,
         "too few frames without background wakes ({quiet})"

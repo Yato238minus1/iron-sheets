@@ -87,6 +87,7 @@ fn files_panel_says_indexing_while_the_index_scans() {
         h.step();
         std::thread::sleep(Duration::from_millis(10));
     }
+    settle(&mut h);
     assert!(
         h.query_by_label_contains("Indexing").is_none(),
         "no line when idle"

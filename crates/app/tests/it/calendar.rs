@@ -40,6 +40,7 @@ fn open_nov_2026(fx: &Fx) -> H {
         d: 18,
     });
     settle(&mut h);
+    wait_background_idle(&mut h);
     settle(&mut h);
     h
 }

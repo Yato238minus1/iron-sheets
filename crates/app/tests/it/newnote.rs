@@ -319,6 +319,7 @@ fn f2_rename_selects_the_name_offers_the_extension_and_works_twice() {
         line: None,
     });
     settle(&mut h);
+    wait_background_idle(&mut h);
     for (n, name) in ["First", "Second"].into_iter().enumerate() {
         h.key_press(egui::Key::F2);
         settle(&mut h);
@@ -331,17 +332,18 @@ fn f2_rename_selects_the_name_offers_the_extension_and_works_twice() {
         h.event(egui::Event::Text(name.into()));
         settle(&mut h);
         h.key_press(egui::Key::Enter);
-        settle(&mut h);
-        wait_background_idle(&mut h);
+        let renamed = fx.notes().join(format!("{name}.md"));
+        wait_until(&mut h, "rename or link question", |h| {
+            match &st(h).dialogs.current {
+                Some(Dialog::Confirm { details, .. }) => !details.starts_with("Reading"),
+                _ => renamed.exists(),
+            }
+        });
         if matches!(st(&mut h).dialogs.current, Some(Dialog::Confirm { .. })) {
             h.get_by_role_and_label(Role::Button, "Update").click();
-            settle(&mut h);
-            wait_background_idle(&mut h);
         }
-        assert!(
-            fx.notes().join(format!("{name}.md")).exists(),
-            "rename {n} replaced the selected name"
-        );
+        wait_until(&mut h, "the selected name replaced", |_| renamed.exists());
+        wait_background_idle(&mut h);
         assert!(st(&mut h).status.current().is_none_or(|m| !m.error));
     }
 }
