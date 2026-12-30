@@ -162,6 +162,7 @@ pub enum Command {
         after: AfterSave,
     },
     SaveAll,
+    SaveAllNow,
     NewNote {
         dir: Option<PathBuf>,
     },
@@ -2164,7 +2165,8 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         }
         SaveAs { path, after } => save::prompt_save_as(state, platform, path, after),
         SaveAsTo { from, to, after } => save_untitled_as(state, &from, &to, after),
-        SaveAll => save_all_force_inner(state),
+        SaveAll => save::save_all_in_background(state),
+        SaveAllNow => save_all_force_inner(state),
         ReloadDoc(p) => save::reload(state, p),
         SaveAgain(p) => save::save_again(state, &p),
         KeepMine(p) => save::keep_mine(state, &p),
