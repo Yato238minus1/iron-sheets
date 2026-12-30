@@ -2367,6 +2367,14 @@ new-tab-background-image-file-error = New-tab background image { $file }: { $err
 new-tab-image-folder-folder-error = New-tab image folder { $folder }: { $error }
 reading-a-new-tab-file-failed = Reading a new-tab file failed
 
+## crates/ui-egui/src/office_exact.rs
+
+exact-view = Exact view
+program-could-not-show-the-file = { $program } could not show the file: { $error }
+program-is-preparing-the-pages = { $program } is preparing the pages...
+shows-the-pages-as-program-prints = Shows the pages as { $program } prints them; { $program } must be installed
+this-file-was-downloaded-from-the = This file was downloaded from the internet. If you trust it, allow it in its Windows properties first
+
 ## crates/ui-egui/src/os_clip.rs
 
 the-clipboard-cannot-be-read = the clipboard cannot be read

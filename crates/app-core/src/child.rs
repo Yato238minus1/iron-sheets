@@ -29,10 +29,10 @@ fn quietly(kill: &mut Command) {
         .status();
 }
 
-#[cfg(feature = "d2")]
+#[cfg(any(feature = "d2", all(windows, feature = "office")))]
 pub use fed::{Limits, find, run};
 
-#[cfg(feature = "d2")]
+#[cfg(any(feature = "d2", all(windows, feature = "office")))]
 mod fed {
     #[cfg(unix)]
     use super::kill_group;

@@ -247,6 +247,15 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
         state.ui.typst_preview = p;
         return;
     }
+    #[cfg(all(windows, feature = "office", feature = "pdf-view"))]
+    if matches!(kind, FileKind::Document | FileKind::Sheet) {
+        let mut exact = std::mem::take(&mut state.ui.office_exact);
+        let shown = exact.show(ui, state, tab_index);
+        state.ui.office_exact = exact;
+        if shown {
+            return;
+        }
+    }
     match kind {
         FileKind::Markdown | FileKind::Document => {
             let mut feats = std::mem::take(&mut state.ui.editor_features);

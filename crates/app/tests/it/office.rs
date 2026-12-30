@@ -145,6 +145,69 @@ fn a_changed_workbook_is_read_again_and_a_broken_one_offers_the_way_out() {
     assert_eq!(copied(&mut h), ["1"]);
 }
 
+#[cfg(all(windows, feature = "pdf-view"))]
+#[test]
+fn the_exact_view_shows_the_pages_of_the_office_program() {
+    use iron_sheets_ui_egui::office_exact::Pdf;
+    use std::path::Path;
+    fn pages(p: &Path, _: &iron_sheets_core::office::Stop) -> Pdf {
+        let n = std::fs::read(p).map_err(|e| e.to_string())?.len();
+        let page = ("Exact page words", (0.9, 0.9, 1.0));
+        let all = vec![page; if n > 5000 { 3 } else { 2 }];
+        Ok(crate::pdf::test_pdf_bytes(&all, [595.0, 842.0]).into())
+    }
+    let fx = Fx::new();
+    let p = fx.notes().join("Letter.docx");
+    let text = |n: usize| format!("<w:p><w:r><w:t>{}</w:t></w:r></w:p>", "word ".repeat(n));
+    fixture::docx(&p, &text(3), &[]);
+    let before = std::fs::read(&p).expect("read");
+    let mut h = open(&fx, &p);
+    h.state_mut().app().state.ui.office_exact.export = pages;
+    let count = |h: &mut H| h.state_mut().app().state.ui.pdf_preview.page_count(&p);
+    let wait = |h: &mut H, n: Option<usize>| {
+        for _ in wait_frames() {
+            h.step();
+            if h.state_mut().app().state.ui.pdf_preview.page_count(&p) == n {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        settle(h);
+    };
+    assert_eq!(count(&mut h), None);
+    h.get_by_label("Exact view").click();
+    wait(&mut h, Some(2));
+    assert_eq!(count(&mut h), Some(2));
+    wait_background_idle(&mut h);
+    shot(&mut h, "office-exact");
+    let tab = h.state_mut().app().state.tabs.tabs[0].id;
+    press(&mut h, Key::F, Modifiers::COMMAND);
+    let find = h.state_mut().app().state.ui.pdf_preview.tab_find_state(tab);
+    assert!(find.is_some(), "Ctrl+F searches the pages");
+    assert_eq!(std::fs::read(&p).expect("read"), before);
+    std::fs::write(&p, [&before[..], &[0; 6000]].concat()).expect("saved in Word");
+    wait(&mut h, Some(3));
+    assert_eq!(count(&mut h), Some(3), "a save in Word shows up");
+    h.state_mut().app().state.ui.office_exact.export = |_, _| Err("no such program".into());
+    std::fs::write(&p, &before).expect("saved again");
+    for _ in wait_frames() {
+        h.step();
+        if h.query_by_label_contains("no such program").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        h.query_by_label_contains("Word could not show the file")
+            .is_some()
+    );
+    assert!(h.query_by_label("Retry").is_some());
+    assert_eq!(count(&mut h), Some(3), "the last good pages stay");
+    h.get_by_label("Exact view").click();
+    settle(&mut h);
+    assert_eq!(h.state_mut().app().state.ui.office_exact.in_flight(), 0);
+}
+
 #[test]
 fn a_document_shows_in_the_preview_and_is_never_written() {
     let fx = Fx::new();
