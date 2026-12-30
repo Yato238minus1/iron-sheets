@@ -121,6 +121,21 @@ pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) 
     if crate::sidebar::trees::take_command(state, &cmd) {
         return;
     }
+    #[cfg(feature = "d2")]
+    if state.ui.d2_export.running() && !state.has_pending_copies() {
+        match cmd {
+            Command::Quit => {
+                return state.dialogs.confirm_safe(
+                    tr("Not finished yet"),
+                    tr("A diagram is still being exported. If you quit now, the export is stopped.").into(),
+                    tr("Quit anyway"),
+                    vec![Command::LeaveJobs, Command::Quit],
+                );
+            }
+            Command::LeaveJobs => return state.ui.d2_export.finish(),
+            _ => {}
+        }
+    }
     let reveal = match &cmd {
         Command::SetSidebarView(v) => Some(*v),
         Command::GlobalSearch { .. } => Some(crate::state::SidebarView::Search),

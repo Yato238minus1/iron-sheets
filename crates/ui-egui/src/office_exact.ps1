@@ -34,4 +34,7 @@ try {
     }
     $a.AutomationSecurity = $macros
     if ($left -eq 0) { $a.Quit() } else { $a.Visible = -1 }
+    if (-not (Get-Process -Id $env:IRON_SHEETS_OWNER -ErrorAction SilentlyContinue)) {
+        Remove-Item -LiteralPath (Split-Path $in) -Recurse -Force
+    }
 }

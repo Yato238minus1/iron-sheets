@@ -39,6 +39,8 @@ pub struct App {
     bench_closed: bool,
     index_failed: bool,
     ime_filter: crate::ime_filter::ImeFilter,
+    #[cfg(windows)]
+    pastes: crate::keys_egui::PasteWatch,
     zoom_acc: f32,
     md_shown: u64,
     zoom_last: f64,
@@ -209,6 +211,8 @@ impl App {
             bench_closed: false,
             index_failed: false,
             ime_filter: Default::default(),
+            #[cfg(windows)]
+            pastes: Default::default(),
             zoom_acc: 0.0,
             md_shown: 0,
             zoom_last: 0.0,
@@ -1702,7 +1706,18 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         crate::aux_window::activate(ui.ctx(), frame);
         crate::dialogs::set_parent_window(frame);
+        #[cfg(windows)]
+        crate::os_session::attach(frame, ui.ctx());
         self.frame(ui);
+        #[cfg(windows)]
+        {
+            let st = &mut self.state;
+            let unsaved = !st.docs.dirty_paths().is_empty() || st.has_pending_copies();
+            if crate::os_session::end_asked(unsaved) {
+                st.commands.push(Command::Quit);
+                ui.ctx().request_repaint();
+            }
+        }
         #[cfg(all(feature = "webview", windows))]
         crate::settings::with_lent(&mut self.state, |st| {
             crate::webtab_win::end_frame(frame, ui.ctx(), st);
@@ -1715,6 +1730,12 @@ impl eframe::App for App {
         crate::keys_egui::recover_ctrl_alt_text(&mut raw_input.events);
         #[cfg(windows)]
         crate::os_drag::fix_input(_ctx, raw_input);
+        #[cfg(windows)]
+        if self.pastes.swallowed(&raw_input.events) && crate::keys_egui::clipboard_has_content() {
+            self.state
+                .status
+                .error(tr("Another program is using the clipboard. Paste again"));
+        }
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {

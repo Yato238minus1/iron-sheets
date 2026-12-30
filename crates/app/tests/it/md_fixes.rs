@@ -128,11 +128,13 @@ fn the_preview_caret_ignores_hidden_link_titles_and_failed_formulas() {
     let fx = Fx::new();
     let text = "see [a](b \"mid end\") mid end\n\nx $\\undefinedcmd{b$ y $N$ zü b\n\n|h|\n|-|\n|[a](b \"mid end\") mid end|\n";
     let (mut h, _) = open_split(&fx, text, true);
+    wait_background_idle(&mut h);
     let mut at = |k: usize| {
         if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
             t.pending_cursor = Some(k..k);
         }
         settle(&mut h);
+        wait_background_idle(&mut h);
         caret(&mut h)
     };
     for line in ["see", "|[a]"] {

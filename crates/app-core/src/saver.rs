@@ -24,7 +24,6 @@ pub(crate) struct SaveJob {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Expect {
-    pub mtime: Option<SystemTime>,
     pub len: usize,
     pub hash: u64,
 }
@@ -34,7 +33,6 @@ impl Expect {
         let missing = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
         match std::fs::metadata(path).and_then(|m| m.modified()) {
             Err(e) => !missing(&e),
-            Ok(now) if self.mtime == Some(now) => false,
             Ok(_) => {
                 let most = (self.len as u64).saturating_mul(2).saturating_add(3);
                 match textio::load_text_capped(path, most).map_err(io::Error::from) {
@@ -213,7 +211,6 @@ mod tests {
 
     fn expect(text: &str) -> Expect {
         Expect {
-            mtime: None,
             len: text.len(),
             hash: hash_text(text),
         }
@@ -247,7 +244,6 @@ mod tests {
             let save = |path: &Path, text: &str| {
                 let job = SaveJob {
                     expect: Some(Expect {
-                        mtime: None,
                         len: 4,
                         hash: hash_text("base"),
                     }),
@@ -284,7 +280,6 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let p = t.path().join("n.md");
         let e = Expect {
-            mtime: None,
             len: 4,
             hash: hash_text("mine"),
         };

@@ -708,7 +708,6 @@ impl Doc {
 
     fn expect(&self) -> Expect {
         Expect {
-            mtime: self.disk_mtime,
             len: self.saved_len,
             hash: self.saved_hash,
         }
@@ -1171,7 +1170,10 @@ impl DocStore {
             doc.save_error = None;
         }
         if doc.disk_mtime == Some(m) {
-            return;
+            if !changed || doc.kind.is_viewed() {
+                return;
+            }
+            doc.disk_mtime = None;
         }
         if !changed || !has_text(doc.kind) {
             doc.disk_mtime = Some(m);

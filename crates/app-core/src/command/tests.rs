@@ -992,6 +992,45 @@ fn watcher_event_during_a_write_is_not_an_external_change() {
 }
 
 #[test]
+fn a_change_that_keeps_the_old_time_is_noticed() {
+    let outside = |p: &Path| {
+        let old = std::fs::metadata(p).unwrap().modified().unwrap();
+        std::fs::write(p, "HELLO").unwrap();
+        let f = std::fs::File::options().write(true).open(p).unwrap();
+        f.set_modified(old).unwrap();
+    };
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "hello")], "a.md", "X");
+    outside(&p);
+    state.docs.verify(&p);
+    wait_saves(&mut state, &p);
+    assert!(state.docs.get(&p).unwrap().external_change);
+    let (_d, mut state, p) = dirty_doc(&[("b.md", "hello")], "b.md", "X");
+    outside(&p);
+    autosave_async(&mut state, &p);
+    wait_saves(&mut state, &p);
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        "HELLO",
+        "not overwritten"
+    );
+    let (_d, mut state, p) = dirty_doc(&[("c.md", "hello")], "c.md", "");
+    save_path(&mut state, &p, false);
+    outside(&p);
+    state.docs.verify(&p);
+    wait_saves(&mut state, &p);
+    let w: std::sync::Arc<dyn crate::platform::Waker> =
+        std::sync::Arc::new(crate::test_support::NoopWaker);
+    for _ in 0..2000 {
+        state.docs.poll_reloads(&w);
+        if state.docs.reloading() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(state.docs.get(&p).unwrap().text, "HELLO", "clean: reloaded");
+}
+
+#[test]
 fn a_file_event_is_checked_on_the_worker_then_reloads_or_flags() {
     let (_d, mut state, p) = dirty_doc(&[("a.md", "hello")], "a.md", "X");
     std::thread::sleep(std::time::Duration::from_millis(20));

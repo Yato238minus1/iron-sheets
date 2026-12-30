@@ -529,11 +529,26 @@ fn a_running_export_can_be_stopped() {
     rest(&mut h);
     h.get_by_label("Export...").click();
     h.step();
+    h.state_mut().app().state.commands.push(Command::Quit);
+    assert!(shown(&mut h, "still being exported"));
+    shot(&mut h, "d2-export-quit");
+    h.key_press(egui::Key::Escape);
+    rest(&mut h);
+    assert!(!h.state_mut().app().state.quit_ok);
     h.state_mut().app().state.commands.push(Command::ExportD2);
     assert!(shown(&mut h, "Stop the export"));
     shot(&mut h, "d2-export-stop");
     h.get_by_label("Stop the export").click();
     assert!((0..10).any(|_| shown(&mut h, "Export cancelled")));
     assert!(h.query_by_label("Stop the export").is_none());
+    h.state_mut().app().state.commands.push(Command::ExportD2);
+    rest(&mut h);
+    h.get_by_label("Export...").click();
+    h.step();
+    h.state_mut().app().state.commands.push(Command::Quit);
+    assert!(shown(&mut h, "still being exported"));
+    h.get_by_label("Quit anyway").click();
+    rest(&mut h);
+    assert!(h.state_mut().app().state.quit_ok);
     assert!(!fx.notes().join("film.gif").exists());
 }
