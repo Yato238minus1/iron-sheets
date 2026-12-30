@@ -382,6 +382,50 @@ pub fn typing_presses(events: &mut [egui::Event]) {
 }
 
 #[cfg(windows)]
+#[derive(Default)]
+pub struct PasteWatch {
+    v: bool,
+    insert: bool,
+    pasted: bool,
+}
+
+#[cfg(windows)]
+impl PasteWatch {
+    pub fn swallowed(&mut self, events: &[egui::Event]) -> bool {
+        let mut lost = false;
+        for e in events {
+            match e {
+                egui::Event::Paste(_) | egui::Event::PasteImage(_) => {
+                    self.pasted = true;
+                }
+                egui::Event::Key { key, pressed, .. } => {
+                    let seen = match key {
+                        egui::Key::V => &mut self.v,
+                        egui::Key::Insert => &mut self.insert,
+                        _ => continue,
+                    };
+                    if !pressed {
+                        lost |= !*seen && !self.pasted;
+                        self.pasted = false;
+                    }
+                    *seen = *pressed;
+                }
+                _ => {}
+            }
+        }
+        lost
+    }
+}
+
+#[cfg(windows)]
+pub fn clipboard_has_content() -> bool {
+    use windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable;
+    const TEXT_AND_PICTURES: [u32; 3] = [1, 8, 13];
+    // SAFETY: takes a number, needs no open clipboard.
+    (TEXT_AND_PICTURES.iter()).any(|f| unsafe { IsClipboardFormatAvailable(*f) } != 0)
+}
+
+#[cfg(windows)]
 pub fn recover_ctrl_alt_text(events: &mut Vec<egui::Event>) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyboardLayout, GetKeyboardState, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW, ToUnicodeEx,
@@ -602,6 +646,34 @@ pub fn capture(ctx: &egui::Context) -> Captured {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_paste_that_brought_nothing_is_noticed() {
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        let mut w = PasteWatch::default();
+        assert!(!w.swallowed(&[egui::Event::Paste("a".into())]));
+        assert!(
+            !w.swallowed(&[key(egui::Key::V, false)]),
+            "the paste arrived"
+        );
+        assert!(
+            w.swallowed(&[key(egui::Key::V, false)]),
+            "a press without a paste"
+        );
+        assert!(!w.swallowed(&[key(egui::Key::V, true), key(egui::Key::V, false)]));
+        assert!(!w.swallowed(&[key(egui::Key::C, false)]));
+        assert!(
+            w.swallowed(&[key(egui::Key::Insert, false)]),
+            "Shift+Insert"
+        );
+    }
 
     #[test]
     fn every_key_roundtrips_through_egui() {

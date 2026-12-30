@@ -1866,6 +1866,7 @@ the-page-could-not-be-painted = The page could not be painted in the tab
 
 ## crates/ui-egui/src/app.rs
 
+another-program-is-using-the-clipboard = Another program is using the clipboard. Paste again
 indexing-could-not-start-no-threads = Indexing could not start: no threads available
 no-native-file-dialog-available-using = No native file dialog available; using the built-in folder browser
 no-native-file-dialog-available-using-2 = No native file dialog available; using Quick Open
@@ -1994,6 +1995,7 @@ you = You
 
 ## crates/ui-egui/src/command.rs
 
+a-diagram-is-still-being-exported-2 = A diagram is still being exported. If you quit now, the export is stopped.
 cannot-copy-to-the-clipboard-error = Cannot copy to the clipboard: { $error }
 copied-as-file = Copied as file
 opening-the-system-dialog = Opening the system dialog...
@@ -2380,6 +2382,10 @@ this-file-was-downloaded-from-the = This file was downloaded from the internet. 
 the-clipboard-cannot-be-read = the clipboard cannot be read
 the-clipboard-thread-stopped = the clipboard thread stopped
 too-large-for-this-clipboard = too large for this clipboard
+
+## crates/ui-egui/src/os_session.rs
+
+some-notes-are-not-saved-yet = Some notes are not saved yet
 
 ## crates/ui-egui/src/palette.rs
 

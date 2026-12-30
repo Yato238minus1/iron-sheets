@@ -44,6 +44,24 @@ fn from_the_internet(path: &Path) -> bool {
     })
 }
 
+const LEFT_OVER: Duration = Duration::from_secs(600);
+
+fn sweep(temp: &Path, now: SystemTime) {
+    for e in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let ours = e
+            .file_name()
+            .to_string_lossy()
+            .starts_with("iron-sheets-office-");
+        let old = || {
+            let made = e.metadata().and_then(|m| m.modified()).ok()?;
+            now.duration_since(made).ok()
+        };
+        if ours && old().is_some_and(|age| age > LEFT_OVER) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 struct Folder(PathBuf);
 
 impl Folder {
@@ -99,6 +117,7 @@ pub fn export(path: &Path, stop: &Stop) -> Pdf {
         return Err(tr("Cancelled").into());
     }
     let text = |e: std::io::Error| e.to_string();
+    sweep(&std::env::temp_dir(), SystemTime::now());
     let dir = Folder::new().map_err(text)?;
     let copy = dir.0.join(path.file_name().unwrap_or_default());
     std::fs::copy(path, &copy).map_err(text)?;
@@ -108,7 +127,8 @@ pub fn export(path: &Path, stop: &Stop) -> Pdf {
     cmd.env("IRON_SHEETS_APP", app)
         .env("IRON_SHEETS_IN", &copy)
         .env("IRON_SHEETS_OUT", &pdf)
-        .env("IRON_SHEETS_PID", &pid);
+        .env("IRON_SHEETS_PID", &pid)
+        .env("IRON_SHEETS_OWNER", std::process::id().to_string());
     if let Err(e) = child::run(&mut cmd, EXPORT, || false, |_| Ok(())) {
         close_hidden(&pid);
         return Err(e);
@@ -280,6 +300,19 @@ mod tests {
         std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
         assert!(from_the_internet(&p));
         assert!(export(&p, &Stop::default()).is_err());
+    }
+
+    #[test]
+    fn only_old_folders_of_exports_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let made = ["iron-sheets-office-1-0", "other"].map(|n| dir.path().join(n));
+        for d in &made {
+            std::fs::create_dir(d).unwrap();
+        }
+        sweep(dir.path(), SystemTime::now());
+        assert!(made[0].exists(), "an export may still run");
+        sweep(dir.path(), SystemTime::now() + LEFT_OVER * 2);
+        assert!(!made[0].exists() && made[1].exists());
     }
 
     #[test]

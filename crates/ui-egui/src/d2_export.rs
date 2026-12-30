@@ -42,6 +42,10 @@ impl Drop for Running {
 }
 
 impl D2Export {
+    pub fn running(&self) -> bool {
+        self.running.is_some()
+    }
+
     pub fn finish(&mut self) {
         if let Some(r) = self.running.take() {
             r.cancel.cancel();

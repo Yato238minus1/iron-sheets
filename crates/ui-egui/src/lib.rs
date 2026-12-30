@@ -42,6 +42,8 @@ pub mod newtab;
 pub mod office_exact;
 pub mod os_clip;
 pub mod os_drag;
+#[cfg(windows)]
+mod os_session;
 pub mod palette;
 #[cfg(feature = "pdf-view")]
 pub mod pdf;

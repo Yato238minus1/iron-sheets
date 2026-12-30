@@ -146,6 +146,7 @@ pub struct Doc {
     pub saved_version: u64,
     saved_len: usize,
     saved_hash: u64,
+    kept_over_unreadable: Option<SystemTime>,
     pub line_ending: LineEnding,
     pub bom: bool,
     pub read_only: bool,
@@ -672,6 +673,7 @@ impl Doc {
         self.saved_version = self.version;
         self.saved_len = self.text.len();
         self.saved_hash = hash;
+        self.kept_over_unreadable = None;
     }
 
     fn record_replace(&mut self, from: u64, back: Transaction) {
@@ -691,6 +693,7 @@ impl Doc {
             self.disk_mtime = std::fs::metadata(&self.path)
                 .and_then(|m| m.modified())
                 .ok();
+            self.kept_over_unreadable = self.disk_mtime;
             return;
         };
         #[cfg(feature = "collab")]
@@ -708,7 +711,7 @@ impl Doc {
 
     fn expect(&self) -> Expect {
         Expect {
-            mtime: self.disk_mtime,
+            unreadable: self.kept_over_unreadable,
             len: self.saved_len,
             hash: self.saved_hash,
         }
@@ -717,6 +720,7 @@ impl Doc {
     fn mark_written(&mut self, version: u64, len: usize, hash: u64) {
         self.saved_len = len;
         self.saved_hash = hash;
+        self.kept_over_unreadable = None;
         if self.version == version || (self.text.len() == len && hash_text(&self.text) == hash) {
             self.saved_version = self.version;
         } else if self.saved_version == self.version {
@@ -766,6 +770,7 @@ impl Doc {
             saved_version: version,
             saved_len: 0,
             saved_hash: 0,
+            kept_over_unreadable: None,
             line_ending: l.line_ending,
             bom: l.bom,
             read_only: l.lossy,
@@ -1171,7 +1176,10 @@ impl DocStore {
             doc.save_error = None;
         }
         if doc.disk_mtime == Some(m) {
-            return;
+            if !changed || doc.kind.is_viewed() {
+                return;
+            }
+            doc.disk_mtime = None;
         }
         if !changed || !has_text(doc.kind) {
             doc.disk_mtime = Some(m);

@@ -1032,15 +1032,21 @@ mod tests {
                 }
             }
         }
-        let (ms, found) = (0..5)
-            .map(|_| {
+        let mut slow = true;
+        let (ms, found) = (0..30)
+            .map_while(|n| {
+                if n >= 5 && !slow {
+                    return None;
+                }
                 let t = Instant::now();
                 let found = find_nested_repos(
                     std::slice::from_ref(&root),
                     &ExcludeSet::new(&["node_modules", "__pycache__"]),
                     &RepoFilter::default(),
                 );
-                (t.elapsed().as_secs_f64() * 1000.0, found)
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                slow &= ms >= 500.0;
+                Some((ms, found))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .unwrap();

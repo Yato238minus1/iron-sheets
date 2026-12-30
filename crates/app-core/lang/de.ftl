@@ -3325,3 +3325,7 @@ program-could-not-show-the-file = { $program } konnte die Datei nicht anzeigen: 
 program-is-preparing-the-pages = { $program } bereitet die Seiten vor...
 shows-the-pages-as-program-prints = Zeigt die Seiten so, wie { $program } sie druckt; { $program } muss installiert sein
 this-file-was-downloaded-from-the = Diese Datei wurde aus dem Internet geladen. Wenn du ihr vertraust, lass sie zuerst in ihren Windows-Eigenschaften zu
+
+another-program-is-using-the-clipboard = Ein anderes Programm benutzt die Zwischenablage. Füge noch einmal ein
+a-diagram-is-still-being-exported-2 = Ein Diagramm wird noch exportiert. Wenn du jetzt beendest, wird der Export abgebrochen.
+some-notes-are-not-saved-yet = Einige Notizen sind noch nicht gespeichert
