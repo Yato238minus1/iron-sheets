@@ -4444,7 +4444,7 @@ dependencies = [
 
 [[package]]
 name = "iron-sheets"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "criterion",
  "egui",
@@ -4471,7 +4471,7 @@ dependencies = [
 
 [[package]]
 name = "iron-sheets-app-core"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "aho-corasick",
  "alacritty_terminal",
@@ -4515,7 +4515,7 @@ dependencies = [
 
 [[package]]
 name = "iron-sheets-core"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "calamine",
  "cfb",
@@ -4543,7 +4543,7 @@ dependencies = [
 
 [[package]]
 name = "iron-sheets-md"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "comrak",
  "criterion",
@@ -4558,7 +4558,7 @@ dependencies = [
 
 [[package]]
 name = "iron-sheets-symrec"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "codex",
  "ttf-parser",
@@ -4566,7 +4566,7 @@ dependencies = [
 
 [[package]]
 name = "iron-sheets-typst"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "codex",
  "comemo",
@@ -4592,7 +4592,7 @@ dependencies = [
 
 [[package]]
 name = "iron-sheets-ui-egui"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "arboard",
  "chrono",
