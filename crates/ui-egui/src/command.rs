@@ -77,9 +77,14 @@ pub fn collect_shortcuts(ctx: &egui::Context, state: &mut AppState) {
 
 fn typed(e: &egui::Event) -> Option<&str> {
     match e {
-        egui::Event::Text(t)
-        | egui::Event::Paste(t)
-        | egui::Event::Ime(egui::ImeEvent::Commit(t)) => Some(t),
+        egui::Event::Paste(t) => Some(t),
+        _ => typed_text(e),
+    }
+}
+
+pub(crate) fn typed_text(e: &egui::Event) -> Option<&str> {
+    match e {
+        egui::Event::Text(t) | egui::Event::Ime(egui::ImeEvent::Commit(t)) => Some(t),
         _ => None,
     }
 }

@@ -19,6 +19,7 @@ pub const CHEVRON_W: f32 = 14.0;
 const DRAG_START: f32 = 8.0;
 const FREE_ROWS: f32 = 3.0;
 const LINK_W: f32 = 16.0;
+const TYPE_AHEAD_SECS: f64 = 1.0;
 
 #[derive(Default)]
 pub struct FilesPanel {
@@ -52,6 +53,53 @@ pub struct FilesPanel {
     root_drag: Option<(PathBuf, u64)>,
     link: LinkMark,
     twins: (Option<u64>, Vec<String>, FxHashSet<usize>),
+    ahead: TypeAhead,
+}
+
+#[derive(Default)]
+struct TypeAhead {
+    text: String,
+    at: f64,
+}
+
+impl TypeAhead {
+    fn live(&self, now: f64) -> bool {
+        !self.text.is_empty() && now - self.at < TYPE_AHEAD_SECS
+    }
+
+    fn push(&mut self, typed: &str, now: f64) {
+        if !self.live(now) {
+            self.text.clear();
+        }
+        for c in typed.chars().filter(|c| !c.is_control()) {
+            if !(self.text.is_empty() && c.is_whitespace()) {
+                self.text.extend(c.to_lowercase());
+                self.at = now;
+            }
+        }
+    }
+
+    fn find<'a>(
+        &self,
+        n: usize,
+        from: usize,
+        name: impl Fn(usize) -> Option<&'a str>,
+    ) -> Option<usize> {
+        let first = self.text.chars().next()?;
+        let repeated = self.text.chars().all(|c| c == first);
+        let (needle, start) = if repeated {
+            (&self.text[..first.len_utf8()], from + 1)
+        } else {
+            (self.text.as_str(), from)
+        };
+        let starts = |s: &str| {
+            let mut have = s.chars().flat_map(char::to_lowercase);
+            needle.chars().all(|c| have.next() == Some(c))
+        };
+        (0..n)
+            .map(|k| (start + k) % n)
+            .find(|&k| name(k).is_some_and(starts))
+    }
 }
 
 struct Trashing {
@@ -279,6 +327,7 @@ struct TreeOut {
     copy: Option<Vec<PathBuf>>,
     paste: Option<PathBuf>,
     beside: Option<PathBuf>,
+    typed: String,
 }
 
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
@@ -480,7 +529,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
     state.ui.files.pending_focus = o.pending.filter(|(_, left)| *left > 0);
     if let Some(focused) = o.focused {
-        key_nav(state, focused, &mut o.toggles);
+        key_nav(state, focused, &o.typed, now, &mut o.toggles);
     }
     for p in o.toggles {
         start_toggle(state, &p, now, dur);
@@ -1280,11 +1329,11 @@ fn item_row(
     rect: egui::Rect,
 ) {
     let e = &row.entry;
-    let resp = ui.interact(
-        rect,
-        salted(Id::NULL.with(("tree_row", &e.path, shown_root)), files.salt),
-        Sense::click_and_drag(),
-    );
+    let id = salted(Id::NULL.with(("tree_row", &e.path, shown_root)), files.salt);
+    if files.ahead.live(f.now) && ui.memory(|m| m.has_focus(id)) {
+        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+    }
+    let resp = ui.interact(rect, id, Sense::click_and_drag());
     if o.pending.as_ref().is_some_and(|(p, _)| *p == e.path) {
         resp.request_focus();
         o.pending = None;
@@ -1379,6 +1428,12 @@ fn item_row(
                 copy || i.consume_key(egui::Modifiers::COMMAND, egui::Key::C),
                 paste || i.consume_key(egui::Modifiers::COMMAND, egui::Key::V),
             )
+        });
+        o.typed = ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(crate::command::typed_text)
+                .collect()
         });
         if del {
             o.trash = Some((i, (**e).clone(), resp.id));
@@ -1797,6 +1852,7 @@ fn row_click(
         resp.clicked() || (resp.drag_stopped_by(egui::PointerButton::Primary) && released_here());
     if clicked {
         resp.request_focus();
+        files.ahead.text.clear();
     }
     let enter = clicked && resp.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
     let new_tab = (cmd && enter) || resp.middle_clicked();
@@ -1956,6 +2012,8 @@ fn drag_end(
 fn key_nav(
     state: &mut AppState,
     (idx, path, depth, is_dir, mut expanded, key, extend): Focused,
+    typed: &str,
+    now: f64,
     toggles: &mut Vec<PathBuf>,
 ) {
     let rows = state.tree.rows();
@@ -1979,8 +2037,29 @@ fn key_nav(
         }
         _ => Some(t),
     };
+    let roots = &state.workspace.roots;
+    let files = &mut state.ui.files;
+    if key != Nav::None {
+        files.ahead.text.clear();
+    }
     let target = match key {
-        Nav::None => None,
+        Nav::None if typed.is_empty() => None,
+        Nav::None => {
+            files.ahead.push(typed, now);
+            let labels = &files.root_labels;
+            files.ahead.find(rows.len(), idx, |k| {
+                let r = &rows[k];
+                let hidden = closing.is_some_and(|(i, n)| k > i && k <= i + n);
+                if r.skeleton || r.note.is_some() || hidden {
+                    return None;
+                }
+                let root = roots.iter().position(|p| r.is_root && *p == r.entry.path);
+                Some(match root.and_then(|i| labels.get(i)) {
+                    Some(label) => &label.0,
+                    None => &r.entry.name,
+                })
+            })
+        }
         Nav::Down => (idx + 1..rows.len()).find(|&k| !rows[k].skeleton),
         Nav::Up => (0..idx).rev().find(|&k| !rows[k].skeleton),
         Nav::Home => (0..rows.len()).find(|&k| !rows[k].skeleton),
