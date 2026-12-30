@@ -300,7 +300,13 @@ pub fn parse(bytes: &[u8]) -> Result<SettingsFile, String> {
             g
         }
         Some(_) => return Err("\"global\" is not an object".into()),
-        None => file,
+        None => {
+            let known = AppConfig::default().to_map().map_err(|e| e.to_string())?;
+            if workspace.is_none() && !file.keys().any(|k| known.contains_key(k)) {
+                return Err("not a settings file (it has no setting)".into());
+            }
+            file
+        }
     };
     global.retain(|k, _| REV_KEYS.contains(&k.as_str()) || !RUNTIME_KEYS.contains(&k.as_str()));
     Ok(SettingsFile { global, workspace })
@@ -506,6 +512,20 @@ mod tests {
         assert_eq!(g.sidebar_width, 400.0);
         assert!(!o.contains_key("sidebar_width"));
         assert!(o.contains_key("show_line_numbers"));
+    }
+
+    #[test]
+    fn a_file_without_any_setting_is_not_imported() {
+        for other in ["{}", r#"{"name": "x", "version": "1.0.0"}"#] {
+            assert!(parse(other.as_bytes()).is_err(), "{other}");
+        }
+        for ours in [
+            r#"{"tab_width": 3}"#,
+            r#"{"global": {}}"#,
+            r#"{"workspace": {}}"#,
+        ] {
+            assert!(parse(ours.as_bytes()).is_ok(), "{ours}");
+        }
     }
 
     #[test]

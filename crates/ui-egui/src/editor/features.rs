@@ -831,6 +831,17 @@ impl EditorFeatures {
                 }
                 ui.memory_mut(|m| m.request_focus(id));
             }
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        tab: true,
+                        escape: true,
+                    },
+                );
+            });
         }
         self.math_after(ui, state, ti, out.cursor_rect);
         #[cfg(feature = "typst")]

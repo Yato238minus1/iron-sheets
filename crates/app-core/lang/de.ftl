@@ -1713,6 +1713,7 @@ workspace = Arbeitsbereich
 
 no-matches = Keine Treffer
 n-replaced = { $n } ersetzt
+n-replaced-more-remain = { $n } ersetzt, weitere sind übrig
 remove-shortcuts = Tastenkürzel entfernen
 reset-shortcut-to-default = Tastenkürzel auf Standard zurücksetzen
 set-shortcut-alt-enter = Tastenkürzel setzen… (Alt+Eingabe)

@@ -734,6 +734,7 @@ the-save-thread-is-not-running = the save thread is not running
 
 bad-regex = bad regex
 n-replaced = { $n } replaced
+n-replaced-more-remain = { $n } replaced, more remain
 no-matches = No matches
 
 ## crates/app-core/src/editor/surfaces.rs
