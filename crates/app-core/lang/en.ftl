@@ -1021,6 +1021,7 @@ the-search-stopped-type-to-try = The search stopped. Type to try again.
 ## crates/app-core/src/plugins/module.rs
 
 cannot-open-plugins-folder-error = Cannot open plugins folder: { $error }
+cannot-uninstall-plugin-name-error = Cannot uninstall plugin { $name }: { $error }
 n-new-plugins =
     { $n ->
         [one] { $n } new plugin
@@ -1032,6 +1033,7 @@ plugins-are-turned-off-settings-plugins = Plugins are turned off (Settings > Plu
 plugins-cannot-start-their-thread-error = Plugins cannot start their thread: { $error }
 plugins-stopped = Plugins stopped
 review = Review
+uninstalled-plugin-name-its-folder-is = Uninstalled plugin { $name }; its folder is in the trash
 
 ## crates/app-core/src/prefetch.rs
 
@@ -2774,6 +2776,10 @@ turn-spell-check-on-to-edit = Turn Spell check on to edit the word list.
 turn-spell-check-on-to-see = Turn Spell check on to see the dictionaries.
 unbound = unbound
 unbound-2 = Unbound
+uninstall = Uninstall
+uninstall-2 = Uninstall…
+uninstall-name-its-folder-with-the = Uninstall { $name }? Its folder, with the data the plugin saved, goes to the trash.
+uninstall-plugin = Uninstall plugin
 unregister = Unregister
 use-a-colour-picked-for-you = Use a colour picked for you
 use-the-value-for-all-workspaces = Use the value for all workspaces

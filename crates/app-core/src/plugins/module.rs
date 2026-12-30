@@ -1280,6 +1280,30 @@ impl PluginHost {
             })
     }
 
+    fn uninstall(&mut self, id: &str) -> bool {
+        let list = self.plugins.iter().flatten();
+        let Some((at, dir, name)) = list
+            .enumerate()
+            .find(|(_, p)| p.id() == id && p.dir.parent() == self.dir.as_deref())
+            .map(|(i, p)| (i, p.dir.clone(), p.name()))
+        else {
+            return false;
+        };
+        if !self.send(Job::Uninstall { dir, name }) {
+            return false;
+        }
+        if let Some(list) = &mut self.plugins {
+            list.remove(at);
+        }
+        self.clear_plugin_visuals(id);
+        let prefix = format!("{id}/");
+        self.panes_asked.retain(|k| !k.starts_with(&prefix));
+        self.panel_gen += 1;
+        self.recompute();
+        self.invalidate();
+        true
+    }
+
     fn listed(&mut self, found: worker::Listing) {
         let mut old = self.plugins.take().unwrap_or_default();
         let list: Vec<PluginInfo> = found
@@ -1330,6 +1354,24 @@ impl PluginHost {
     fn take(&mut self, m: Msg) {
         match m {
             Msg::Listed(found) => self.listed(found),
+            Msg::Uninstalled { name, error } => self.notices.push(match error {
+                None => (
+                    fill(
+                        tr("Uninstalled plugin {name}; its folder is in the trash"),
+                        &[("name", &name)],
+                    ),
+                    None,
+                    8,
+                ),
+                Some(e) => (
+                    fill(
+                        tr("Cannot uninstall plugin {name}: {error}"),
+                        &[("name", &name), ("error", &e)],
+                    ),
+                    None,
+                    30,
+                ),
+            }),
             Msg::Toast { plugin, text } => {
                 let text = format!("{}: {}", self.name_of(&plugin), cap(&text, MAX_TOAST));
                 self.notices.push((text, None, 8));
@@ -1886,6 +1928,7 @@ pub(crate) fn run(state: &mut CoreMut<'_>, id: &str, arg: String) {
             host.retry(p);
             true
         }
+        (_, Some((p, "@uninstall"))) => host.uninstall(p),
         (_, Some((p, "@cell"))) => host.pane_click(p, &arg, true),
         (_, Some((p, "@row"))) if arg.matches(' ').count() >= 2 => host.pane_click(p, &arg, false),
         (_, Some((p, "@row"))) => match arg.split_once(' ').map(|(r, s)| (r.parse(), s.parse())) {

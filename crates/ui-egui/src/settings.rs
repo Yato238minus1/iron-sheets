@@ -550,6 +550,11 @@ fn content(
         Err(e) => state.status.error(e),
     }
     let asking = ui_state.confirm_reset;
+    #[cfg(feature = "plugins")]
+    let asking = asking
+        || ui
+            .data(|d| d.get_temp::<PluginInstallUi>(plugin_install_id()))
+            .is_some_and(|p| p.uninstall.is_some());
     if !asking
         && ui_state.editing.is_some()
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -2459,6 +2464,41 @@ struct PluginInstallUi {
     rx: Option<crossbeam_channel::Receiver<PickedPlugin>>,
     replace_id: Option<String>,
     feedback: Option<Result<String, String>>,
+    uninstall: Option<(String, String)>,
+}
+
+#[cfg(feature = "plugins")]
+fn plugin_install_id() -> egui::Id {
+    egui::Id::NULL.with("plugins_install_ui")
+}
+
+#[cfg(feature = "plugins")]
+fn confirm_uninstall(ctx: &egui::Context, asked: &mut Option<(String, String)>) -> Option<String> {
+    let (id, name) = asked.clone()?;
+    let mut ok = false;
+    let r = egui::Modal::new(egui::Id::NULL.with("plugin_uninstall")).show(ctx, |ui| {
+        ui.set_max_width(420.0);
+        ui.heading(tr("Uninstall plugin"));
+        ui.separator();
+        ui.label(fill(
+            tr("Uninstall {name}? Its folder, with the data the plugin saved, goes to the trash."),
+            &[("name", &name)],
+        ));
+        ui.horizontal(|ui| {
+            let cancel = ui.button(tr("Cancel"));
+            if ui.memory(|m| m.focused().is_none()) {
+                cancel.request_focus();
+            }
+            ok = ui.button(tr("Uninstall")).clicked();
+            if cancel.clicked() || ok {
+                *asked = None;
+            }
+        });
+    });
+    if r.should_close() {
+        *asked = None;
+    }
+    ok.then_some(id)
 }
 
 #[cfg(feature = "plugins")]
@@ -2747,7 +2787,7 @@ fn plugins_row(
         arg: String::new(),
     };
     let mut changed = false;
-    let install_id = egui::Id::NULL.with("plugins_install_ui");
+    let install_id = plugin_install_id();
     let mut install: PluginInstallUi = ui
         .ctx()
         .data(|d| d.get_temp(install_id))
@@ -2997,6 +3037,21 @@ fn plugins_row(
                             if ui.button(tr("Open folder")).clicked() {
                                 commands.push(crate::command::Command::OpenExternal(p.dir.clone()));
                             }
+                            if p.dir.parent() == Some(dir.as_path())
+                                && ui
+                                    .add_enabled(
+                                        install.rx.is_none(),
+                                        egui::Button::new(tr("Uninstall…")),
+                                    )
+                                    .clicked()
+                            {
+                                install.uninstall = Some((id.clone(), p.name()));
+                                ui.memory_mut(|m| {
+                                    if let Some(f) = m.focused() {
+                                        m.surrender_focus(f);
+                                    }
+                                });
+                            }
                         });
                         if matches!(plugin_state, PluginState::Enabled | PluginState::Slow(_))
                             && !p.settings.is_empty()
@@ -3055,6 +3110,11 @@ fn plugins_row(
             }
         }
     });
+    if let Some(id) = confirm_uninstall(ui.ctx(), &mut install.uninstall) {
+        changed |= cfg.plugins.remove(&id).is_some();
+        install.feedback = None;
+        commands.push(run(format!("{id}/@uninstall")));
+    }
     ui.ctx().data_mut(|d| d.insert_temp(install_id, install));
     changed
 }

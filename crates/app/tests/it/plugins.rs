@@ -809,6 +809,91 @@ fn settings_install_button_and_drag_drop_install() {
     );
 }
 
+#[test]
+fn a_plugin_is_uninstalled_after_a_question_and_its_approval_is_gone() {
+    let fx = Fx::new();
+    let root = iron_sheets_core::plugins::plugins_dir(&fx.dirs());
+    for (id, toml) in [
+        ("broken", "id = 1".to_string()),
+        (
+            "hello",
+            "id = \"hello\"\nname = \"Hello\"\napi = 1\n[[commands]]\nid = \"greet\"\ntitle = \"Hello: greet\"\n".into(),
+        ),
+        ("other", "id = \"other\"\nname = \"Other\"\napi = 1\n".into()),
+    ] {
+        let dir = root.join(id);
+        std::fs::create_dir_all(&dir).expect("plugin dir");
+        std::fs::write(dir.join("plugin.toml"), toml).expect("manifest");
+        write_wasm(&dir, &hello());
+    }
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.module_plugins = true;
+    let on = iron_sheets_core::config::PluginGrant {
+        enabled: true,
+        ..Default::default()
+    };
+    o.config.plugins.insert("hello".into(), on);
+    let mut h = harness(o);
+    h.set_size(vec2(1100.0, 720.0));
+    let ids = |s: &AppState| -> Vec<String> {
+        let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+        host.plugins()
+            .unwrap_or_default()
+            .iter()
+            .map(|p| p.id())
+            .collect()
+    };
+    wait(&mut h, "plugins listed", |s| ids(s).len() == 3);
+    st(&mut h).settings.open = true;
+    st(&mut h).settings.section = iron_sheets::settings::Section::Plugins;
+    settle(&mut h);
+    let ask = |h: &mut H, row: usize| {
+        h.get_all_by_label("Uninstall…")
+            .nth(row)
+            .expect("button")
+            .click();
+        settle(h);
+    };
+
+    ask(&mut h, 1);
+    h.get_by_label_contains("Uninstall Hello?");
+    shot(&mut h, "plugins_uninstall");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(h.query_by_label_contains("Uninstall Hello?").is_none());
+    assert!(root.join("hello").is_dir() && ids(st(&mut h)).len() == 3);
+    ask(&mut h, 1);
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert!(root.join("hello").is_dir(), "Enter runs Cancel");
+
+    ask(&mut h, 1);
+    h.get_by_label("Uninstall").click();
+    wait(&mut h, "uninstalled", |s| {
+        notice(s) == "Uninstalled plugin Hello; its folder is in the trash"
+    });
+    assert!(!root.join("hello").exists());
+    assert_eq!(ids(st(&mut h)), ["broken", "other"]);
+    let s = st(&mut h);
+    assert!(!s.config.plugins.contains_key("hello"), "asks again later");
+    let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+    assert!(host.commands().is_empty());
+
+    settle(&mut h);
+    ask(&mut h, 0);
+    h.get_by_label("Uninstall").click();
+    wait(&mut h, "broken one gone", |s| ids(s) == ["other"]);
+    wait(&mut h, "its folder too", |s| notice(s).contains("broken"));
+    assert!(!root.join("broken").exists() && root.join("other").is_dir());
+
+    ask(&mut h, 0);
+    std::fs::remove_dir_all(root.join("other")).expect("remove");
+    h.get_by_label("Uninstall").click();
+    wait(&mut h, "failure told", |s| {
+        notice(s).starts_with("Cannot uninstall plugin Other:")
+    });
+}
+
 fn build_plugin(name: &str) -> std::path::PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../plugins")

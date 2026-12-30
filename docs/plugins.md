@@ -95,8 +95,9 @@ Keep `plugin.toml` next to the `.wasm` file it names (`wasm = "sample_wordcount.
 
 1. **Settings**: Open **Settings > Plugins** and click **Install plugin…**. Choose either a single `.wasm` file (carrying `iron-sheets.manifest`) or a `plugin.toml` file (with its `.wasm` next to it).
 2. **Replace an existing plugin**: On any plugin row in **Settings > Plugins**, click **Replace (.wasm)…** and pick a new `.wasm` (or `plugin.toml`). Iron Sheets validates the new plugin first, removes the old plugin folder cleanly, installs the replacement, and reloads plugins automatically.
-3. **Drag-and-drop**: Drag and drop a `.wasm` or `plugin.toml` file directly onto the iron sheets window. The status bar reports success or any validation error, and reloads plugins if the Plugins module is on.
-4. **Manual install**: Copy `plugin.toml` and the `.wasm` into `<plugins>/<id>/`, then click **Reload** in **Settings > Plugins** (or run **Plugins: reload**).
+3. **Uninstall a plugin**: click **Uninstall…** on its row in **Settings > Plugins** and confirm. The plugin stops, its approval is removed (installing it again asks again), and its folder, with the data it saved (`state.json`, `kv.json`), goes to the system trash. This also works for a plugin that failed to load. Without the app: delete its folder.
+4. **Drag-and-drop**: Drag and drop a `.wasm` or `plugin.toml` file directly onto the iron sheets window. The status bar reports success or any validation error, and reloads plugins if the Plugins module is on.
+5. **Manual install**: Copy `plugin.toml` and the `.wasm` into `<plugins>/<id>/`, then click **Reload** in **Settings > Plugins** (or run **Plugins: reload**).
 
 A newly installed plugin (or one asking for more permissions than before) waits in **not approved** state. Click **Review** on the `"1 new plugin"` toast or open **Settings > Plugins** and click **Enable**.
 

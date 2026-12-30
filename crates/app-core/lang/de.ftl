@@ -109,6 +109,8 @@ n-new-plugins =
     }
 plugin-command-id-is-not-available = Plugin-Befehl { $id } ist nicht verfügbar
 plugin-name-stopped-reason = Plugin { $name } angehalten: { $reason }
+uninstalled-plugin-name-its-folder-is = Plugin { $name } deinstalliert; der Ordner liegt im Papierkorb
+cannot-uninstall-plugin-name-error = Plugin { $name } kann nicht deinstalliert werden: { $error }
 plugins-are-turned-off-settings-plugins = Plugins sind ausgeschaltet (Einstellungen > Plugins)
 plugins-cannot-start-their-thread-error = Plugins können ihren Thread nicht starten: { $error }
 plugins-stopped = Plugins angehalten
@@ -2946,6 +2948,10 @@ with-names = Mit { $names }
 title-shared-live = { $title }, live geteilt
 reading-the-notes = Notizen werden gelesen…
 
+uninstall = Deinstallieren
+uninstall-2 = Deinstallieren …
+uninstall-plugin = Plugin deinstallieren
+uninstall-name-its-folder-with-the = { $name } deinstallieren? Der Ordner mit den Daten, die das Plugin gespeichert hat, kommt in den Papierkorb.
 replace-this-plugin-with-another-wasm = Dieses Plugin durch eine andere .wasm oder plugin.toml ersetzen
 replace-plugin-name = Plugin { $name } ersetzen
 replace-wasm = Ersetzen (.wasm)…
