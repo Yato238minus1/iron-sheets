@@ -187,6 +187,15 @@ fn quick_switcher_create_row_creates_note() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::O);
     settle(&mut h);
     typ(&mut h, "Brand New Idea");
+    for _ in wait_frames() {
+        if h.query_by_label_contains("Create note 'Brand New Idea'")
+            .is_some()
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
     h.get_by_label_contains("Create note 'Brand New Idea'");
     shot(&mut h, "panels-03-palette-create");
     h.key_press(Key::ArrowUp);
