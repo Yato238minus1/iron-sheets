@@ -22,16 +22,19 @@ impl Document {
         let name = name.trim();
         let lower = name.to_lowercase();
         let name_slug = comrak::Anchorizer::new().anchorize(name);
-        self.blocks.iter().position(|b| match &b.kind {
-            BlockKind::Heading { content, slug, .. } => {
-                let t = content.text.replace('\u{FFFC}', "");
-                t.trim().to_lowercase() == lower
-                    || *slug == lower
-                    || *slug == name_slug
-                    || slug_base(slug) == name_slug
-            }
-            _ => false,
-        })
+        let position = |exact: bool| {
+            self.blocks.iter().position(|b| match &b.kind {
+                BlockKind::Heading { content, slug, .. } if exact => {
+                    let t = content.text.replace('\u{FFFC}', "");
+                    t.trim().to_lowercase() == lower || *slug == lower
+                }
+                BlockKind::Heading { slug, .. } => {
+                    *slug == name_slug || slug_base(slug) == name_slug
+                }
+                _ => false,
+            })
+        };
+        position(true).or_else(|| position(false))
     }
 
     pub fn block_at_line(&self, line: u32) -> Option<usize> {
@@ -39,6 +42,21 @@ impl Document {
         let i = i.checked_sub(1)?;
         (line < self.blocks[i].lines.end).then_some(i)
     }
+}
+
+pub fn heading_index(titles: &[&str], name: &str) -> Option<usize> {
+    let src: String = titles.iter().map(|t| format!("# {t}\n\n")).collect();
+    let doc = crate::parse::parse(&src);
+    if let Some(at) = doc.find_heading(name) {
+        let before = doc.blocks[..at].iter();
+        return Some(
+            before
+                .filter(|b| matches!(b.kind, BlockKind::Heading { .. }))
+                .count(),
+        );
+    }
+    let want = name.trim().to_lowercase();
+    titles.iter().position(|t| t.trim().to_lowercase() == want)
 }
 
 fn slug_base(slug: &str) -> &str {

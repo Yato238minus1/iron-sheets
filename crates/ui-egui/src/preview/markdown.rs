@@ -1392,10 +1392,20 @@ fn url_command(note: &Path, u: &str, new_tab: bool) -> Option<Command> {
                 new_tab,
             });
         }
-        return Some(Command::OpenPath {
-            path: full,
-            new_tab,
-            line: None,
+        let heading = frag
+            .filter(|f| !f.is_empty() && iron_sheets_core::FileKind::from_path(&full).is_note());
+        return Some(match heading {
+            Some(h) => Command::OpenLink {
+                note: String::new(),
+                heading: Some(h),
+                from: Some(iron_sheets_core::index::lexical(&full)),
+                new_tab,
+            },
+            None => Command::OpenPath {
+                path: full,
+                new_tab,
+                line: None,
+            },
         });
     }
     let name = dec.strip_suffix(".md").unwrap_or(&dec).to_string();
@@ -5190,6 +5200,30 @@ mod tests {
     use egui::epaint::FontColorTransferFunction as Tf;
     use egui::{Rect, pos2, vec2};
     use std::time::Duration;
+
+    #[test]
+    fn a_link_to_a_heading_in_a_file_keeps_the_heading() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+        std::fs::write(&b, "# B\n").expect("write");
+        let heading_of = |u: &str| match super::url_command(&a, u, false) {
+            Some(super::Command::OpenLink {
+                note,
+                heading,
+                from,
+                ..
+            }) => {
+                assert_eq!((note.as_str(), from.as_ref()), ("", Some(&b)), "{u}");
+                heading
+            }
+            Some(super::Command::OpenPath { .. }) => None,
+            other => panic!("{u}: {other:?}"),
+        };
+        assert_eq!(heading_of("b.md#my-heading").as_deref(), Some("my-heading"));
+        assert_eq!(heading_of("./b.md#a%20b").as_deref(), Some("a b"));
+        assert_eq!(heading_of("b.md#"), None);
+        assert_eq!(heading_of("b.md"), None);
+    }
 
     #[test]
     fn the_caret_on_a_line_of_html_items_lands_in_its_item() {

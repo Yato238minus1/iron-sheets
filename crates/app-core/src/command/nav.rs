@@ -404,6 +404,7 @@ pub(super) fn open_link(
     new_tab: bool,
 ) {
     let mut found: Option<(PathBuf, Option<u32>)> = None;
+    let mut missing = None;
     if note.trim().is_empty() {
         found = from.clone().map(|f| (f, None));
     }
@@ -435,14 +436,20 @@ pub(super) fn open_link(
         }
         if let (Some((path, line)), Some(h)) = (found.as_mut(), heading) {
             if let Some(meta) = g.by_path(path).and_then(|id| g.get(id)) {
-                let want = h.trim().to_lowercase();
-                *line = meta
-                    .headings
-                    .iter()
-                    .find(|x| x.text.trim().to_lowercase() == want)
-                    .map(|x| x.line);
+                let titles: Vec<&str> = meta.headings.iter().map(|x| x.text.as_str()).collect();
+                *line =
+                    iron_sheets_md::model::heading_index(&titles, h).map(|i| meta.headings[i].line);
+                if line.is_none() && names_a_heading(meta, h) {
+                    missing = Some(fill(
+                        tr("Heading \"{heading}\" not found in {name}"),
+                        &[("heading", h.trim()), ("name", &meta.stem)],
+                    ));
+                }
             }
         }
+    }
+    if let Some(text) = missing {
+        state.status.info(text);
     }
     match found {
         #[cfg(feature = "pdf-view")]
@@ -498,6 +505,20 @@ pub(super) fn open_link(
             );
         }
     }
+}
+
+fn names_a_heading(meta: &iron_sheets_core::index::NoteMeta, fragment: &str) -> bool {
+    let f = fragment.trim();
+    let page = meta.kind == FileKind::Typst
+        && iron_sheets_core::links::parse_pdf_fragment(f)
+            .page
+            .is_some();
+    matches!(meta.kind, FileKind::Markdown | FileKind::Typst)
+        && meta.size <= iron_sheets_core::index::MAX_NOTE_BYTES
+        && !f.is_empty()
+        && !f.starts_with('^')
+        && !f.contains('#')
+        && !page
 }
 
 fn link_file(name: &str) -> (&str, &str) {

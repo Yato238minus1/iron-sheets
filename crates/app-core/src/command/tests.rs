@@ -4935,3 +4935,43 @@ fn scrolling_to_a_heading_records_a_jump_and_to_a_plain_line_does_not() {
         "the same heading again is a new jump"
     );
 }
+
+#[test]
+fn a_heading_link_to_another_note_accepts_slugs_and_tells_of_a_missing_one() {
+    let (_d, mut state) = crate::test_support::state_with(&[
+        ("a.md", "links"),
+        (
+            "b.md",
+            "intro\n\n## My **Heading**!\n\ntext\n\n## My Heading\n",
+        ),
+    ]);
+    let (a, b) = (state.vault_path("a.md"), state.vault_path("b.md"));
+    let mut follow = |heading: &str| {
+        state.tabs.tabs.clear();
+        state.tabs.active = None;
+        state.status = Default::default();
+        let _ = execute(
+            &mut state,
+            &mut TestPlatform,
+            Command::OpenLink {
+                note: "b".into(),
+                heading: Some(heading.into()),
+                from: Some(a.clone()),
+                new_tab: false,
+            },
+        );
+        let tab = state.tabs.active_tab().expect("tab");
+        assert_eq!(tab.path, b, "{heading}");
+        let told = state.status.current().map(|m| m.text.clone());
+        (tab.pending_line, told)
+    };
+    assert_eq!(follow("my heading"), (Some(6), None));
+    assert_eq!(follow("my-heading"), (Some(2), None));
+    assert_eq!(follow("my-heading-1"), (Some(6), None));
+    assert_eq!(follow("My **Heading**!"), (Some(2), None));
+    let gone = Some("Heading \"gone\" not found in b".to_string());
+    assert_eq!(follow("gone"), (None, gone));
+    for other in ["^block", "A#B"] {
+        assert_eq!(follow(other), (None, None), "{other}");
+    }
+}
