@@ -183,3 +183,61 @@ fn an_open_terminal_paints_nothing_when_idle() {
     settle(&mut h);
     settles_at(&mut h, "terminal", 0);
 }
+
+#[test]
+fn a_notice_stays_while_the_pointer_or_the_keyboard_is_on_it() {
+    let (_fx, mut h) = open("Note.md", "text\n", ViewMode::Preview, |_| {});
+    let notify = |h: &mut H, text: &str| {
+        let undo = Some(("Undo", Command::UndoRemoveRoot));
+        h.state_mut().app().state.notify(text, undo, 600);
+        h.run_steps(3);
+    };
+    let run_out = |h: &mut H| {
+        let n = h.state_mut().app().state.notice.as_mut();
+        n.expect("notice").until = Instant::now();
+        h.run_steps(3);
+    };
+    let text = |h: &mut H| {
+        let n = h.state_mut().app().state.notice.as_ref();
+        n.map(|n| n.text.clone())
+    };
+    let rest = |h: &mut H| {
+        let n = h.state_mut().app().state.notice.as_ref();
+        let left = n.expect("notice").until - Instant::now();
+        assert!(
+            left > Duration::from_secs(1) && left <= Duration::from_secs(2),
+            "{left:?}"
+        );
+    };
+
+    notify(&mut h, "Moved it");
+    let at = h.get_by_label("Moved it").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(3);
+    run_out(&mut h);
+    assert_eq!(
+        text(&mut h).as_deref(),
+        Some("Moved it"),
+        "under the pointer"
+    );
+    settles_at(&mut h, "notice under the pointer", 0);
+    notify(&mut h, "Moved again");
+    assert_eq!(text(&mut h).as_deref(), Some("Moved again"), "replaced");
+    run_out(&mut h);
+    h.event(egui::Event::PointerGone);
+    h.run_steps(3);
+    rest(&mut h);
+    run_out(&mut h);
+    assert_eq!(text(&mut h), None, "gone once the rest of the time is over");
+
+    notify(&mut h, "Moved it");
+    h.get_by_label("Undo").focus();
+    h.run_steps(3);
+    run_out(&mut h);
+    assert_eq!(text(&mut h).as_deref(), Some("Moved it"), "button focused");
+    settles_at(&mut h, "notice with keyboard focus", 0);
+    let focused = h.ctx.memory(egui::Memory::focused).expect("focus");
+    h.ctx.memory_mut(|m| m.surrender_focus(focused));
+    h.run_steps(3);
+    rest(&mut h);
+}

@@ -140,6 +140,7 @@ fn notify_inner(
         text,
         action,
         until: Instant::now() + Duration::from_secs(secs),
+        held: None,
     });
 }
 
@@ -233,6 +234,7 @@ pub struct Notice {
     pub text: String,
     pub action: Option<(&'static str, Command)>,
     pub until: Instant,
+    pub held: Option<bool>,
 }
 
 pub struct RemovedRoot {

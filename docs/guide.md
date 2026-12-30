@@ -43,6 +43,7 @@ instead of a vault:
 - you can put in folders from multiple locations without symlinks
 - at the first start the first button of the start page has the keyboard: arrow keys choose, Enter runs
 - a new note whose name is taken gets a number ("Welcome 1"); a notice says so and offers "Open the existing note"
+- a notice such as the one with Undo stays while the pointer is on it or one of its buttons has the keyboard focus, and about two seconds more after that; a newer notice replaces it
 - by name, the tree lists "Welcome" before "Welcome 1", whatever the file type
 - deleting with the Delete key, one or several marked rows, moves the keyboard on to the next row that stays
 - folders may overlap: a whole drive or home folder and a folder inside it can both be roots. A file in the inner folder shows under both roots in the file tree (one tab, one search hit, counted once in the status bar); it belongs to the innermost root (paths in quick open and search and exclude patterns are relative to it). Removing either root leaves the other working.
