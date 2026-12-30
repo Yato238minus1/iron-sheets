@@ -1345,14 +1345,14 @@ static COMMANDS: &[CommandInfo] = &[
         "pane.next",
         crate::tr_noop!("Next pane"),
         Some("Go"),
-        None,
+        sc(Mods::NONE, Key::F6),
         |_| Some(Command::Dock(DockOp::FocusStep { forward: true }))
     ),
     cmd!(
         "pane.previous",
         crate::tr_noop!("Previous pane"),
         Some("Go"),
-        None,
+        sc(Mods::SHIFT, Key::F6),
         |_| Some(Command::Dock(DockOp::FocusStep { forward: false }))
     ),
     cmd!(

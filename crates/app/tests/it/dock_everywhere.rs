@@ -311,7 +311,9 @@ fn stepping_to_a_pane_takes_the_keyboard_along() {
     settle(&mut h);
     st(&mut h).commands.push(Command::ActivateTab(0));
     settle(&mut h);
+    st(&mut h).focus_editor = true;
     st(&mut h).ui.dock.layout.show(ids[0]);
+    settle(&mut h);
     let text = |h: &mut H| {
         let st = st(h);
         let path = st.tabs.active_path().expect("note").to_path_buf();

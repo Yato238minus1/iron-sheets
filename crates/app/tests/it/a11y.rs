@@ -172,3 +172,28 @@ fn a_screen_reader_can_scroll_a_text_run_into_view() {
     assert!(offset(&mut h) > 0.0);
     assert_eq!(editor_doc(&mut h, "L.txt").1, caret);
 }
+
+#[test]
+fn f6_moves_the_keyboard_between_the_sidebar_and_the_note() {
+    let fx = Fx::new();
+    let mut h = open(&fx, "A.md", "text\n");
+    let in_editor = |h: &H| focused(h).0 == Role::MultilineTextInput;
+    assert!(in_editor(&h));
+    for (m, what) in [(Modifiers::NONE, "F6"), (Modifiers::SHIFT, "Shift+F6")] {
+        press(&mut h, m, Key::F6);
+        assert_eq!(focused(&h).0, Role::TreeItem, "{what} reaches the sidebar");
+        press(&mut h, m, Key::F6);
+        assert!(in_editor(&h), "{what} leaves the sidebar");
+    }
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::E);
+    assert_eq!(focused(&h).0, Role::TreeItem);
+    press(&mut h, Modifiers::NONE, Key::F6);
+    assert!(in_editor(&h), "also when another command moved there");
+    press(&mut h, Modifiers::COMMAND, Key::B);
+    press(&mut h, Modifiers::NONE, Key::F6);
+    assert!(
+        !h.state_mut().app().state.config.sidebar_visible,
+        "a hidden sidebar stays hidden"
+    );
+    assert!(in_editor(&h));
+}
