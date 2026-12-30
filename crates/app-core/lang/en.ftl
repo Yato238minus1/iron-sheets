@@ -1021,6 +1021,7 @@ the-search-stopped-type-to-try = The search stopped. Type to try again.
 ## crates/app-core/src/plugins/module.rs
 
 cannot-open-plugins-folder-error = Cannot open plugins folder: { $error }
+cannot-uninstall-plugin-name-error = Cannot uninstall plugin { $name }: { $error }
 n-new-plugins =
     { $n ->
         [one] { $n } new plugin
@@ -1032,6 +1033,7 @@ plugins-are-turned-off-settings-plugins = Plugins are turned off (Settings > Plu
 plugins-cannot-start-their-thread-error = Plugins cannot start their thread: { $error }
 plugins-stopped = Plugins stopped
 review = Review
+uninstalled-plugin-name-its-folder-is = Uninstalled plugin { $name }; its folder is in the trash
 
 ## crates/app-core/src/prefetch.rs
 
@@ -1101,6 +1103,7 @@ ask = Ask
 ask-about-unused-untitled-notes-after = Ask about unused untitled notes after
 ask-before-a-folder-dropped-on = Ask before a folder dropped on the window becomes a workspace folder
 ask-first-the-dialog-s-checkbox = Ask first; the dialog's checkbox turns this off
+ask-when-a-plugin-you-install = Ask when a plugin you install is already installed
 attachment-location = Attachment location
 attachment-specific-folder = Attachment specific folder
 attachment-subfolder-name = Attachment subfolder name
@@ -1166,6 +1169,7 @@ complete-typst-symbols-or-latex-commands = Complete Typst symbols or LaTeX comma
 completion = Completion
 confirm-before-adding-a-dropped-folder = Confirm before adding a dropped folder
 confirm-before-moving-to-trash = Confirm before moving to trash
+confirm-before-replacing-a-plugin = Confirm before replacing a plugin
 conflict-shortcut-is-also-used-by = Conflict: { $shortcut } is also used by { $commands }
 copy-into-the-attachment-location = Copy into the attachment location
 copy-them-to-the-attachment-location = Copy them to the attachment location, link the original, or ask each time
@@ -1861,10 +1865,7 @@ the-page-could-not-be-painted = The page could not be painted in the tab
 
 ## crates/ui-egui/src/app.rs
 
-cannot-install-plugin-error = Cannot install plugin: { $error }
 indexing-could-not-start-no-threads = Indexing could not start: no threads available
-installed-plugin-name = Installed plugin { $name }
-installed-plugin-name-turn-plugins-on = Installed plugin { $name }; turn Plugins on in Settings > Plugins
 no-native-file-dialog-available-using = No native file dialog available; using the built-in folder browser
 no-native-file-dialog-available-using-2 = No native file dialog available; using Quick Open
 no-system-font-for-script-installed = No system font for { $script } installed
@@ -2646,6 +2647,7 @@ back-alt-left = Back (Alt+Left)
 back-to-the-theme-theme-s = Back to the { $theme } theme's own colour
 bound = Bound
 browse-folder = Browse folder…
+cannot-install-plugin-error = Cannot install plugin: { $error }
 cannot-open-the-file-dialog-error = Cannot open the file dialog: { $error }
 changed-only = Changed only
 changed-settings = Changed settings
@@ -2684,6 +2686,11 @@ input = input
 input-tick-events = input & tick events
 install-plugin = Install plugin…
 install-plugin-2 = Install plugin
+installed-plugin-name = Installed plugin { $name }
+installed-plugin-name-but-old-is = Installed plugin { $name }, but { $old } is still installed: { $error }
+installed-plugin-name-turn-plugins-on = Installed plugin { $name }; turn Plugins on in Settings > Plugins
+installing = Installing…
+installing-the-plugin-takes-too-long = Installing the plugin takes too long; it may still finish
 jump-to-heading = Jump to { $heading }
 key-action = { $key } - { $action }
 low-contrast-ratio-1 = low contrast ({ $ratio }:1)
@@ -2719,6 +2726,7 @@ not-approved = not approved
 not-available-on-the-new-tab = not available on the new-tab page
 not-in-this-workspace = not in this workspace
 not-usable-error = {" "}(not usable: { $error })
+old-is-already-installed-replace-it = { $old } is already installed. Replace it with { $new }? Its saved data and permissions are kept.
 open-a-new-tab-to-see = Open a new tab to see the new-tab page
 open-folder = Open folder
 open-plugins-folder = Open plugins folder
@@ -2762,6 +2770,7 @@ shortcut = Shortcut
 show-only-options-that-differ-from = Show only options that differ from their default
 slow-ms-ms-per-call = slow: { $ms } ms per call
 the-filter-searches-all-commands = The filter searches all commands
+the-installation-stopped-unexpectedly = the installation stopped unexpectedly
 theme-2 = theme
 theme-colour = { $theme } colour
 theme-overrides = theme overrides
@@ -2774,6 +2783,10 @@ turn-spell-check-on-to-edit = Turn Spell check on to edit the word list.
 turn-spell-check-on-to-see = Turn Spell check on to see the dictionaries.
 unbound = unbound
 unbound-2 = Unbound
+uninstall = Uninstall
+uninstall-2 = Uninstall…
+uninstall-name-its-folder-with-the = Uninstall { $name }? Its folder, with the data the plugin saved, goes to the trash.
+uninstall-plugin = Uninstall plugin
 unregister = Unregister
 use-a-colour-picked-for-you = Use a colour picked for you
 use-the-value-for-all-workspaces = Use the value for all workspaces

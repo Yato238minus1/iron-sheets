@@ -163,6 +163,11 @@ pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) 
         Command::ExportSettings => dialogs::transfer_settings(state, &w, true),
         Command::ImportSettings => dialogs::transfer_settings(state, &w, false),
         Command::RegexHelp => state.ui.regex_help = true,
+        #[cfg(feature = "plugins")]
+        Command::ReplacePlugin { id, src } => {
+            state.ui.plugin_replace.push((id, src));
+            w.wake();
+        }
         Command::EditorKey(key) => {
             let at = state.ui.focus_tab;
             let tab = (state.tabs.active_tab()).filter(|t| at == Some((t.id, t.nav_gen)));

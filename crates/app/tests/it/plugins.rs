@@ -778,14 +778,11 @@ fn settings_install_button_and_drag_drop_install() {
     h.input_mut()
         .dropped_files
         .push(std::sync::Arc::new(TestDroppedFile(wasm_path)));
-    settle(&mut h);
-    assert!(
-        st(&mut h)
-            .status
+    wait(&mut h, "install told", |s| {
+        s.status
             .current()
-            .is_some_and(|m| !m.error && m.text == "Installed plugin Hello"),
-        "statusbar shows install confirmation"
-    );
+            .is_some_and(|m| !m.error && m.text == "Installed plugin Hello")
+    });
     wait(&mut h, "dropped plugin listed", |s| {
         s.modules
             .get::<PluginHost>(PLUGINS)
@@ -799,14 +796,196 @@ fn settings_install_button_and_drag_drop_install() {
     h.input_mut()
         .dropped_files
         .push(std::sync::Arc::new(TestDroppedFile(bad_path)));
-    settle(&mut h);
-    assert!(
-        st(&mut h)
-            .status
+    wait(&mut h, "install error told", |s| {
+        s.status
             .current()
-            .is_some_and(|m| m.error && m.text.starts_with("Cannot install plugin:")),
-        "statusbar shows install error"
+            .is_some_and(|m| m.error && m.text.starts_with("Cannot install plugin:"))
+    });
+}
+
+#[test]
+fn installing_over_a_plugin_asks_and_can_remember_the_answer() {
+    let fx = Fx::new();
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.module_plugins = true;
+    let mut h = harness(o);
+    h.set_size(vec2(1100.0, 720.0));
+    st(&mut h).settings.open = true;
+    st(&mut h).settings.section = iron_sheets::settings::Section::Plugins;
+    settle(&mut h);
+    let dir = iron_sheets_core::plugins::plugins_dir(&fx.dirs()).join("hello");
+    let src = fx.dir.path().join("hello_build.wasm");
+    let drop = |h: &mut H, version: &str| {
+        let manifest =
+            format!("id = \"hello\"\nname = \"Hello\"\nversion = \"{version}\"\napi = 1\n");
+        std::fs::write(&src, wasm_with_manifest(&hello(), &manifest)).expect("write source");
+        let file = std::sync::Arc::new(TestDroppedFile(src.clone()));
+        h.input_mut().dropped_files.push(file);
+    };
+    let installed = |version: &str| {
+        std::fs::read_to_string(dir.join("plugin.toml"))
+            .is_ok_and(|t| t.contains(&format!("\"{version}\"")))
+    };
+    drop(&mut h, "0.1.0");
+    wait(&mut h, "a new plugin needs no question", |_| {
+        installed("0.1.0")
+    });
+    std::fs::write(dir.join("kv.json"), "{}").expect("saved data");
+
+    drop(&mut h, "0.2.0");
+    wait(&mut h, "asked", |s| s.dialogs.current.is_some());
+    settle(&mut h);
+    h.get_by_label_contains("Hello 0.1.0 is already installed. Replace it with Hello 0.2.0?");
+    shot(&mut h, "plugins_install_over");
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(st(&mut h).dialogs.current.is_none());
+    assert!(installed("0.1.0"), "Cancel changes nothing");
+
+    drop(&mut h, "0.2.0");
+    wait(&mut h, "asked again", |s| s.dialogs.current.is_some());
+    settle(&mut h);
+    h.get_by_label("Always use this option").click();
+    settle(&mut h);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Replace")
+        .click();
+    wait(&mut h, "replaced", |_| installed("0.2.0"));
+    assert!(dir.join("kv.json").is_file(), "saved data stays");
+    assert!(!st(&mut h).config.confirm_plugin_replace);
+
+    drop(&mut h, "0.3.0");
+    wait(&mut h, "replaced without a question", |s| {
+        assert!(s.dialogs.current.is_none());
+        installed("0.3.0")
+    });
+}
+
+#[test]
+fn a_replace_that_ends_with_settings_closed_is_told_and_reloads() {
+    let fx = Fx::new();
+    let dir = iron_sheets_core::plugins::plugins_dir(&fx.dirs()).join("hello");
+    std::fs::create_dir_all(&dir).expect("plugin dir");
+    std::fs::write(
+        dir.join("plugin.toml"),
+        "id = \"hello\"\nname = \"Hello\"\napi = 1\n",
+    )
+    .expect("manifest");
+    write_wasm(&dir, &hello());
+    let src = fx.dir.path().join("hi.wasm");
+    let manifest = "id = \"hi\"\nname = \"Hi\"\napi = 1\n";
+    std::fs::write(&src, wasm_with_manifest(&hello(), manifest)).expect("write source");
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.module_plugins = true;
+    let on = iron_sheets_core::config::PluginGrant {
+        enabled: true,
+        ..Default::default()
+    };
+    o.config.plugins.insert("hello".into(), on);
+    let mut h = harness(o);
+    let listed = |s: &AppState, id: &str| {
+        let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+        host.plugins()
+            .is_some_and(|l| l.len() == 1 && l[0].id() == id)
+    };
+    wait(&mut h, "old one listed", |s| listed(s, "hello"));
+    let dirs = st(&mut h).dirs.clone();
+    let ctx = h.ctx.clone();
+    iron_sheets::settings::start_plugin_job(&ctx, &dirs, src, Some("hello".into()));
+    assert!(!st(&mut h).settings.open);
+    wait(&mut h, "new one listed", |s| listed(s, "hi"));
+    assert!(!dir.exists());
+    let s = st(&mut h);
+    assert!(!s.config.plugins.contains_key("hello"));
+    assert!(
+        s.status
+            .current()
+            .is_some_and(|m| !m.error && m.text == "Replaced plugin hello with Hi")
     );
+}
+
+#[test]
+fn a_plugin_is_uninstalled_after_a_question_and_its_approval_is_gone() {
+    let fx = Fx::new();
+    let root = iron_sheets_core::plugins::plugins_dir(&fx.dirs());
+    for (id, toml) in [
+        ("broken", "id = 1".to_string()),
+        (
+            "hello",
+            "id = \"hello\"\nname = \"Hello\"\napi = 1\n[[commands]]\nid = \"greet\"\ntitle = \"Hello: greet\"\n".into(),
+        ),
+        ("other", "id = \"other\"\nname = \"Other\"\napi = 1\n".into()),
+    ] {
+        let dir = root.join(id);
+        std::fs::create_dir_all(&dir).expect("plugin dir");
+        std::fs::write(dir.join("plugin.toml"), toml).expect("manifest");
+        write_wasm(&dir, &hello());
+    }
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.module_plugins = true;
+    let on = iron_sheets_core::config::PluginGrant {
+        enabled: true,
+        ..Default::default()
+    };
+    o.config.plugins.insert("hello".into(), on);
+    let mut h = harness(o);
+    h.set_size(vec2(1100.0, 720.0));
+    let ids = |s: &AppState| -> Vec<String> {
+        let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+        host.plugins()
+            .unwrap_or_default()
+            .iter()
+            .map(iron_sheets_app_core::plugins::PluginInfo::id)
+            .collect()
+    };
+    wait(&mut h, "plugins listed", |s| ids(s).len() == 3);
+    st(&mut h).settings.open = true;
+    st(&mut h).settings.section = iron_sheets::settings::Section::Plugins;
+    settle(&mut h);
+    let ask = |h: &mut H, row: usize| {
+        h.get_all_by_label("Uninstall…")
+            .nth(row)
+            .expect("button")
+            .click();
+        settle(h);
+    };
+
+    ask(&mut h, 1);
+    h.get_by_label_contains("Uninstall Hello?");
+    shot(&mut h, "plugins_uninstall");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(h.query_by_label_contains("Uninstall Hello?").is_none());
+    assert!(root.join("hello").is_dir() && ids(st(&mut h)).len() == 3);
+    ask(&mut h, 1);
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert!(root.join("hello").is_dir(), "Enter runs Cancel");
+
+    ask(&mut h, 1);
+    h.get_by_label("Uninstall").click();
+    wait(&mut h, "uninstalled", |s| {
+        notice(s) == "Uninstalled plugin Hello; its folder is in the trash"
+    });
+    assert!(!root.join("hello").exists());
+    assert_eq!(ids(st(&mut h)), ["broken", "other"]);
+    let s = st(&mut h);
+    assert!(!s.config.plugins.contains_key("hello"), "asks again later");
+    let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+    assert!(host.commands().is_empty());
+
+    settle(&mut h);
+    ask(&mut h, 0);
+    h.get_by_label("Uninstall").click();
+    wait(&mut h, "broken one gone", |s| ids(s) == ["other"]);
+    wait(&mut h, "its folder too", |s| notice(s).contains("broken"));
+    assert!(!root.join("broken").exists() && root.join("other").is_dir());
+
+    ask(&mut h, 0);
+    std::fs::remove_dir_all(root.join("other")).expect("remove");
+    h.get_by_label("Uninstall").click();
+    wait(&mut h, "failure told", |s| {
+        notice(s).starts_with("Cannot uninstall plugin Other:")
+    });
 }
 
 fn build_plugin(name: &str) -> std::path::PathBuf {

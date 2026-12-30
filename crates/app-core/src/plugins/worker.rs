@@ -78,6 +78,10 @@ pub enum Job {
         active: Option<Active>,
     },
     Retry(String),
+    Uninstall {
+        dir: PathBuf,
+        name: String,
+    },
     Panels,
     PanelRow {
         plugin: String,
@@ -194,6 +198,10 @@ pub struct LoadedPluginTexture {
 #[derive(Debug, PartialEq)]
 pub enum Msg {
     Listed(Listing),
+    Uninstalled {
+        name: String,
+        error: Option<String>,
+    },
     Toast {
         plugin: String,
         text: String,
@@ -959,6 +967,7 @@ impl Worker {
     }
 
     fn list(&mut self) {
+        iron_sheets_core::plugins::recover(&self.dir);
         let found = discover(&self.dir);
         self.slots = found
             .iter()
@@ -1929,6 +1938,19 @@ impl Worker {
                     self.call(i, &ev);
                     self.sync_loaded_slot(i);
                     self.emit_host_flags();
+                }
+            }
+            Job::Uninstall { dir, name } => {
+                self.slots.retain(|s| s.m.dir != dir);
+                self.emit_host_flags();
+                let error = iron_sheets_core::ops::trash(&dir).err();
+                let failed = error.is_some();
+                self.send(Msg::Uninstalled {
+                    name,
+                    error: error.map(|e| e.to_string()),
+                });
+                if failed {
+                    self.list();
                 }
             }
             Job::Panels => {

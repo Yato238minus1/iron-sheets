@@ -319,6 +319,8 @@ pub struct EguiUi {
     #[cfg(feature = "plugins")]
     pub plugins: crate::sidebar::plugins::PluginsPanel,
     #[cfg(feature = "plugins")]
+    pub plugin_replace: Vec<(String, std::path::PathBuf)>,
+    #[cfg(feature = "plugins")]
     pub plugin_assets: crate::plugin_assets::PluginAssets,
     #[cfg(feature = "plugins")]
     pub last_theme_sent_gen: u64,
