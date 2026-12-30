@@ -307,14 +307,19 @@ fn walk_for_repos(
 ) {
     let mut stack = vec![start];
     while let Some((dir, rel, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let entries: Vec<_> = entries.flatten().collect();
+        if depth > 0 && entries.iter().any(|e| e.file_name() == ".git") && filter.allows(&dir) {
+            found.push(dir);
+            continue;
+        }
         *visited += 1;
         if *visited > MAX_WALK_DIRS {
             return;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
+        for e in entries {
             if !e.file_type().is_ok_and(|t| t.is_dir()) {
                 continue;
             }
@@ -331,11 +336,11 @@ fn walk_for_repos(
             if !filter.may_descend(&child) {
                 continue;
             }
-            let repo = std::fs::symlink_metadata(child.join(".git")).is_ok();
-            if repo && filter.allows(&child) {
-                found.push(child);
-            } else if depth + 1 < NESTED_DEPTH {
+            if depth + 1 < NESTED_DEPTH {
                 stack.push((child, child_rel, depth + 1));
+            } else if std::fs::symlink_metadata(child.join(".git")).is_ok() && filter.allows(&child)
+            {
+                found.push(child);
             }
         }
     }
