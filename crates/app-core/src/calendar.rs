@@ -572,7 +572,11 @@ pub(crate) fn open_daily(state: &mut CoreMut<'_>, date: Option<Ymd>) {
     let spawned = std::thread::Builder::new()
         .name("iron-sheets-daily".into())
         .spawn(move || {
-            let (made, template_error) = create(&path, date, template, heading);
+            let (made, template_error) = if root.is_dir() {
+                create(&path, date, template, heading)
+            } else {
+                (Err(std::io::ErrorKind::NotFound.into()), None)
+            };
             jobs.lock().push(Created {
                 path,
                 root,
@@ -967,6 +971,22 @@ mod tests {
                 .is_some_and(|m| m.error && m.text.starts_with("Cannot create"))
         );
         assert!(!st.tabs.is_open(&st.vault_path("Daily/2026-01-02.md")));
+    }
+
+    #[test]
+    fn a_missing_workspace_folder_is_reported_not_made_again() {
+        let (_d, mut st) = crate::test_support::state_with(&[]);
+        st.config.module_calendar = true;
+        let cx = &mut crate::modules::ModuleCx {
+            waker: &st.waker,
+            commands: &mut st.commands,
+        };
+        st.modules.sync(crate::modules::DEFS, &st.config, cx);
+        let root = st.workspace.roots[0].clone();
+        std::fs::remove_dir_all(&root).unwrap();
+        open_daily_and_wait(&mut st, ymd(2026, 1, 2));
+        assert!(!root.exists());
+        assert!(st.status.current().is_some_and(|m| m.error));
     }
 
     #[test]
