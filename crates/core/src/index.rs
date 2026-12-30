@@ -1218,7 +1218,7 @@ fn build_pool() -> Option<rayon::ThreadPool> {
 
 const CACHE_MAGIC: &[u8; 8] = b"MDXIDX\0\x01";
 const CACHE_VERSION: u32 = 5;
-const MAX_NOTE_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_NOTE_BYTES: u64 = 16 * 1024 * 1024;
 const NOTIFY_INTERVAL: Duration = Duration::from_millis(50);
 const SECTION: usize = 1024;
 const FIRST_SECTION: usize = 256;

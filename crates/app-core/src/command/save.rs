@@ -357,6 +357,12 @@ pub(super) fn save_all_inner(state: &mut CoreMut<'_>) {
     }
 }
 
+pub(super) fn save_all_in_background(state: &mut CoreMut<'_>) {
+    for p in state.docs.dirty_paths() {
+        save_path_async_parts(state.docs, state.waker, &p, true);
+    }
+}
+
 pub fn save_all_force<U>(state: &mut AppState<U>) {
     save_all_force_inner(&mut state.core_mut());
 }
@@ -855,7 +861,7 @@ pub(super) fn add_deleted(state: &CoreMut<'_>, message: &mut String, gone: &[Pat
 fn save_with(state: &CoreMut<'_>, gone: Vec<PathBuf>) -> Vec<Command> {
     let clean = |p: &PathBuf| state.docs.get(p).is_some_and(|d| !d.is_dirty());
     let again = gone.into_iter().filter(clean).map(Command::SaveAgain);
-    std::iter::once(Command::SaveAll).chain(again).collect()
+    std::iter::once(Command::SaveAllNow).chain(again).collect()
 }
 
 pub(super) fn ask_unsaved(

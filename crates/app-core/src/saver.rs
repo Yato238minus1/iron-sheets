@@ -35,10 +35,13 @@ impl Expect {
         match std::fs::metadata(path).and_then(|m| m.modified()) {
             Err(e) => !missing(&e),
             Ok(now) if self.mtime == Some(now) => false,
-            Ok(_) => match textio::load_text(path) {
-                Ok(l) => l.text.len() != self.len || hash_text(&l.text) != self.hash,
-                Err(e) => !missing(&e),
-            },
+            Ok(_) => {
+                let most = (self.len as u64).saturating_mul(2).saturating_add(3);
+                match textio::load_text_capped(path, most).map_err(io::Error::from) {
+                    Ok(l) => l.text.len() != self.len || hash_text(&l.text) != self.hash,
+                    Err(e) => !missing(&e),
+                }
+            }
         }
     }
 }
@@ -178,6 +181,11 @@ impl Saver {
         tx.send(job).map_err(|e| e.0)
     }
 
+    #[cfg(test)]
+    pub fn die(&mut self) {
+        self.rx = Some(unbounded().1);
+    }
+
     pub fn recv(&self) -> Option<Done> {
         self.rx.as_ref()?.recv().ok()
     }
@@ -202,6 +210,29 @@ impl Drop for Saver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn expect(text: &str) -> Expect {
+        Expect {
+            mtime: None,
+            len: text.len(),
+            hash: hash_text(text),
+        }
+    }
+
+    #[test]
+    fn what_the_app_wrote_is_unchanged_and_anything_bigger_or_binary_is_changed() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("n.md");
+        for text in ["", "\n\n\n", "a\0b\nc\n"] {
+            std::fs::write(&p, textio::encode_text(text, LineEnding::Crlf, true)).unwrap();
+            assert!(!expect(text).changed(&p), "{text:?}");
+        }
+        std::fs::write(&p, "a\0b").unwrap();
+        assert!(expect("abc").changed(&p));
+        let file = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+        file.set_len(crate::docs::MAX_TEXT_BYTES + 1).unwrap();
+        assert!(expect("abc").changed(&p));
+    }
 
     #[test]
     fn of_two_windows_that_save_at_once_one_wins_and_one_is_told() {

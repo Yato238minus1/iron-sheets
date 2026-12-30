@@ -118,6 +118,7 @@ fn d3_no_save_replaces_text_the_user_has_not_decided_about() {
     for _ in 0..2 {
         save_path(&mut st, &p, true);
         run(&mut st, Command::SaveAll);
+        st.docs.flush();
         assert_eq!(read(&p), "theirs");
     }
     run(&mut st, Command::Quit);

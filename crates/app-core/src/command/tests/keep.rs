@@ -379,3 +379,16 @@ fn unsaved_text_of_a_note_renamed_to_a_picture_is_still_written() {
     assert_eq!(std::fs::read_to_string(&pic).unwrap(), "new one");
     assert!(state.docs.dirty_paths().is_empty());
 }
+
+#[test]
+fn save_all_writes_in_the_background_and_a_failure_is_still_told() {
+    let (_d, mut state, [a, _b]) = two_notes(false);
+    typed(&mut state, &a, "new ");
+    std::fs::write(&a, "theirs").unwrap();
+    run(&mut state, Command::SaveAll);
+    assert!(state.docs.any_saving());
+    wait_saves(&mut state, &a);
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "theirs");
+    assert!(state.docs.get(&a).unwrap().is_dirty());
+    assert!(state.status.msgs.iter().any(|m| m.error));
+}

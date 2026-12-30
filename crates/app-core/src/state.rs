@@ -377,6 +377,8 @@ struct PersistShared {
     workspace_saved: AtomicBool,
     config_base: Mutex<ConfigBase>,
     workspace_base: Mutex<Option<Workspace>>,
+    #[cfg(test)]
+    panic_next: AtomicBool,
 }
 
 struct PersistWorker {
@@ -401,6 +403,8 @@ impl Default for PersistWorker {
                 workspace_saved: AtomicBool::new(false),
                 config_base: Default::default(),
                 workspace_base: Default::default(),
+                #[cfg(test)]
+                panic_next: AtomicBool::new(false),
             }),
             thread: None,
         }
@@ -427,6 +431,8 @@ impl PersistShared {
         ws: &Workspace,
         owns_session: bool,
     ) -> std::io::Result<bool> {
+        #[cfg(test)]
+        assert!(!self.panic_next.swap(false, Ordering::AcqRel), "test panic");
         if !ws.roots.is_empty()
             || !ws.session.tabs.is_empty()
             || !ws.session.closed.is_empty()
@@ -442,6 +448,11 @@ impl PersistShared {
     fn save_config(&self, dirs: &AppDirs, config: &AppConfig) -> std::io::Result<()> {
         config.save_merged(dirs, &mut self.config_base.lock())
     }
+}
+
+fn unpanicked<T>(write: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(write))
+        .unwrap_or_else(|_| Err(std::io::Error::other(tr("internal error"))))
 }
 
 fn persist_loop(sh: Arc<PersistShared>, waker: Arc<dyn Waker>) {
@@ -463,7 +474,7 @@ fn persist_loop(sh: Arc<PersistShared>, waker: Arc<dyn Waker>) {
         };
         let mut errs = Vec::new();
         if let Some((store, ws, owns)) = ws {
-            match sh.save_workspace(&store, &ws, owns) {
+            match unpanicked(|| sh.save_workspace(&store, &ws, owns)) {
                 Ok(true) => sh.workspace_saved.store(true, Ordering::Release),
                 Ok(false) => {}
                 Err(e) => errs.push(fill(
@@ -473,7 +484,7 @@ fn persist_loop(sh: Arc<PersistShared>, waker: Arc<dyn Waker>) {
             }
         }
         if let Some((dirs, cfg)) = cfg {
-            if let Err(e) = sh.save_config(&dirs, &cfg) {
+            if let Err(e) = unpanicked(|| sh.save_config(&dirs, &cfg)) {
                 errs.push(fill(
                     tr("Cannot save settings: {error}"),
                     &[("error", &e.to_string())],
@@ -481,7 +492,7 @@ fn persist_loop(sh: Arc<PersistShared>, waker: Arc<dyn Waker>) {
             }
         }
         if let Some((_, path, snap)) = tc {
-            let _ = TreeModel::save_cache_snapshot(&path, &snap);
+            let _ = unpanicked(|| TreeModel::save_cache_snapshot(&path, &snap));
         }
         if !errs.is_empty() {
             sh.mu.lock().errors.extend(errs);
@@ -2006,6 +2017,30 @@ mod tests {
             s.error_with("Cannot move: denied", "Show", show);
         }
         assert_eq!(texts(&s).len(), 5, "equal only with the same action");
+    }
+
+    #[test]
+    fn a_panic_while_persisting_is_told_and_nobody_waits_forever() {
+        let (_d, mut st) = crate::test_support::state_with(&[]);
+        st.persist.shared.panic_next.store(true, Ordering::Release);
+        st.core_mut().flush_session_async();
+        let start = Instant::now();
+        loop {
+            let g = st.persist.shared.mu.lock();
+            if g.workspace.is_none() && !g.in_flight && !g.errors.is_empty() {
+                break;
+            }
+            drop(g);
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "never idle again"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        st.core_mut().flush_session_async();
+        st.wait_persist_idle();
+        st.poll_persist();
+        assert!(st.status.msgs.iter().any(|m| m.error));
     }
 
     #[test]

@@ -1260,25 +1260,7 @@ impl DocStore {
                 );
             }
             Err(job) => {
-                let (error, repeated) = self.apply_told(SaveDone {
-                    path: job.path,
-                    version: job.version,
-                    len: 0,
-                    hash: 0,
-                    hist_error: None,
-                    conflict: false,
-                    result: Err(io::Error::other(crate::i18n::tr(
-                        "the save thread is not running",
-                    ))),
-                });
-                self.finished.push(SaveFinished {
-                    path: path.to_path_buf(),
-                    announce,
-                    error,
-                    repeated,
-                    reopen: false,
-                    hist_error: None,
-                });
+                self.not_saved(job.path, announce, false);
                 waker.wake();
             }
         }
@@ -1314,10 +1296,35 @@ impl DocStore {
             .map(|f| f.started.map_or(std::time::Duration::ZERO, |t| t.elapsed()))
     }
 
+    fn not_saved(&mut self, path: PathBuf, announce: bool, reopen: bool) {
+        let (error, repeated) = self.apply_told(SaveDone {
+            path: path.clone(),
+            version: 0,
+            len: 0,
+            hash: 0,
+            hist_error: None,
+            conflict: false,
+            result: Err(io::Error::other(crate::i18n::tr(
+                "the save thread is not running",
+            ))),
+        });
+        self.finished.push(SaveFinished {
+            path,
+            announce,
+            error,
+            repeated,
+            reopen,
+            hist_error: None,
+        });
+    }
+
     fn reset_saver(&mut self) {
         self.saver = Saver::default();
-        self.saving.clear();
         self.checks.clear();
+        for (path, flight) in std::mem::take(&mut self.saving) {
+            let closing = self.closing.remove(&path);
+            self.not_saved(path, flight.announce, closing);
+        }
         for p in std::mem::take(&mut self.closing) {
             self.drop_doc(&p);
         }
@@ -2581,5 +2588,29 @@ mod tests {
         std::fs::write(&rel, b"lossy \xFF text").unwrap();
         s.reload(&rel).unwrap();
         assert!(s.get(&rel).unwrap().read_only);
+    }
+
+    #[test]
+    fn a_dead_save_thread_is_told_and_the_note_stays_dirty() {
+        let t = tempfile::tempdir().unwrap();
+        let waker: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        for closed in [false, true] {
+            let p = t.path().join(format!("{closed}.md"));
+            std::fs::write(&p, "old").unwrap();
+            let mut s = DocStore::default();
+            s.open(&p).unwrap().apply_edit(0..0, "new ");
+            s.save_async(&p, true, false, &waker);
+            if closed {
+                s.remove(&p);
+            }
+            s.saver.die();
+            let done = s.poll_saves();
+            assert_eq!(done.len(), 1, "closed {closed}");
+            assert!(done[0].error.is_some());
+            assert_eq!(done[0].reopen, closed);
+            let d = s.get(&p).expect("kept");
+            assert!(d.is_dirty() && d.save_error.is_some());
+            assert!(!s.any_saving());
+        }
     }
 }
