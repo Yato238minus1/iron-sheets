@@ -1,10 +1,12 @@
 use crate::common::*;
 use egui::accesskit::{
-    Action, ActionData, ActionRequest, Role, TextPosition, TextSelection, TreeId,
+    Action, ActionData, ActionRequest, Live, Role, TextPosition, TextSelection, Toggled, TreeId,
 };
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use iron_sheets::command::Command;
+use iron_sheets_core::config::ViewMode;
 use std::time::Duration;
 
 type H = Harness<'static, Slot>;
@@ -196,4 +198,120 @@ fn f6_moves_the_keyboard_between_the_sidebar_and_the_note() {
         "a hidden sidebar stays hidden"
     );
     assert!(in_editor(&h));
+}
+
+fn open_preview(fx: &Fx, name: &str, text: &str) -> H {
+    let mut h = open(fx, name, text);
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
+    settle(&mut h);
+    wait_background_idle(&mut h);
+    h
+}
+
+fn active(h: &mut H) -> String {
+    let tab = h.state_mut().app().state.tabs.active_tab().expect("tab");
+    tab.path
+        .file_name()
+        .expect("name")
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[test]
+fn messages_are_live_regions_and_progress_is_not() {
+    let fx = Fx::new();
+    let mut h = open(&fx, "A.md", "text\n");
+    let live = |h: &H, text: &str| {
+        h.get_all(egui_kittest::kittest::By::new().predicate(|n| {
+            n.value().as_deref() == Some(text) || n.label().as_deref() == Some(text)
+        }))
+        .next()
+        .expect("shown")
+        .accesskit_node()
+        .live()
+    };
+    h.state_mut().app().state.status.info("Note saved");
+    settle(&mut h);
+    assert_eq!(live(&h, "Note saved"), Live::Polite);
+    h.state_mut().app().state.status.error("no room");
+    settle(&mut h);
+    assert_eq!(live(&h, "Error: no room"), Live::Assertive);
+    let long = "long message ".repeat(30);
+    h.state_mut().app().state.status.info(long.clone());
+    settle(&mut h);
+    assert_eq!(live(&h, &long), Live::Polite);
+    h.state_mut().app().state.notify("Moved A.md", None, 30);
+    settle(&mut h);
+    assert_eq!(live(&h, "Moved A.md"), Live::Polite);
+    h.state_mut().app().state.status.msgs.clear();
+    h.state_mut().app().state.journal.restoring = 1;
+    h.step();
+    assert_eq!(live(&h, "Restoring from the trash…"), Live::Off);
+}
+
+#[test]
+fn preview_task_boxes_have_a_name_and_a_state() {
+    let fx = Fx::new();
+    let h = open_preview(&fx, "K.md", "- [ ] buy milk\n- [x] pay rent\n");
+    for (name, want) in [("buy milk", Toggled::False), ("pay rent", Toggled::True)] {
+        let n = h.get_by_role_and_label(Role::CheckBox, name);
+        assert_eq!(n.accesskit_node().toggled(), Some(want), "{name}");
+    }
+}
+
+#[test]
+fn preview_links_are_reached_by_tab_in_reading_order_and_opened_by_enter() {
+    let fx = Fx::new();
+    let long = "wrapping words ".repeat(20);
+    let text = format!(
+        "[[Ideas]] then [**bold** and plain](https://example.com)\n\n[{long}](https://example.org)\n\n{}[far away](https://example.net)\n",
+        "filler\n\n".repeat(80)
+    );
+    let mut h = open_preview(&fx, "K.md", &text);
+    let links = |h: &H| -> Vec<String> {
+        h.query_all_by_role(Role::Link)
+            .map(|n| n.accesskit_node().label().unwrap_or_default())
+            .collect()
+    };
+    assert_eq!(links(&h), ["Ideas", "bold and plain", long.trim()]);
+    let mut seen = Vec::new();
+    for _ in 0..80 {
+        press(&mut h, Modifiers::NONE, Key::Tab);
+        let (role, name) = focused(&h);
+        if role == Role::Link {
+            if seen.contains(&name) {
+                break;
+            }
+            seen.push(name);
+        }
+    }
+    assert_eq!(seen, ["Ideas", "bold and plain", long.trim()]);
+    shot(&mut h, "a11y_link_focus");
+    for _ in 0..80 {
+        if focused(&h) == (Role::Link, "Ideas".to_string()) {
+            break;
+        }
+        press(&mut h, Modifiers::NONE, Key::Tab);
+    }
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    wait_background_idle(&mut h);
+    assert_eq!(active(&mut h), "Ideas.md");
+}
+
+#[test]
+fn a_screen_reader_can_activate_a_preview_link() {
+    let fx = Fx::new();
+    let mut h = open_preview(&fx, "K.md", "[[Ideas]]\n");
+    let link = h
+        .get_by_role_and_label(Role::Link, "Ideas")
+        .accesskit_node()
+        .locate()
+        .0;
+    ask(&mut h, Action::Click, link, None);
+    wait_background_idle(&mut h);
+    assert_eq!(active(&mut h), "Ideas.md");
 }

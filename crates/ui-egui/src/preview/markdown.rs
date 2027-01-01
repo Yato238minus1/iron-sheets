@@ -1712,6 +1712,7 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
         ctx.set_cursor_icon(CursorIcon::Text);
     }
     let Some(resp) = resp else { return };
+    focus_links(ui, pc, pos, tb, id);
     for l in &tb.links {
         if let LinkAction::Remote { url, look } = &l.action {
             let auto = look.auto_load(url, pc.note());
@@ -1755,6 +1756,60 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
                     click_link(pc, l, middle || m.command);
                 }
             }
+        }
+    }
+}
+
+fn focus_links(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id) {
+    let mut links = tb.links.iter().peekable();
+    while let Some(l) = links.next() {
+        let target = match &l.action {
+            LinkAction::Tip | LinkAction::Target(LinkTarget::Abbr) => continue,
+            LinkAction::Target(t) => Some(t),
+            LinkAction::Remote { .. } => None,
+        };
+        let mut chars = l.chars.clone();
+        while let Some(next) = links.next_if(|n| {
+            n.chars.start == chars.end
+                && matches!(&n.action, LinkAction::Target(t) if Some(t) == target)
+        }) {
+            chars.end = next.chars.end;
+        }
+        let rows =
+            || select::sel_rects(&tb.galley, &chars).map(|(_, r)| r.translate(pos.to_vec2()));
+        if !rows()
+            .any(|r| ui.is_rect_visible(r) && !pc.sticky.is_some_and(|s| s.contains(r.center())))
+        {
+            continue;
+        }
+        let area = rows().fold(Rect::NOTHING, Rect::union);
+        let rs = ui.interact(
+            area,
+            id.with(("link", chars.start)),
+            Sense::focusable_noninteractive(),
+        );
+        rs.widget_info(|| {
+            let text = tb.galley.text().chars().skip(chars.start);
+            let text: String = text.take(chars.len()).collect();
+            let name = match text.trim() {
+                "" => &l.tip,
+                t => t,
+            };
+            egui::WidgetInfo::labeled(egui::Role::Link, true, name)
+        });
+        let click = egui::accesskit::Action::Click;
+        ui.ctx()
+            .accesskit_node_builder(rs.id, |b| b.add_action(click));
+        if rs.has_focus() {
+            for r in rows() {
+                crate::theme::focus_ring(ui, r.expand(2.0), &rs);
+            }
+        }
+        let m = ui.input(|i| i.modifiers);
+        let entered =
+            rs.has_focus() && !m.alt && !m.shift && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if entered || ui.input(|i| i.has_accesskit_action_request(rs.id, click)) {
+            click_link(pc, l, m.command);
         }
     }
 }
@@ -2500,7 +2555,11 @@ fn paint_containers(
                             vec2(14.0, 14.0) * m,
                         );
                         let id = ui.scope_id().with(("md-task", pc.tab_id, i, k));
-                        paint_task_box(ui, pc, r, id, *t);
+                        let text = match &l.body {
+                            Body::Text { tb, .. } => tb.galley.text(),
+                            _ => "",
+                        };
+                        paint_task_box(ui, pc, r, id, *t, text);
                     } else if let Some(n) = ordered {
                         let font = |size| egui::FontId::new(size, crate::theme::families().preview);
                         let (label, room) = (format!("{n}."), ind - 6.0 * e);
@@ -2567,9 +2626,12 @@ fn paint_bullet(ui: &egui::Ui, c: Pos2, m: f32, bullet: u8, filled: bool, color:
     }
 }
 
-fn paint_task_box(ui: &mut egui::Ui, pc: &mut Pc, r: Rect, id: Id, t: Task) {
+fn paint_task_box(ui: &mut egui::Ui, pc: &mut Pc, r: Rect, id: Id, t: Task, text: &str) {
     let st = pc.style;
     let rs = ui.interact(r, id, Sense::click());
+    rs.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, pc.text_ok, t.checked, text.trim())
+    });
     let m = r.height() / 14.0;
     let fill = if t.checked {
         st.link
@@ -2591,6 +2653,7 @@ fn paint_task_box(ui: &mut egui::Ui, pc: &mut Pc, r: Rect, id: Id, t: Task) {
         ui.painter()
             .line_segment([c0 + vec2(-1.0, 3.0) * m, c0 + vec2(4.0, -3.5) * m], s);
     }
+    crate::theme::focus_ring(ui, r.expand(3.0), &rs);
     pc.hits.push((r, format!("task:{}", t.offset)));
     if rs.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

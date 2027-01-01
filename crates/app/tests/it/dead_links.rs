@@ -152,7 +152,7 @@ fn links_panel_dead_link_click_and_enter_creates() {
     });
     settle(&mut h);
 
-    h.get_by_label_contains("UnresolvedLink").click();
+    h.get_by_label_contains("Link to UnresolvedLink").click();
     settle(&mut h);
 
     let target = fx.notes().join("UnresolvedLink.md");
