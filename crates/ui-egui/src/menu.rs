@@ -478,7 +478,7 @@ fn preview_fonts(ui: &mut egui::Ui, cx: &mut Ctx<'_>) {
     };
     let fonts = iron_sheets_app_core::settings_model::PREVIEW_FONTS
         .iter()
-        .filter(|(id, _)| iron_sheets_app_core::setting_cmds::choice_offered(id));
+        .filter(|(id, _)| iron_sheets_app_core::setting_cmds::choice_offered(id, &state.config));
     let cur = if cur.is_empty() {
         fonts.clone().next().map_or("", |f| f.0)
     } else {
@@ -625,6 +625,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             out: Vec::new(),
         };
         for (menu, list) in MENUS {
+            let any = |e: &E| !matches!(e, Sep) && shown(&cx, e);
+            if !list.iter().any(any) {
+                continue;
+            }
             crate::anim::menu_button(
                 ui,
                 egui::Id::NULL.with(("menu_bar_menu", *menu)),

@@ -959,6 +959,7 @@ struct Pending {
 
 #[derive(Default)]
 pub struct WikiModel {
+    pub no_mermaid: bool,
     gen_key: Option<(u64, usize)>,
     index_partial: bool,
     cands_at: Option<Instant>,
@@ -1780,6 +1781,9 @@ impl WikiModel {
             self.ranked_here = here;
             self.items = surfaces::in_note(name, above, text, query, md, LIMIT)
                 .unwrap_or_else(|| surfaces::items(name, query, at, LIMIT));
+            if self.no_mermaid && name == surfaces::SNIPPET {
+                self.items.retain(|i| i.label != "/mermaid");
+            }
             self.inner_hits = name == surfaces::EMOJI
                 && (self.items.first()).is_some_and(|i| {
                     let name = i.insert.trim_start_matches(':');

@@ -100,38 +100,14 @@ const ALL_VIEWS: &[View] = &[
 ];
 
 fn views(ui: &egui::Ui, state: &AppState) -> std::sync::Arc<[View]> {
-    let git = {
-        #[cfg(feature = "git")]
-        {
-            iron_sheets_app_core::git::GitModule::panel_shown(state)
-        }
-        #[cfg(not(feature = "git"))]
-        false
-    };
-    let cal = {
-        #[cfg(feature = "calendar")]
-        {
-            state
-                .modules
-                .enabled(iron_sheets_app_core::modules::CALENDAR)
-        }
-        #[cfg(not(feature = "calendar"))]
-        false
-    };
-    let plugins = {
-        #[cfg(feature = "plugins")]
-        {
-            state
-                .modules
-                .enabled(iron_sheets_app_core::modules::PLUGINS)
-        }
-        #[cfg(not(feature = "plugins"))]
-        false
-    };
-    type Cached = ((u64, SidebarView, bool, bool, bool), std::sync::Arc<[View]>);
+    let all = SidebarView::ALL.iter().enumerate();
+    let available = all.fold(0u32, |m, (i, v)| {
+        m | u32::from(state.view_available(*v)) << i
+    });
+    type Cached = ((u64, SidebarView, u32), std::sync::Arc<[View]>);
     let (id, key) = (
         egui::Id::NULL.with("sidebar_views"),
-        (state.config_gen, state.sidebar_view, git, cal, plugins),
+        (state.config_gen, state.sidebar_view, available),
     );
     if let Some((k, v)) = ui.data(|d| d.get_temp::<Cached>(id)) {
         if k == key {
@@ -141,18 +117,7 @@ fn views(ui: &egui::Ui, state: &AppState) -> std::sync::Arc<[View]> {
     let v: std::sync::Arc<[View]> =
         iron_sheets_app_core::settings_model::sidebar_layout(&state.config.sidebar_views)
             .into_iter()
-            .filter(|&(v, shown)| {
-                (shown || v == state.sidebar_view)
-                    && match v {
-                        #[cfg(feature = "git")]
-                        SidebarView::Git => git,
-                        #[cfg(feature = "calendar")]
-                        SidebarView::Calendar => cal,
-                        #[cfg(feature = "plugins")]
-                        SidebarView::Plugins => plugins,
-                        _ => true,
-                    }
-            })
+            .filter(|&(v, shown)| (shown || v == state.sidebar_view) && state.view_available(v))
             .filter_map(|(v, _)| ALL_VIEWS.iter().find(|a| a.2 == v).copied())
             .collect();
     ui.data_mut(|d| d.insert_temp(id, (key, v.clone())));

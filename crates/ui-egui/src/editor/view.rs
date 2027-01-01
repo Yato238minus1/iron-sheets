@@ -1546,7 +1546,11 @@ fn history_clock(time: f64) -> std::time::Instant {
 }
 
 fn on_clock((base, t0): (std::time::Instant, f64), time: f64) -> std::time::Instant {
-    base + std::time::Duration::from_secs_f64((time - t0).max(0.0))
+    let by = std::time::Duration::from_secs_f64((time - t0).abs());
+    if time < t0 {
+        return base.checked_sub(by).unwrap_or(base);
+    }
+    base + by
 }
 
 fn shared(before: Option<(usize, usize)>, tx: &Transaction, old_len: usize) -> (usize, usize) {
@@ -5785,7 +5789,12 @@ mod tests {
             on_clock((now, 1e9), 1e9 + 2.5),
             now + Duration::from_millis(2500)
         );
-        assert_eq!(on_clock((now, 7.0), 3.0), now, "never before its base");
+        let earlier = on_clock((now, 7.0), 3.0);
+        assert_eq!(
+            on_clock((now, 7.0), 5.0) - earlier,
+            Duration::from_secs(2),
+            "a pause counts before the first reading too"
+        );
     }
 
     #[test]

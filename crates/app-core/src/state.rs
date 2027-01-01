@@ -853,6 +853,7 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
     let mut config_global = config;
     config_global.last_workspace = Some(ws.name.clone());
     let (config, ignored) = effective_config(&config_global, &mut ws);
+    crate::settings_model::set_kinds(&config);
     let (tree, indexer, watcher, fs_rx) =
         start_runtime(&waker, &store, &ws, &config, index_start_timeout);
     let mut perf = Perf::new(start);
@@ -981,7 +982,7 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
     } else if st.instance.session_elsewhere {
         st.status.info(st.instance.elsewhere_note());
     }
-    st.keymap = crate::keymap::Keymap::build(&st.config.keybindings);
+    st.keymap = crate::keymap::Keymap::of(&st.config);
     st.modules.set_roots(&st.workspace.roots);
     st.sidebar_view = st.first_sidebar_view();
     if let Some(e) = config_error {
@@ -1747,19 +1748,18 @@ impl CoreMut<'_> {
 }
 
 impl<U> AppState<U> {
+    pub fn view_available(&self, v: SidebarView) -> bool {
+        #[cfg(feature = "git")]
+        if v == SidebarView::Git && !crate::git::GitModule::panel_shown(self) {
+            return false;
+        }
+        !crate::modules::view_off(&self.config, v)
+    }
+
     pub fn first_sidebar_view(&self) -> SidebarView {
-        let available = |v: SidebarView| match v {
-            #[cfg(feature = "git")]
-            SidebarView::Git => crate::git::GitModule::panel_shown(self),
-            #[cfg(feature = "calendar")]
-            SidebarView::Calendar => self.modules.enabled(crate::modules::CALENDAR),
-            #[cfg(feature = "plugins")]
-            SidebarView::Plugins => self.modules.enabled(crate::modules::PLUGINS),
-            _ => true,
-        };
         crate::settings_model::sidebar_layout(&self.config.sidebar_views)
             .into_iter()
-            .find(|&(v, shown)| shown && available(v))
+            .find(|&(v, shown)| shown && self.view_available(v))
             .map_or(SidebarView::Files, |o| o.0)
     }
 

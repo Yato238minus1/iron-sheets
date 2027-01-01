@@ -188,6 +188,8 @@ mod mermaid_ux;
 mod middle_click;
 #[path = "it/minimap.rs"]
 mod minimap;
+#[path = "it/module_switches.rs"]
+mod module_switches;
 #[path = "it/narrow.rs"]
 mod narrow;
 #[path = "it/new_note_focus.rs"]

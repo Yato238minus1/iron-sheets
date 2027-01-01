@@ -240,6 +240,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
         .map_or_else(|| FileKind::from_path(&path), |d| d.kind);
     #[cfg(all(feature = "typst", feature = "pdf", feature = "pdf-view"))]
     if kind == FileKind::Markdown
+        && state.config.module_pdf
         && state.config.md_preview_engine == iron_sheets_core::config::MdPreviewEngine::Typst
     {
         let mut p = std::mem::take(&mut state.ui.typst_preview);
@@ -248,7 +249,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
         return;
     }
     #[cfg(all(windows, feature = "office", feature = "pdf-view"))]
-    if matches!(kind, FileKind::Document | FileKind::Sheet) {
+    if state.config.module_pdf && matches!(kind, FileKind::Document | FileKind::Sheet) {
         let mut exact = std::mem::take(&mut state.ui.office_exact);
         let shown = exact.show(ui, state, tab_index);
         state.ui.office_exact = exact;

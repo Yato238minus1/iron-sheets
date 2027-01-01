@@ -1663,16 +1663,20 @@ impl TreeModel {
         }
     }
 
+    pub fn kinds_changed(&mut self) {
+        self.children.clear();
+        self.dir_meta.clear();
+        self.sync_loader_config();
+        self.dirty = true;
+    }
+
     pub fn set_filter(&mut self, show_other: bool, excludes: ExcludeSet) {
         if self.show_other == show_other && self.excludes == excludes {
             return;
         }
         self.show_other = show_other;
         self.excludes = excludes;
-        self.children.clear();
-        self.dir_meta.clear();
-        self.sync_loader_config();
-        self.dirty = true;
+        self.kinds_changed();
     }
 
     pub fn set_folder_notes(&mut self, on: bool, hide: bool) {

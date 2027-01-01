@@ -3,7 +3,7 @@ use crate::keys::{Key, Mods, Shortcut};
 pub use crate::keys::{bindable, format_shortcut, parse_shortcut, shortcut_label};
 use crate::tabs::Tabs;
 use iron_sheets_core::FileKind;
-use iron_sheets_core::config::ViewMode;
+use iron_sheets_core::config::{AppConfig, ViewMode};
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 
@@ -278,6 +278,7 @@ pub struct Keymap {
     hints: Vec<String>,
     pub conflicts: Vec<(String, Vec<usize>)>,
     pub warnings: Vec<String>,
+    pub off: Vec<bool>,
 }
 
 const RETIRED: &[&str] = &["collab.copy_ticket"];
@@ -287,7 +288,27 @@ impl Keymap {
         Self::build(&BTreeMap::new())
     }
 
+    pub fn of(config: &AppConfig) -> Keymap {
+        Self::build_without(&config.keybindings, Self::off_in(config))
+    }
+
+    pub fn off_in(config: &AppConfig) -> Vec<bool> {
+        let commands = all_commands().iter();
+        let editor = EDITOR_KEYS.iter().map(|_| false);
+        commands
+            .map(|c| crate::command::hidden(config, c.id))
+            .chain(editor)
+            .collect()
+    }
+
     pub fn build(overrides: &BTreeMap<String, Vec<String>>) -> Keymap {
+        Self::build_without(
+            overrides,
+            vec![false; all_commands().len() + EDITOR_KEYS.len()],
+        )
+    }
+
+    fn build_without(overrides: &BTreeMap<String, Vec<String>>, off: Vec<bool>) -> Keymap {
         let mut entries: Vec<Entry> = all_commands()
             .iter()
             .enumerate()
@@ -340,7 +361,7 @@ impl Keymap {
         let order = (0..bindings.len())
             .filter(|&i| overrides.contains_key(entries[i].id))
             .chain((0..bindings.len()).filter(|&i| !overrides.contains_key(entries[i].id)));
-        for i in order {
+        for i in order.filter(|&i| !off[i]) {
             for s in &bindings[i] {
                 let g = by_shortcut.entry(format_shortcut(s)).or_default();
                 if !g.contains(&i) {
@@ -364,6 +385,7 @@ impl Keymap {
             hints,
             conflicts,
             warnings,
+            off,
         }
     }
 
@@ -394,6 +416,7 @@ impl Keymap {
         (0..self.entries.len())
             .filter(|&i| {
                 i != except
+                    && !self.off[i]
                     && self.bindings[i]
                         .iter()
                         .any(|x| x.mods.bits() == b && x.key == s.key)

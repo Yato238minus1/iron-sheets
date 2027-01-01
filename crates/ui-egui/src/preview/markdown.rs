@@ -432,6 +432,7 @@ struct DocView {
     hashes: Vec<u64>,
     used: u64,
     hold: bool,
+    web_tabs: bool,
     tabs: FxHashMap<u64, TabView>,
     shown: u64,
     laid_version: u64,
@@ -1094,6 +1095,7 @@ struct Pc<'a> {
     doc: &'a Document,
     text: &'a str,
     text_ok: bool,
+    web_tabs: bool,
     path: &'a Path,
     tab_id: u64,
     tops: &'a [f32],
@@ -2406,12 +2408,12 @@ fn paint_block(
                 st.text,
             );
             #[cfg(all(feature = "webview", windows))]
-            let outside = pc.inline.is_none();
+            let outside = pc.web_tabs && pc.inline.is_none();
             #[cfg(not(all(feature = "webview", windows)))]
             let outside = false;
             let (label, width) = if outside {
                 (tr("Open in system browser"), 200.0)
-            } else if cfg!(feature = "webview") {
+            } else if pc.web_tabs {
                 (tr("Load"), 80.0)
             } else {
                 (tr("Open in browser"), 160.0)
@@ -3710,6 +3712,7 @@ impl MarkdownPreview {
         let mut dv = self.docs.remove(&path).unwrap_or_default();
         dv.turn_to(tab_id);
         dv.used = self.frame;
+        dv.web_tabs = cfg!(feature = "webview") && state.config.module_webview;
         dv.hold = state.config.mermaid_render == MermaidRender::OnSave
             && state
                 .docs
@@ -4598,6 +4601,7 @@ impl MarkdownPreview {
                 && ui.memory(|m| m.focused().is_none());
             let mut pc = Pc {
                 style: lc.style,
+                web_tabs: dv.web_tabs,
                 doc: docp,
                 text,
                 text_ok,

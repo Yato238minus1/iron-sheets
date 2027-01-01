@@ -682,22 +682,22 @@ pub(super) fn open_url(state: &mut CoreMut<'_>, url: &str) {
     }
 }
 
-fn open_remote(url: &str, from: &Path) -> Command {
+fn open_remote(url: &str, from: &Path, in_app: bool) -> Command {
     #[cfg(feature = "webview")]
-    if cfg!(windows) {
-        return Command::ShowRemote {
-            url: url.to_string(),
-            from: from.to_path_buf(),
+    if in_app {
+        return if cfg!(windows) {
+            Command::ShowRemote {
+                url: url.to_string(),
+                from: from.to_path_buf(),
+            }
+        } else {
+            Command::OpenWeb {
+                url: url.to_string(),
+                new_tab: true,
+            }
         };
     }
-    #[cfg(not(feature = "webview"))]
-    let _ = from;
-    #[cfg(feature = "webview")]
-    return Command::OpenWeb {
-        url: url.to_string(),
-        new_tab: true,
-    };
-    #[cfg(not(feature = "webview"))]
+    let _ = (from, in_app);
     Command::OpenUrl(url.to_string())
 }
 
@@ -754,12 +754,13 @@ pub(super) fn load_remote(state: &mut CoreMut<'_>, url: &str, from: &Path) {
     if !is_http(state, url) {
         return;
     }
-    let open = open_remote(url, from);
+    let in_app = cfg!(feature = "webview") && state.config.module_webview;
+    let open = open_remote(url, from, in_app);
     if state.config.remote_trusted(state.dirs, from) {
         state.commands.push(open);
         return;
     }
-    if cfg!(all(feature = "webview", windows)) {
+    if in_app && cfg!(windows) {
         let labels = [
             tr("Load"),
             tr("Trust this folder and load"),
@@ -769,7 +770,7 @@ pub(super) fn load_remote(state: &mut CoreMut<'_>, url: &str, from: &Path) {
         ask_remote(state, (url, from), message, labels, open);
         return;
     }
-    let (message, ok) = if cfg!(feature = "webview") {
+    let (message, ok) = if in_app {
         (
             tr("Open {url}? Nothing from {host} is loaded until you do."),
             tr("Open"),

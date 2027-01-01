@@ -398,14 +398,10 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 crate::tr_noop!("Links"),
                 &[
                     "Open links in a new tab",
-                    "Open web links in a browser tab",
-                    "Search engine",
-                    "    Custom search address",
                     "Mouse back/forward buttons",
                     "iron-sheets links",
                 ],
             ),
-            (crate::tr_noop!("Terminal"), &["Terminal shell"]),
             (crate::tr_noop!("Updates"), &["Automatic updates"]),
             (
                 crate::tr_noop!("Import & export"),
@@ -785,6 +781,8 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
             (
                 crate::tr_noop!("Graph view"),
                 &[
+                    "Graph view",
+                    MORE,
                     "Graph colour groups",
                     "Graph: show orphans",
                     "Graph: attachments and missing notes",
@@ -811,12 +809,37 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
             (
                 crate::tr_noop!("Collaboration"),
                 &[
+                    "Live collaboration",
+                    MORE,
                     "Name shown to collaborators",
                     "Your caret colour",
                     "Animate other people's carets",
                     "Show other people's carets in the preview",
                     "Mark other people's carets on the scroll bar",
                     "When a host stops sharing",
+                ],
+            ),
+            (
+                crate::tr_noop!("Terminal"),
+                &["Terminal", MORE, "Terminal shell"],
+            ),
+            (
+                crate::tr_noop!("Browser tabs"),
+                &[
+                    "Browser tabs",
+                    MORE,
+                    "Open web links in a browser tab",
+                    "Search engine",
+                    "    Custom search address",
+                ],
+            ),
+            (
+                crate::tr_noop!("Other file types"),
+                &[
+                    "Excalidraw drawings",
+                    "PDF viewer",
+                    "Office documents and tables",
+                    "SVG pictures",
                 ],
             ),
         ],
@@ -1063,7 +1086,7 @@ pub static ITEMS: &[Item] = &[
     ),
     #[cfg(feature = "terminal")]
     item(
-        S::General,
+        S::Extensions,
         crate::tr_noop!("Terminal shell"),
         crate::tr_noop!(
             "Program a new terminal runs; empty: your default shell ($SHELL, on Windows PowerShell)"
@@ -1080,7 +1103,7 @@ pub static ITEMS: &[Item] = &[
     ),
     #[cfg(feature = "webview")]
     item(
-        S::General,
+        S::Extensions,
         crate::tr_noop!("Open web links in a browser tab"),
         crate::tr_noop!("Off: the system browser. On: a browser tab in its own window"),
         false,
@@ -1088,7 +1111,7 @@ pub static ITEMS: &[Item] = &[
     ),
     #[cfg(feature = "webview")]
     item(
-        S::General,
+        S::Extensions,
         crate::tr_noop!("Search engine"),
         crate::tr_noop!("Searches address-bar text in a browser tab that is not a web address"),
         false,
@@ -1096,7 +1119,7 @@ pub static ITEMS: &[Item] = &[
     ),
     #[cfg(feature = "webview")]
     item(
-        S::General,
+        S::Extensions,
         crate::tr_noop!("    Custom search address"),
         crate::tr_noop!(
             "For Custom: %s stands for the search words, e.g. https://example.org/search?q=%s"
@@ -2313,6 +2336,76 @@ pub static ITEMS: &[Item] = &[
     #[cfg(feature = "graph")]
     item(
         S::Extensions,
+        crate::tr_noop!("Graph view"),
+        crate::tr_noop!("A picture of all notes and the links between them"),
+        false,
+        Kind::Bool(|c| &mut c.module_graph),
+    ),
+    #[cfg(feature = "collab")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Live collaboration"),
+        crate::tr_noop!(
+            "Share notes with other people and write in them together. Turning it off ends your shares; a joined note stays as a copy"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.module_collab),
+    ),
+    #[cfg(feature = "terminal")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Terminal"),
+        crate::tr_noop!("A shell in a tab"),
+        false,
+        Kind::Bool(|c| &mut c.module_terminal),
+    ),
+    #[cfg(feature = "webview")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Browser tabs"),
+        crate::tr_noop!("Web pages in a tab. Off: links open in the system browser"),
+        false,
+        Kind::Bool(|c| &mut c.module_webview),
+    ),
+    #[cfg(feature = "excalidraw")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Excalidraw drawings"),
+        crate::tr_noop!(
+            "Show .excalidraw files and their embeds as drawings. Off: .excalidraw.md files are plain notes"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.module_excalidraw),
+    ),
+    #[cfg(feature = "pdf-view")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("PDF viewer"),
+        crate::tr_noop!("Show PDF files in tabs, notes and page previews"),
+        false,
+        Kind::Bool(|c| &mut c.module_pdf),
+    ),
+    #[cfg(feature = "office")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Office documents and tables"),
+        crate::tr_noop!("Show Word, Excel, OpenDocument, CSV and similar files"),
+        false,
+        Kind::Bool(|c| &mut c.module_office),
+    ),
+    #[cfg(feature = "svg")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("SVG pictures"),
+        crate::tr_noop!(
+            "Show .svg files and SVG pictures in notes. Off: .svg files are not opened as text and SVG pictures stay empty"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.module_svg),
+    ),
+    #[cfg(feature = "graph")]
+    item(
+        S::Extensions,
         crate::tr_noop!("Graph colour groups"),
         crate::tr_noop!("Graph view: a query and a colour per line, e.g. tag:project #f28e2b"),
         false,
@@ -2739,6 +2832,13 @@ pub(crate) struct Applied {
     module_git: bool,
     module_calendar: bool,
     module_spell: bool,
+    module_terminal: bool,
+    module_webview: bool,
+    module_excalidraw: bool,
+    module_pdf: bool,
+    module_office: bool,
+    module_svg: bool,
+    commands_off: Vec<bool>,
     spell_dirs: Vec<String>,
     spell_langs_off: Vec<String>,
     spell_scope: (bool, bool, bool),
@@ -2786,6 +2886,13 @@ impl Applied {
             module_git: c.module_git,
             module_calendar: c.module_calendar,
             module_spell: c.module_spell,
+            module_terminal: c.module_terminal,
+            module_webview: c.module_webview,
+            module_excalidraw: c.module_excalidraw,
+            module_pdf: c.module_pdf,
+            module_office: c.module_office,
+            module_svg: c.module_svg,
+            commands_off: Keymap::off_in(c),
             spell_dirs: c.spell_dirs.clone(),
             spell_langs_off: c.spell_langs_off.clone(),
             spell_scope: (
@@ -3256,9 +3363,12 @@ pub fn poll_browse(
     )
 }
 
-pub fn matching_items(query: &str) -> usize {
+pub fn matching_items(config: &AppConfig, query: &str) -> usize {
     let words = search_words(query);
-    ITEMS.iter().filter(|i| matches_words(&words, i)).count()
+    ITEMS
+        .iter()
+        .filter(|i| !row_off(config, i.label) && matches_words(&words, i))
+        .count()
 }
 
 pub fn apply<U>(state: &mut AppState<U>, force: bool) {
@@ -3282,6 +3392,46 @@ pub(crate) fn sync_git(state: &mut CoreMut<'_>, with_roots: bool) {
     }
 }
 
+pub(crate) fn set_kinds(c: &AppConfig) -> bool {
+    use iron_sheets_core::kind::{EXCALIDRAW, OFFICE, PDF, SVG, set_off};
+    iron_sheets_md::set_excalidraw(c.module_excalidraw);
+    let switches = [
+        (c.module_excalidraw, EXCALIDRAW),
+        (c.module_pdf, PDF),
+        (c.module_office, OFFICE),
+        (c.module_svg, SVG),
+    ];
+    let off = switches.iter().filter(|s| !s.0);
+    set_off(off.fold(0, |m, s| m | s.1))
+}
+
+fn kinds_changed(state: &mut CoreMut<'_>) {
+    let mut reload = Vec::new();
+    for d in state.docs.iter_mut() {
+        let kind = iron_sheets_core::FileKind::from_path(&d.path);
+        if kind == d.kind {
+            continue;
+        }
+        if !kind.is_viewed() && !d.kind.is_viewed() {
+            d.kind = kind;
+        } else if !d.is_dirty() {
+            reload.push(d.path.clone());
+        }
+    }
+    for p in &reload {
+        state.docs.discard(p);
+    }
+    for t in &mut state.tabs.tabs {
+        if !t.is_empty() && state.docs.get(&t.path).is_none() {
+            t.load_error = None;
+        }
+    }
+    state.docs.prefetch.invalidate_all();
+    *state.settings_gen += 1;
+    state.tree.kinds_changed();
+    state.restart_indexer(ExcludeSet::new(&state.config.exclude_globs));
+}
+
 pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
     #[cfg(feature = "git")]
     sync_git(state, false);
@@ -3289,6 +3439,12 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
     let old = std::mem::replace(&mut state.settings.applied, now.clone());
     if !force && old == now {
         return;
+    }
+    if set_kinds(state.config) {
+        kinds_changed(state);
+    }
+    if state.keymap.off != now.commands_off {
+        *state.keymap = Keymap::of(state.config);
     }
     if !force && old.spacing != now.spacing {
         crate::command::keep_top_lines(state.tabs);
@@ -3314,6 +3470,16 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
         || old.language != now.language
     {
         *state.settings_gen += 1;
+    }
+    let (terms, webs) = (
+        old.module_terminal && !now.module_terminal,
+        old.module_webview && !now.module_webview,
+    );
+    let tabs = state.tabs.tabs.iter();
+    let ended = tabs.filter(|t| (terms && t.term.is_some()) || (webs && t.web.is_some()));
+    let ids: Vec<u64> = ended.map(|t| t.id).collect();
+    if !force && !ids.is_empty() {
+        state.commands.push(crate::command::Command::CloseTabs(ids));
     }
     if force || old.keep_undo != now.keep_undo {
         let dir = state.dirs.cache.join("history");
@@ -3499,7 +3665,7 @@ pub fn set_bindings_of(
             bindings.iter().map(format_shortcut).collect(),
         );
     }
-    *keymap = Keymap::build(&config.keybindings);
+    *keymap = Keymap::of(config);
 }
 
 pub fn reset_all_bindings<U>(state: &mut AppState<U>) {
@@ -3513,7 +3679,7 @@ fn reset_all_bindings_inner(state: &mut CoreMut<'_>) {
 
 pub fn reset_all_bindings_of(config: &mut AppConfig, keymap: &mut Keymap) {
     config.keybindings.clear();
-    *keymap = Keymap::build(&config.keybindings);
+    *keymap = Keymap::of(config);
 }
 
 pub fn sidebar_layout(list: &[String]) -> Vec<(SidebarView, bool)> {
@@ -3715,7 +3881,7 @@ pub fn reset_all_of(
     };
     *config = keep;
     *config_global = config.clone();
-    *keymap = Keymap::build(&config.keybindings);
+    *keymap = Keymap::of(config);
     let pinned = !ws_settings.is_empty();
     ws_settings.clear();
     pinned
@@ -3814,7 +3980,7 @@ pub fn import_file<U>(state: &mut AppState<U>, file: iron_sheets_core::overrides
         .config_global
         .with_overrides(&state.workspace.settings, workspace_key);
     state.config = config;
-    state.keymap = Keymap::build(&state.config.keybindings);
+    state.keymap = Keymap::of(&state.config);
     state.touch_config();
     apply(state, false);
     if imp.ignored.is_empty() {
@@ -3905,6 +4071,7 @@ pub fn capture_into(
 pub fn keyboard_rows(keymap: &Keymap, filter: &str) -> Vec<usize> {
     let q = filter.trim().to_lowercase();
     (0..keymap.entries.len())
+        .filter(|&i| !keymap.off[i])
         .filter(|&i| {
             let e = &keymap.entries[i];
             q.is_empty()
@@ -3983,12 +4150,12 @@ pub fn fold_groups(rows: Vec<KbRow>, closed: &[&str]) -> Vec<KbRow> {
         .collect()
 }
 
-pub fn matching_commands(query: &str) -> usize {
+pub fn matching_commands(keymap: &Keymap, query: &str) -> usize {
     let q = query.trim().to_lowercase();
-    all_commands()
-        .iter()
-        .map(|c| c.title)
-        .chain(crate::keymap::EDITOR_KEYS.iter().map(|e| e.title))
+    let entries = keymap.entries.iter().zip(&keymap.off);
+    entries
+        .filter(|(_, off)| !**off)
+        .map(|(e, _)| e.title)
         .filter(|t| t.to_lowercase().contains(&q) || tr(t).to_lowercase().contains(&q))
         .count()
 }
@@ -4150,6 +4317,46 @@ pub fn parent_switch(label: &str) -> Option<fn(&mut AppConfig) -> &mut bool> {
             m
         });
     PARENTS.get(label).copied()
+}
+
+type On = fn(&AppConfig) -> bool;
+
+const HEADS: &[(&str, On)] = &[
+    ("Ligatures", |c| c.module_ligatures),
+    ("Git", |c| c.module_git),
+    ("Calendar", |c| c.module_calendar),
+    ("Spell check", |c| c.module_spell),
+    ("Graph view", |c| c.module_graph),
+    ("Virtual links", |c| c.module_vlinks),
+    ("Collaboration", |c| c.module_collab),
+    ("Terminal", |c| c.module_terminal),
+    ("Browser tabs", |c| c.module_webview),
+    ("Plugins", |c| c.module_plugins),
+    ("D2 diagrams", |c| c.render_d2),
+];
+
+pub fn row_off(config: &AppConfig, label: &str) -> bool {
+    static NEEDS: std::sync::LazyLock<rustc_hash::FxHashMap<&'static str, On>> =
+        std::sync::LazyLock::new(|| {
+            let mut m = rustc_hash::FxHashMap::default();
+            for (head, labels) in LAYOUT.iter().flat_map(|(_, heads)| heads.iter()) {
+                if let Some((_, on)) = HEADS.iter().find(|(h, _)| h == head) {
+                    m.extend(labels.iter().skip(1).map(|l| (*l, *on)));
+                }
+            }
+            let pdf: On = |c| c.module_pdf;
+            m.extend([
+                ("    Live button", (|c| c.module_live) as On),
+                ("Virtual link colour", |c| c.module_vlinks),
+                ("Re-render diagrams", |c| c.render_mermaid || c.render_d2),
+                ("Page embed width (% of pane)", pdf),
+                ("Default page embed height (px, 0 = natural)", pdf),
+                ("Markdown preview engine", pdf),
+                ("Typst embeds show", pdf),
+            ]);
+            m
+        });
+    NEEDS.get(label).is_some_and(|on| !on(config))
 }
 
 pub fn needs_professional(label: &str) -> bool {
@@ -4927,6 +5134,33 @@ mod tests {
     }
 
     #[test]
+    fn a_switched_off_module_keeps_only_its_own_row() {
+        for (head, on) in HEADS {
+            let labels = LAYOUT
+                .iter()
+                .flat_map(|(_, heads)| heads.iter())
+                .find(|(h, _)| h == head);
+            let Some((_, labels)) = labels else { continue };
+            let row = |l: &str| ITEMS.iter().find(|i| i.label == l);
+            let Some(first) = row(labels[0]) else {
+                continue;
+            };
+            let Kind::Bool(f) = first.kind else {
+                panic!("{head}: the first row is its switch");
+            };
+            let mut c = AppConfig::default();
+            for want in [true, false] {
+                *f(&mut c) = want;
+                assert_eq!(on(&c), want, "{head}: the switch of the first row");
+                assert!(!row_off(&c, labels[0]), "{head}: its own row stays");
+                for l in labels.iter().skip(1).filter(|l| **l != MORE) {
+                    assert_eq!(row_off(&c, l), !want, "{head}: {l}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn rows_of_compiled_out_features_are_absent() {
         let has = |label: &str| ITEMS.iter().any(|i| i.label == label);
         assert_eq!(has("Code highlighting"), cfg!(feature = "codehl"));
@@ -5103,10 +5337,10 @@ mod tests {
 
     #[test]
     fn search_matches_label_help_and_section() {
-        assert_eq!(matching_items("zzzz"), 0);
-        assert!(matching_items("") >= 18);
-        assert!(matching_items("autosave") >= 2);
-        assert!(matching_items("Typst") >= 2);
+        assert_eq!(matching_items(&AppConfig::default(), "zzzz"), 0);
+        assert!(matching_items(&AppConfig::default(), "") >= 18);
+        assert!(matching_items(&AppConfig::default(), "autosave") >= 2);
+        assert!(matching_items(&AppConfig::default(), "Typst") >= 2);
     }
 
     #[test]
@@ -5125,7 +5359,7 @@ mod tests {
         found("verborgen", "Show hidden files");
         assert!(means_keyboard("Tastatur") && means_keyboard("hotkey"));
         assert_eq!(shortcut_words("shortcut Bold"), "Bold");
-        assert_eq!(matching_commands("bold"), 1);
+        assert_eq!(matching_commands(&Keymap::defaults(), "bold"), 1);
         assert!(means_keyboard("key bind") && means_keyboard("Kürzel"));
         assert!(!means_keyboard("dark") && !means_keyboard(" "));
         assert!(!means_keyboard("cut") && !means_keyboard("ding"));
@@ -5309,9 +5543,9 @@ mod tests {
             assert_eq!(it.label, k.label);
         }
         assert!(
-            matching_items("status bar") >= 5
-                && matching_items("font") >= 5
-                && matching_items("colour") >= 10
+            matching_items(&AppConfig::default(), "status bar") >= 5
+                && matching_items(&AppConfig::default(), "font") >= 5
+                && matching_items(&AppConfig::default(), "colour") >= 10
         );
     }
 

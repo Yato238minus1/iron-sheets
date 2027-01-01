@@ -198,7 +198,7 @@ pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) 
             }
         }
         #[cfg(feature = "graph")]
-        Command::OpenGraph => {
+        Command::OpenGraph if state.config.module_graph => {
             let dock = &mut state.ui.dock;
             match dock
                 .layout

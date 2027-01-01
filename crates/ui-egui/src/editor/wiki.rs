@@ -68,6 +68,7 @@ impl Wiki {
         version: u64,
         manual: bool,
     ) {
+        self.model.no_mermaid = !state.config.render_mermaid;
         let edited = match &self.doc {
             Some((p, v)) if p == from => *v != version,
             Some(_) => {

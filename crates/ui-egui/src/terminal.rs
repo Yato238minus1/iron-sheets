@@ -517,7 +517,7 @@ fn failed(ui: &mut egui::Ui, state: &mut AppState, tab: u64, err: &str) {
         ui.add_space(8.0);
         ui.label(
             egui::RichText::new(tr(
-                "Settings > General > Terminal shell picks another program",
+                "Settings > Extensions > Terminal shell picks another program",
             ))
             .weak(),
         );

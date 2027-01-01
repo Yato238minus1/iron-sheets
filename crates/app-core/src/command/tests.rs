@@ -3931,7 +3931,7 @@ fn a_setting_toggled_from_the_palette_goes_global_unless_the_workspace_overrides
     assert!(st.settings.open);
     assert_eq!(st.settings.section, crate::settings_model::Section::Editor);
     assert!(matches!(
-        entry_command("setting:Show line numbers", &st.tabs),
+        entry_command("setting:Show line numbers", &st.config, &st.tabs),
         Some(Command::SetSetting { value: None, .. })
     ));
     assert_eq!(entry_title("file.new_note").as_deref(), Some("New note..."));
@@ -5132,4 +5132,153 @@ fn a_pasted_or_dragged_copy_holds_what_was_typed() {
         (read("d/a.md"), read("d/f/b.md")),
         ("new one".into(), "new two".into())
     );
+}
+
+fn everything_off() -> iron_sheets_core::config::AppConfig {
+    iron_sheets_core::config::AppConfig {
+        module_live: false,
+        module_kanban: false,
+        module_codehl: false,
+        module_ligatures: false,
+        module_git: false,
+        module_calendar: false,
+        module_spell: false,
+        module_plugins: false,
+        module_vlinks: false,
+        module_collab: false,
+        module_graph: false,
+        module_terminal: false,
+        module_webview: false,
+        module_excalidraw: false,
+        module_pdf: false,
+        module_office: false,
+        module_svg: false,
+        render_mermaid: false,
+        render_d2: false,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn every_command_of_an_optional_feature_is_gone_when_the_feature_is_switched_off() {
+    let core = ["typst", "pdf", "updater"];
+    let off = everything_off();
+    let mut feature = None;
+    let mut checked = 0;
+    let mut lines = include_str!("mod.rs").lines().map(str::trim);
+    while let Some(line) = lines.next() {
+        if let Some(rest) = line.strip_prefix("#[cfg(") {
+            feature = rest.split('"').nth(1).filter(|f| !core.contains(f));
+            continue;
+        }
+        if line.starts_with("cmd!(") {
+            let id = match line.split('"').nth(1) {
+                Some(id) => id,
+                None => lines.next().and_then(|l| l.split('"').nth(1)).expect("id"),
+            };
+            if let Some(f) = feature {
+                assert!(
+                    crate::command::hidden(&off, id),
+                    "{id} needs cargo feature {f}, but nothing in modules::SWITCHES hides it"
+                );
+                checked += 1;
+            }
+        }
+        feature = None;
+    }
+    assert!(checked > 25, "only {checked} commands found in the source");
+    for id in ["excalidraw.to_math", "vlinks.convert", "view.live"] {
+        assert!(crate::command::hidden(&off, id), "{id}");
+    }
+    for v in SidebarView::ALL {
+        let id = format!("view.{}", v.id());
+        assert_eq!(
+            crate::modules::view_off(&off, *v),
+            crate::command::hidden(&off, &id),
+            "{id}"
+        );
+    }
+    let on = iron_sheets_core::config::AppConfig::default();
+    let kept = ["file.save", "view.files", "view.source", "edit.find"];
+    assert!(kept.iter().all(|id| !crate::command::hidden(&off, id)));
+    assert!(!crate::command::hidden(&on, "git.hunk"));
+}
+
+#[cfg(feature = "graph")]
+#[test]
+fn a_shortcut_of_a_switched_off_module_does_nothing_and_comes_back() {
+    use crate::keymap::{Keymap, parse_shortcut};
+    use crate::settings_model::{apply, keyboard_rows, matching_commands};
+    let (_d, mut state) = crate::test_support::state_with(&[]);
+    let keys = vec!["Ctrl+Alt+F9".to_string()];
+    let key = parse_shortcut(&keys[0]).expect("shortcut");
+    for id in ["view.graph", "view.files"] {
+        state.config.keybindings.insert(id.into(), keys.clone());
+    }
+    state.keymap = Keymap::of(&state.config);
+    let graph = state.keymap.index_of("view.graph").expect("command");
+    let files = state.keymap.index_of("view.files").expect("command");
+    let hit = |s: &AppState<()>| s.keymap.lookup(key.key, key.mods).map(|h| h.command);
+    assert!(state.keymap.in_conflict(files));
+    let found = matching_commands(&state.keymap, "graph view");
+    state.config.module_graph = false;
+    apply(&mut state, false);
+    assert_eq!(
+        hit(&state),
+        Some(files),
+        "the key goes to the other command"
+    );
+    assert!(!state.keymap.in_conflict(files));
+    assert!(state.keymap.others_with(&key, files).is_empty());
+    assert!(!keyboard_rows(&state.keymap, "").contains(&graph));
+    assert!(matching_commands(&state.keymap, "graph view") < found);
+    assert_eq!(state.config.keybindings["view.graph"], keys, "kept");
+    state.config.keybindings.remove("view.files");
+    state.keymap = Keymap::of(&state.config);
+    assert_eq!(hit(&state), None, "the shortcut does nothing");
+    state.config.module_graph = true;
+    apply(&mut state, false);
+    assert_eq!(hit(&state), Some(graph), "back without a restart");
+}
+
+#[cfg(all(feature = "terminal", feature = "webview"))]
+#[test]
+fn switching_terminal_and_browser_tabs_off_closes_their_tabs_and_starts_no_new_ones() {
+    use crate::settings_model::apply;
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "x")]);
+    crate::test_support::activate_tab(&mut state, "a.md");
+    let ids: Vec<u64> = (0..2)
+        .map(|_| {
+            let i = state
+                .tabs
+                .push_tab(PathBuf::new(), Default::default(), true);
+            state.tabs.tabs[i].id
+        })
+        .collect();
+    let [term, web] = [1, 2].map(|i| state.tabs.tabs.len() - i);
+    state.tabs.tabs[term].term = Some(std::env::temp_dir());
+    state.tabs.tabs[web].web = Some(Default::default());
+    state.config.module_terminal = false;
+    state.config.module_webview = false;
+    apply(&mut state, false);
+    let closes = |c: &Command| matches!(c, Command::CloseTabs(v) if v.iter().all(|t| ids.contains(t)) && v.len() == 2);
+    assert!(state.commands.iter().any(closes), "{:?}", state.commands);
+    for cmd in std::mem::take(&mut state.commands) {
+        let _ = execute(&mut state, &mut TestPlatform, cmd);
+    }
+    assert!(
+        state
+            .tabs
+            .tabs
+            .iter()
+            .all(|t| t.term.is_none() && t.web.is_none())
+    );
+    let n = state.tabs.tabs.len();
+    assert!(execute(&mut state, &mut TestPlatform, Command::NewTerminal).is_none());
+    let blank = Command::OpenWeb {
+        url: String::new(),
+        new_tab: true,
+    };
+    let _ = execute(&mut state, &mut TestPlatform, blank);
+    assert_eq!(state.tabs.tabs.len(), n);
 }

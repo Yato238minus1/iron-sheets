@@ -35,6 +35,17 @@ Defined in `crates/app/Cargo.toml` and forwarded to `app-core`, `ui-egui` (and `
 The config fields of a left-out feature (`module_*`, `newtab_quotes`, `newtab_quotes_file`) stay in `AppConfig`; old configs load
 and the value is ignored.
 
+## Switching a feature off at runtime
+
+A feature that is switched off looks like one that is not compiled in. `modules::SWITCHES` is the one table for it: a config
+switch and the command ids (or `prefix.`) that belong to it. `command::hidden(config, id)` reads it, and with it the menus, the palette,
+the keymap (`Keymap::off`), the shortcut settings, the new-tab page and, through `modules::view_off`, the sidebar views.
+A test in `command/tests.rs` fails for a command with a `#[cfg(feature)]` that no switch hides.
+
+- Settings rows that depend on a switch: the heading in `settings_model::HEADS` (every row but the first is hidden), or `row_off` for a row elsewhere.
+- Switches without a `Module`: `module_collab`, `module_graph`, `module_terminal`, `module_webview`, `module_excalidraw`, `module_pdf`, `module_office`, `module_svg`, `render_mermaid`, `render_d2`.
+- `module_excalidraw`, `module_pdf`, `module_office` and `module_svg` change `FileKind::from_path` for the whole process (`iron_sheets_core::kind::set_off`): it is called from background threads that have no config. A change reloads the open viewers, the tree and the index. Tests that switch them are in their own binary (`crates/app/tests/switches.rs`).
+
 ## b. Runtime modules
 
 A module is built only while its `module_*` toggle is on. Code: `crates/app-core/src/modules.rs`.
@@ -83,13 +94,14 @@ override it). Examples: new-tab background image, caret trail, autosave, auto-cl
 4. Add a README Features row ("Without it" included).
 5. Add the name to `ALL` in `scripts/check-features.sh`.
 6. Put `#[cfg(feature = "name")]` on the tests that need it; keep the others running without it.
-7. Run `scripts/check-features.sh name` (all-but-one, minimal + one) and the Windows check.
+7. Give it a switch (see "Switching a feature off at runtime").
+8. Run `scripts/check-features.sh name` (all-but-one, minimal + one) and the Windows check.
 
 **Runtime module**
 1. Add `module_name: bool` to `AppConfig` (default, old-config test).
 2. Write `struct Name` implementing `Module`; start threads in `start`, never in `new`.
 3. Add a `Def` to `DEFS` (with the cfg of its feature, if any) and add its `module_*` toggle and Settings row; `settings_model.rs` calls `Registry::sync` after Settings changes, which starts or stops the module.
-4. Add the Settings toggle row.
+4. Add the Settings toggle row, its options below it under a heading listed in `HEADS`, and its commands and sidebar view to `SWITCHES`.
 5. Frontend: ask `Registry::enabled(ID)` or use the hooks (`decorate`, `as_any`).
 6. Test enable, disable (no thread left), and the old config without the field.
 

@@ -62,6 +62,7 @@ pub struct Dock {
     last_active: Option<(TabId, PathBuf)>,
     side_view: Option<SidebarView>,
     side_ready: bool,
+    parked: Vec<(SidebarView, Area)>,
     clicked: Option<TabId>,
     closing: Vec<TabId>,
     asks: Vec<(TabId, DockOp)>,
@@ -286,6 +287,7 @@ impl Dock {
             }
             self.side_view = Some(state.sidebar_view);
         }
+        self.park_views(state);
         self.follow_view(state.sidebar_view);
         if let Some(p) = state.ui.files.open_right.take() {
             let place = Place::Edge {
@@ -317,6 +319,32 @@ impl Dock {
                 self.windows
                     .push(Native::new(id, geom_of(WINDOW_SIZE), false));
             }
+        }
+    }
+
+    fn park_views(&mut self, state: &mut AppState) {
+        let off = |v| iron_sheets_app_core::modules::view_off(&state.config, v);
+        for &v in SidebarView::ALL {
+            if off(v) {
+                if let Some(area) = self.layout.area_of(v.tab_id()) {
+                    self.parked.push((v, area));
+                    self.layout.remove(v.tab_id());
+                }
+            } else if let Some(i) = self.parked.iter().position(|p| p.0 == v) {
+                match self.parked.swap_remove(i).1 {
+                    Area::Left => {}
+                    Area::Window(_) => self.dock_view(v, Area::Main),
+                    area => self.dock_view(v, area),
+                }
+            }
+        }
+        self.reveal = self.reveal.take().filter(|v| !off(*v));
+        if off(state.sidebar_view) {
+            state.sidebar_view = state.first_sidebar_view();
+        }
+        #[cfg(feature = "graph")]
+        if !state.config.module_graph {
+            state.ui.graph = Default::default();
         }
     }
 

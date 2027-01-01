@@ -262,10 +262,11 @@ impl D2Ide {
         let Some(tab) = state.tabs.tabs.get(ti) else {
             return false;
         };
-        state.docs.get(&tab.path).is_some_and(|d| {
-            matches!(d.kind, FileKind::D2 | FileKind::Markdown)
-                && in_d2(&d.text, d.kind, cursor_range(tab, d).start)
-        })
+        state.config.render_d2
+            && state.docs.get(&tab.path).is_some_and(|d| {
+                matches!(d.kind, FileKind::D2 | FileKind::Markdown)
+                    && in_d2(&d.text, d.kind, cursor_range(tab, d).start)
+            })
     }
 
     pub fn keys(&mut self, ui: &Ui, state: &AppState, ti: usize, manual: bool) -> Option<EditOp> {
@@ -379,7 +380,7 @@ impl D2Ide {
             .docs
             .get(&tab.path)
             .filter(|d| matches!(d.kind, FileKind::D2 | FileKind::Markdown) && !d.read_only);
-        let Some(doc) = doc else {
+        let Some(doc) = doc.filter(|_| state.config.render_d2) else {
             self.close();
             self.seen = None;
             return None;

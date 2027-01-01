@@ -338,8 +338,8 @@ fn a_mermaid_fence_shows_its_diagram_until_the_caret_enters_it() {
         text.find("this is").unwrap_or(0),
     );
     let mut h = open_live(&fx, text, 0, 0.05);
-    wait_for(&mut h, 40, "the diagram is rendered", |h| {
-        live_painted(h) > 0
+    wait_for(&mut h, 40, "both diagrams are done", |h| {
+        live_painted(h) > 0 && caret(h, bad).height() > 1.0
     });
     settle(&mut h);
     let line = caret(&mut h, 0).height();

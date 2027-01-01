@@ -282,6 +282,80 @@ pub static DEFS: &[Def] = &[
     },
 ];
 
+pub struct Switch {
+    pub on: fn(&AppConfig) -> bool,
+    pub ids: &'static [&'static str],
+}
+
+pub static SWITCHES: &[Switch] = &[
+    Switch {
+        on: |c| c.module_live,
+        ids: &["view.live"],
+    },
+    Switch {
+        on: |c| c.module_git,
+        ids: &["git.", "view.git"],
+    },
+    Switch {
+        on: |c| c.module_calendar,
+        ids: &["calendar.", "view.calendar", "note.insert_template"],
+    },
+    Switch {
+        on: |c| c.module_spell,
+        ids: &["edit.spell_fix"],
+    },
+    Switch {
+        on: |c| c.module_plugins,
+        ids: &["plugins.", "view.plugins"],
+    },
+    Switch {
+        on: |c| c.module_vlinks,
+        ids: &["vlinks."],
+    },
+    Switch {
+        on: |c| c.module_collab,
+        ids: &["collab.", "view.collab"],
+    },
+    Switch {
+        on: |c| c.module_graph,
+        ids: &["view.graph"],
+    },
+    Switch {
+        on: |c| c.module_terminal,
+        ids: &["term."],
+    },
+    Switch {
+        on: |c| c.module_webview,
+        ids: &["web."],
+    },
+    Switch {
+        on: |c| c.module_excalidraw,
+        ids: &["excalidraw."],
+    },
+    Switch {
+        on: |c| c.render_d2,
+        ids: &["d2."],
+    },
+    Switch {
+        on: |c| c.newtab_random_note,
+        ids: &["file.random_note"],
+    },
+];
+
+pub fn view_off(config: &AppConfig, view: crate::state::SidebarView) -> bool {
+    let is = |id: &&str| id.strip_prefix("view.") == Some(view.id());
+    let mut switches = SWITCHES.iter();
+    switches.any(|s| s.ids.iter().any(is) && !(s.on)(config))
+}
+
+impl Switch {
+    pub fn covers(&self, id: &str) -> bool {
+        self.ids
+            .iter()
+            .any(|p| id == *p || (p.ends_with('.') && id.starts_with(p)))
+    }
+}
+
 #[derive(Default)]
 pub struct Registry {
     mods: Vec<Box<dyn Module>>,

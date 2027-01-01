@@ -13,8 +13,12 @@ pub fn set_lilex_available(on: bool) {
     LILEX.store(on, Ordering::Relaxed);
 }
 
-pub fn choice_offered(id: &str) -> bool {
-    id != "lilex" || LILEX.load(Ordering::Relaxed)
+pub fn choice_offered(id: &str, cfg: &AppConfig) -> bool {
+    match id {
+        "lilex" => LILEX.load(Ordering::Relaxed),
+        "live" => cfg.module_live,
+        _ => true,
+    }
 }
 
 pub enum Target {
@@ -74,10 +78,13 @@ impl SettingCmd {
         }
     }
 
-    pub fn offered(&self) -> bool {
+    pub fn offered(&self, cfg: &AppConfig) -> bool {
         match self.target {
-            Target::Choose(_, id, _) => choice_offered(id),
-            _ => true,
+            Target::Choose(it, id, _) => {
+                choice_offered(id, cfg) && !crate::settings_model::row_off(cfg, it.label)
+            }
+            Target::Toggle(it) => !crate::settings_model::row_off(cfg, it.label),
+            Target::Page(_) => true,
         }
     }
 
@@ -163,14 +170,19 @@ pub fn entry_title(id: &str) -> Option<String> {
         })
 }
 
-pub fn entry_command(id: &str, tabs: &Tabs) -> Option<Command> {
+pub fn entry_command(id: &str, cfg: &AppConfig, tabs: &Tabs) -> Option<Command> {
     match all_commands().iter().find(|c| c.id == id) {
+        Some(c) if crate::command::hidden(cfg, c.id) => None,
         Some(c) => (c.make)(tabs),
         None => setting_cmds()
             .iter()
-            .find(|c| c.id == id && c.offered())
+            .find(|c| c.id == id && c.offered(cfg))
             .map(SettingCmd::command),
     }
+}
+
+pub fn entry_off(id: &str, cfg: &AppConfig) -> bool {
+    crate::command::hidden(cfg, id) || setting_cmds().iter().any(|c| c.id == id && !c.offered(cfg))
 }
 
 pub fn newtab_entries(cfg: &AppConfig) -> impl Iterator<Item = (&'static str, String)> + '_ {
@@ -182,7 +194,7 @@ pub fn newtab_entries(cfg: &AppConfig) -> impl Iterator<Item = (&'static str, St
         .chain(
             setting_cmds()
                 .iter()
-                .filter(|c| c.offered())
+                .filter(|c| c.offered(cfg))
                 .map(|c| (c.id.as_str(), c.title())),
         )
 }
@@ -196,8 +208,8 @@ pub fn newtab_label(id: &str) -> Option<String> {
     entry_title(id).map(|_| own.to_string())
 }
 
-pub fn newtab_button(id: &str, tabs: &Tabs) -> Option<(String, Command)> {
-    let cmd = entry_command(id, tabs)?;
+pub fn newtab_button(id: &str, cfg: &AppConfig, tabs: &Tabs) -> Option<(String, Command)> {
+    let cmd = entry_command(id, cfg, tabs)?;
     #[cfg(feature = "webview")]
     let cmd = match cmd {
         Command::OpenWeb { url, .. } => Command::OpenWeb {
@@ -260,11 +272,11 @@ mod tests {
     #[test]
     fn lilex_is_offered_only_when_the_frontend_has_it() {
         let lilex = "setting:Editor font=lilex";
-        assert!(find(lilex).offered());
+        assert!(find(lilex).offered(&AppConfig::default()));
         set_lilex_available(false);
-        let gone = !find(lilex).offered()
+        let gone = !find(lilex).offered(&AppConfig::default())
             && !newtab_entries(&AppConfig::default()).any(|(id, _)| id == lilex)
-            && entry_command(lilex, &Tabs::default()).is_none();
+            && entry_command(lilex, &AppConfig::default(), &Tabs::default()).is_none();
         set_lilex_available(true);
         assert!(gone);
     }
@@ -301,21 +313,27 @@ mod tests {
     #[test]
     fn buttons_have_page_labels_palette_titles_or_nothing() {
         let tabs = crate::tabs::Tabs::default();
-        let (label, cmd) = newtab_button("file.new_note", &tabs).expect("new note");
+        let (label, cmd) =
+            newtab_button("file.new_note", &AppConfig::default(), &tabs).expect("new note");
         assert_eq!(label, "New note...");
         assert!(matches!(cmd, crate::command::Command::NewNote { .. }));
         assert_eq!(
-            newtab_button("edit.palette", &tabs).map(|b| b.0).as_deref(),
+            newtab_button("edit.palette", &AppConfig::default(), &tabs)
+                .map(|b| b.0)
+                .as_deref(),
             Some("Command palette...")
         );
         assert_eq!(
-            newtab_button("setting:Show line numbers", &tabs)
+            newtab_button("setting:Show line numbers", &AppConfig::default(), &tabs)
                 .map(|b| b.0)
                 .as_deref(),
             Some("Show line numbers")
         );
-        assert!(newtab_button("no.such.command", &tabs).is_none());
-        assert!(newtab_button("file.save", &tabs).is_none(), "needs a note");
+        assert!(newtab_button("no.such.command", &AppConfig::default(), &tabs).is_none());
+        assert!(
+            newtab_button("file.save", &AppConfig::default(), &tabs).is_none(),
+            "needs a note"
+        );
         assert_eq!(
             newtab_label("file.save").as_deref(),
             Some("Save"),
@@ -324,7 +342,7 @@ mod tests {
         assert_eq!(newtab_label("web.new").is_some(), cfg!(feature = "webview"));
         #[cfg(feature = "webview")]
         assert!(matches!(
-            newtab_button("web.new", &tabs),
+            newtab_button("web.new", &AppConfig::default(), &tabs),
             Some((_, crate::command::Command::OpenWeb { new_tab: false, .. }))
         ));
     }

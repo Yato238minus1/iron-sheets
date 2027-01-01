@@ -1192,9 +1192,9 @@ impl PaletteModel {
             let mut h = rustc_hash::FxHasher::default();
             if q.trim().is_empty() {
                 recent.hash(&mut h);
-                config.module_live.hash(&mut h);
-                config.module_plugins.hash(&mut h);
             }
+            keymap.off.hash(&mut h);
+            (config.module_pdf, config.render_mermaid).hash(&mut h);
             #[cfg(feature = "plugins")]
             self.plugin_gen.hash(&mut h);
             h.finish()
@@ -1317,7 +1317,7 @@ impl PaletteModel {
                         set_titles
                             .iter()
                             .enumerate()
-                            .filter(|&(i, _)| sets[i].offered())
+                            .filter(|&(i, _)| sets[i].offered(config))
                             .map(|(i, t)| ((RowKind::Setting(i), false), t.as_str())),
                     );
                 #[cfg(feature = "plugins")]
@@ -1351,7 +1351,7 @@ impl PaletteModel {
                         .filter_map(|id| {
                             let found = keymap.index_of(id).map(RowKind::Cmd).or_else(|| {
                                 sets.iter()
-                                    .position(|c| c.id == *id && c.offered())
+                                    .position(|c| c.id == *id && c.offered(config))
                                     .map(RowKind::Setting)
                             });
                             #[cfg(feature = "plugins")]

@@ -450,8 +450,9 @@ pub fn placeholder_size(height: Option<f32>, max_w: f32) -> egui::Vec2 {
 pub fn is_embedded_pdf(path: &Path) -> bool {
     use iron_sheets_core::FileKind;
     let kind = FileKind::from_path(path);
-    kind == FileKind::Pdf
-        || (kind == FileKind::Typst && cfg!(all(feature = "typst", feature = "pdf")))
+    iron_sheets_core::kind::is_on(iron_sheets_core::kind::PDF)
+        && (kind == FileKind::Pdf
+            || (kind == FileKind::Typst && cfg!(all(feature = "typst", feature = "pdf"))))
 }
 
 fn typ_key(path: &Path) -> PathBuf {

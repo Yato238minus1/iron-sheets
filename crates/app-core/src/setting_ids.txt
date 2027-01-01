@@ -17,6 +17,7 @@ setting:Automatic updates=off
 setting:Autoplay D2 animations
 setting:Autosave
 setting:Back and forward buttons
+setting:Browser tabs
 setting:Calendar
 setting:Calendar language=
 setting:Calendar language=de
@@ -101,6 +102,7 @@ setting:Editor font=sans
 setting:Embeds=
 setting:Embeds=collapsed
 setting:Embeds=link
+setting:Excalidraw drawings
 setting:Fallback math syntax for empty blocks=latex
 setting:Fallback math syntax for empty blocks=typst
 setting:Files dropped into a note from outside the workspace=
@@ -112,6 +114,7 @@ setting:First day of the week=sunday
 setting:Folder notes
 setting:Follow the system's animation setting
 setting:Git integration
+setting:Graph view
 setting:Graph: always animate
 setting:Graph: attachments and missing notes
 setting:Graph: colour by tag
@@ -150,6 +153,7 @@ setting:Line breaks as typed
 setting:Link a note to itself
 setting:List notes in folder tooltips
 setting:Live button
+setting:Live collaboration
 setting:Live preview
 setting:Mark other people's carets on the scroll bar
 setting:Markdown preview engine=
@@ -169,8 +173,10 @@ setting:No caret trail
 setting:No colour overrides, themes or snippets
 setting:No new-tab image or quotes
 setting:No performance overlay
+setting:Office documents and tables
 setting:Open links in a new tab
 setting:Open web links in a browser tab
+setting:PDF viewer
 setting:Page preview on hover=
 setting:Page preview on hover=always
 setting:Page preview on hover=off
@@ -195,6 +201,7 @@ setting:Render characters as blocks
 setting:Render math in Markdown
 setting:Restore session
 setting:Reveal the opened note in the file tree
+setting:SVG pictures
 setting:Search engine=
 setting:Search engine=custom
 setting:Search engine=duckduckgo
@@ -229,6 +236,7 @@ setting:Synchronized scroll alignment=top
 setting:Synchronized scrolling
 setting:Syntax labels in the source view too
 setting:Syntax labels only in Auto mode
+setting:Terminal
 setting:Toolbar: back and forward buttons
 setting:Toolbar: new tab button
 setting:Toolbar: sidebar button

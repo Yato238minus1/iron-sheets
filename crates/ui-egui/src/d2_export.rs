@@ -57,10 +57,10 @@ impl D2Export {
 }
 
 pub fn handles(state: &AppState) -> bool {
-    state
-        .tabs
-        .active_path()
-        .is_some_and(|p| iron_sheets_core::FileKind::from_path(p) == iron_sheets_core::FileKind::D2)
+    state.config.render_d2
+        && state.tabs.active_path().is_some_and(|p| {
+            iron_sheets_core::FileKind::from_path(p) == iron_sheets_core::FileKind::D2
+        })
 }
 
 pub fn open(state: &mut AppState) {

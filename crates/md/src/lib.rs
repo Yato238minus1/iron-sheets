@@ -48,6 +48,7 @@ pub use highlight::{
 };
 pub use html::{RemoteEmbed, inline_html, inline_style, remote_embed, set_inline_html, url_host};
 pub use imgsize::{ImageSize, Width};
+pub use inline::set_excalidraw;
 pub use model::*;
 pub use offsets::shown_sources;
 pub use parse::parse;

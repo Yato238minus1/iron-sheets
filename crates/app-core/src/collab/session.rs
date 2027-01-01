@@ -444,6 +444,14 @@ pub fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> {
     let Command::Collab(op) = cmd else {
         return Some(cmd);
     };
+    if !st.config.module_collab {
+        if matches!(op, Op::JoinLink(_) | Op::Join(_)) {
+            st.status.error(tr(
+                "This link joins a live share: turn on Live collaboration in Settings > Extensions first",
+            ));
+        }
+        return None;
+    }
     match op {
         Op::OpenPanel => {
             open_panel(st);
@@ -575,6 +583,28 @@ pub fn stop<U>(st: &mut AppState<U>, id: u64) {
         let s = st.collab.sessions.remove(i);
         forget(st, id);
         leave(st, s);
+    }
+}
+
+fn turn_off<U>(st: &mut AppState<U>) {
+    let ends = |s: &Session| s.host || (!s.joined && s.files.is_empty());
+    let sessions = st.collab.sessions.iter().map(|s| (s.id, ends(s)));
+    for (id, end) in sessions.collect::<Vec<_>>() {
+        if end { stop(st, id) } else { keep(st, id) }
+    }
+    let c = &mut st.collab;
+    (c.picking, c.draft, c.focus, c.join_error) = (None, None, None, None);
+    c.join_text.clear();
+    c.join_password.clear();
+    if let Some(t) = c.transport.take() {
+        let close = move || t.shutdown(EXIT_BUDGET);
+        let thread = std::thread::Builder::new().name("iron-sheets-share-end".into());
+        if let Err(e) = thread.spawn(close) {
+            st.status.error(fill(
+                tr("Cannot stop: {error}"),
+                &[("error", &e.to_string())],
+            ));
+        }
     }
 }
 
@@ -1209,6 +1239,9 @@ fn retry<U>(st: &mut AppState<U>, id: u64) {
 }
 
 pub fn poll<U>(st: &mut AppState<U>) -> Option<Duration> {
+    if !st.config.module_collab {
+        turn_off(st);
+    }
     talk::poll_keys(&mut st.collab);
     remember_removed_roots(st);
     finish_leaving(st);
