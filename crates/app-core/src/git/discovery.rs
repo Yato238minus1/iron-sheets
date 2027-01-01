@@ -1,5 +1,5 @@
 use super::model::{GitAvailability, GitSnapshot, RepoSnapshot};
-use super::process::{GIT_TIMEOUT, error_line, git_cmd, output, run};
+use super::process::{GIT_TIMEOUT, error_line, git_cmd, run};
 use super::status::run_status;
 use iron_sheets_core::glob::ExcludeSet;
 use rustc_hash::{FxHashMap, FxHashSet};
