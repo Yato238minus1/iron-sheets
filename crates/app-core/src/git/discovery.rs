@@ -1,5 +1,5 @@
 use super::model::{GitAvailability, GitSnapshot, RepoSnapshot};
-use super::process::{git_cmd, output};
+use super::process::{GIT_TIMEOUT, error_line, git_cmd, run};
 use super::status::run_status;
 use iron_sheets_core::glob::ExcludeSet;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -182,25 +182,33 @@ enum ProbeResult {
         alias: Option<(PathBuf, PathBuf)>,
     },
     NotARepo,
+    Unreadable(String),
     GitMissing,
 }
 
 fn probe_repo(git_bin: &str, ws_root: &Path) -> ProbeResult {
-    if std::env::var_os("GIT_DIR").is_none() && !has_dot_git_ancestor(ws_root) {
+    let marked = has_dot_git_ancestor(ws_root);
+    if std::env::var_os("GIT_DIR").is_none() && !marked {
         return ProbeResult::NotARepo;
     }
-    let out = match output(git_cmd(git_bin, ws_root).args([
+    let mut cmd = git_cmd(git_bin, ws_root);
+    cmd.args([
         "rev-parse",
         "--show-toplevel",
         "--absolute-git-dir",
         "--git-common-dir",
         "--is-inside-work-tree",
         "--show-prefix",
-    ])) {
+    ]);
+    let out = match run(&mut cmd, GIT_TIMEOUT, true) {
         Ok(o) => o,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return ProbeResult::GitMissing,
+        Err(e) if marked => return ProbeResult::Unreadable(e.to_string()),
         Err(_) => return ProbeResult::NotARepo,
     };
+    if !out.status.success() && marked {
+        return ProbeResult::Unreadable(error_line(&out));
+    }
     if !out.status.success() {
         return ProbeResult::NotARepo;
     }
@@ -452,6 +460,7 @@ pub(super) fn scan_roots(
     let mut repos: Vec<RepoSnapshot> = Vec::new();
     let mut root_to_repo: FxHashMap<PathBuf, usize> = FxHashMap::default();
     let mut repo_index: FxHashMap<PathBuf, usize> = FxHashMap::default();
+    let mut unreadable = Vec::new();
 
     for (r, is_root) in roots
         .iter()
@@ -490,6 +499,7 @@ pub(super) fn scan_roots(
                 };
             }
             ProbeResult::NotARepo => {}
+            ProbeResult::Unreadable(e) => unreadable.push((r.clone(), e)),
             ProbeResult::Repo {
                 repo_root,
                 git_dir,
@@ -529,7 +539,7 @@ pub(super) fn scan_roots(
                             ..Default::default()
                         };
                     }
-                    Err(_) => {}
+                    Err(e) => unreadable.push((r.clone(), e.to_string())),
                 }
             }
         }
@@ -560,6 +570,7 @@ pub(super) fn scan_roots(
         repos,
         root_to_repo,
         old_git: None,
+        unreadable,
     }
 }
 

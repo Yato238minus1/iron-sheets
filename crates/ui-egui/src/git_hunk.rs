@@ -30,6 +30,7 @@ struct Open {
 pub struct HunkPopup {
     open: Option<Open>,
     click: Option<(PathBuf, DiffMark)>,
+    held: Option<Key>,
 }
 
 impl HunkPopup {
@@ -177,7 +178,18 @@ enum Act {
 }
 
 impl HunkPopup {
+    fn give_back(&mut self, ctx: &egui::Context, state: &mut AppState) {
+        if self.held.is_some_and(|k| ctx.input(|i| i.key_down(k))) {
+            return;
+        }
+        self.held = None;
+        state.focus_editor = true;
+    }
+
     fn run(&mut self, ctx: &egui::Context, state: &mut AppState) {
+        if self.held.is_some() {
+            self.give_back(ctx, state);
+        }
         if let Some((path, nav)) = GitModule::of_mut(state).and_then(GitModule::take_hunk_request) {
             self.navigate(state, path, nav);
         }
@@ -225,6 +237,7 @@ impl HunkPopup {
                     ] {
                         if act.is_none() && i.consume_key(Modifiers::NONE, key) {
                             act = Some(a);
+                            self.held = Some(key);
                         }
                     }
                 });
@@ -377,6 +390,7 @@ impl HunkPopup {
         match act {
             None => self.open = Some(o),
             Some(Act::Nav(nav)) => {
+                self.held = None;
                 self.open = Some(o);
                 let path = self
                     .open
@@ -385,8 +399,9 @@ impl HunkPopup {
                     .unwrap_or_default();
                 self.navigate(state, path, nav);
             }
-            Some(Act::Close) => state.focus_editor = true,
+            Some(Act::Close) => self.give_back(ctx, state),
             Some(Act::Stage(_)) if not_indexed => {
+                self.held = None;
                 self.open = Some(o);
                 state
                     .status
@@ -398,10 +413,10 @@ impl HunkPopup {
                     mark: o.mark,
                     stage,
                 });
-                state.focus_editor = true;
+                self.give_back(ctx, state);
             }
             Some(Act::Revert) => {
-                state.focus_editor = true;
+                self.give_back(ctx, state);
                 let edit = state
                     .docs
                     .get(&o.path)

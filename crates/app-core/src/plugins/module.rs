@@ -1077,6 +1077,14 @@ impl PluginHost {
         Some((p, m, p.panel.as_ref()?.rows.get(row)?))
     }
 
+    pub fn row_key(&self, line: PanelLine) -> Option<(String, usize, PanelRow)> {
+        let PanelLine::Row(plugin, row) = line else {
+            return None;
+        };
+        let (_, m, r) = self.panel_entry(plugin, row)?;
+        Some((m.id.clone(), row, r.clone()))
+    }
+
     pub fn line_command(&self, line: PanelLine) -> Option<Command> {
         let (plugin, row) = match line {
             PanelLine::Row(p, r) => (p, r),

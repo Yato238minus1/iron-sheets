@@ -3416,3 +3416,4 @@ move-tab-left = Tab nach links verschieben
 move-tab-right = Tab nach rechts verschieben
 one-place-to-the-left = Einen Platz nach links
 one-place-to-the-right = Einen Platz nach rechts
+git-cannot-read-name-error = Git kann { $name } nicht lesen: { $error }

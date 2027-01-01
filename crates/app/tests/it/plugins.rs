@@ -1989,3 +1989,38 @@ fn a_window_overlay_stays_under_an_interactive_hud_and_menus_stay_above() {
         "the menu is above the overlay and the hud"
     );
 }
+
+#[test]
+fn a_refreshed_plugin_panel_keeps_the_selected_row() {
+    let fx = Fx::new();
+    for i in 1..=3 {
+        std::fs::write(fx.notes().join(format!("n{i}.md")), "x\n").expect("note");
+    }
+    let rows = (1..=3).map(|i| format!(r#"{{"text":"Note {i}","path":"n{i}.md"}}"#));
+    let panel = panel_json("Notes", rows);
+    let manifest = "[permissions]\nread = true\n[events]\npanel = true\nsave = true\n";
+    plugins::install(&fx.dirs(), "pa", manifest, &plugins::by_event("{}", &panel));
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant(&mut o.config, "pa", true, false);
+    let mut h = harness(o);
+    show_plugins_view(&mut h);
+    let host = |s: &AppState| {
+        let host = s.modules.get::<PluginHost>(PLUGINS).expect("host");
+        (host.panel_view().len(), host.panel_gen())
+    };
+    wait(&mut h, "the panel", |s| host(s).0 == 4);
+    settle(&mut h);
+    h.key_press(egui::Key::ArrowDown);
+    h.key_press(egui::Key::ArrowDown);
+    settle(&mut h);
+    let seen = host(st(&mut h)).1;
+    let n1 = fx.notes().join("n1.md");
+    st(&mut h).modules.on_save(&n1);
+    wait(&mut h, "a new panel", |s| host(s).1 != seen);
+    settle(&mut h);
+    h.key_press(egui::Key::Enter);
+    let n2 = fx.notes().join("n2.md");
+    wait(&mut h, "the second row still runs", |s| {
+        s.tabs.active_path() == Some(n2.as_path())
+    });
+}
