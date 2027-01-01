@@ -882,7 +882,8 @@ fn a_note_that_cannot_be_trashed_gets_its_tab_back() {
             }
             let at = st.tabs.find(&a).unwrap();
             st.tabs.active = Some(at);
-            st.tabs.tabs[at].set_history(vec![b.clone(), a.clone()], Vec::new(), 1);
+            let before = st.vault_path("before.md");
+            st.tabs.tabs[at].set_history(vec![before, a.clone()], Vec::new(), 1);
             st.tabs.tabs[at].cursor = Some(3..3);
             let _ = execute(
                 &mut st,
