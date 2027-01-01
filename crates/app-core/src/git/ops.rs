@@ -113,7 +113,15 @@ pub(super) fn run_op_as(
         GitOp::Stage(rel) => exec(git().args(["add", "--"]).arg(rel), WRITE_TIMEOUT)
             .map(|_| fill(tr("Staged {path}"), &[("path", rel)])),
         GitOp::StageAll => {
-            exec(git().args(["add", "-A"]), WRITE_TIMEOUT).map(|_| tr("Staged all changes").into())
+            let others = capture(
+                git().args(["ls-files", "--others", "--exclude-standard", "-z"]),
+                WRITE_TIMEOUT,
+            )?;
+            let inner_repos = others.split('\0').filter(|p| p.ends_with('/'));
+            let mut add = stash_git();
+            add.args(["add", "-A", "--", "."])
+                .args(inner_repos.map(|p| format!(":(exclude,literal){p}")));
+            exec(&mut add, WRITE_TIMEOUT).map(|_| tr("Staged all changes").into())
         }
         GitOp::Unstage { rel, orig } => {
             let filters = filter_overrides(git_bin, repo).map_err(|e| e.to_string())?;
@@ -704,6 +712,35 @@ mod tests {
         let err = run_op(&bin, &repo, &GitOp::Stage("a.md".into())).unwrap_err();
         assert!(err.contains("filter.evil.clean"), "{err}");
         assert!(run_op(&bin, &repo, &GitOp::StageAll).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_all_leaves_repositories_inside_the_folder_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(bin) = isolated_git(tmp.path()) else {
+            return;
+        };
+        let repo = tmp.path().join("repo");
+        new_repo(&bin, &repo, true);
+        std::fs::write(repo.join("a.md"), "x\n").unwrap();
+        std::fs::write(repo.join("old.md"), "x\n").unwrap();
+        g(&bin, &repo, &["add", "old.md"]);
+        g(&bin, &repo, &["commit", "-qm", "c"]);
+        std::fs::remove_file(repo.join("old.md")).unwrap();
+        for (inner, commit) in [("sub/[x] *in", true), ("empty", false)] {
+            let dir = repo.join(inner);
+            new_repo(&bin, &dir, true);
+            std::fs::write(dir.join("n.md"), "1\n").unwrap();
+            if commit {
+                g(&bin, &dir, &["add", "."]);
+                g(&bin, &dir, &["commit", "-qm", "c"]);
+            }
+        }
+        std::fs::write(repo.join("sub/b.md"), "x\n").unwrap();
+        run_op(&bin, &repo, &GitOp::StageAll).unwrap();
+        let staged = g(&bin, &repo, &["ls-files"]);
+        assert_eq!(staged.lines().collect::<Vec<_>>(), ["a.md", "sub/b.md"]);
     }
 
     #[cfg(unix)]

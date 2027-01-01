@@ -3020,6 +3020,7 @@ discard-the-changes-a-copy-is = Discard the changes (a copy is kept)
 discard-the-changes-in-name-the = Discard the changes in { $name }? The file goes back to its last staged or committed version.
 enter-a-message = Enter a message
 every-repository-of-this-workspace-is = Every repository of this workspace is hidden (Settings, Extensions, Git).
+git-cannot-read-name-error = Git cannot read { $name }: { $error }
 git-fetch-all-update-the-remote = git fetch --all: update the remote branches, change no file
 git-init-in-this-folder = git init in this folder
 git-is-off-settings-modules = Git is off (Settings, Modules).

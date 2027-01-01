@@ -4,7 +4,7 @@ use crate::state::AppState;
 use egui::{Align, Align2, Layout, Sense, WidgetInfo, pos2, vec2};
 use iron_sheets_app_core::i18n::tr;
 use iron_sheets_app_core::modules::PLUGINS;
-use iron_sheets_app_core::plugins::{PanelLine, PanelView, PluginHost};
+use iron_sheets_app_core::plugins::{PanelLine, PanelRow, PanelView, PluginHost};
 
 const ROW_H: f32 = 22.0;
 
@@ -15,6 +15,7 @@ pub struct PluginsPanel {
     scroll_y: f32,
     view_h: f32,
     scroll_to: Option<f32>,
+    sel_key: Option<(String, usize, PanelRow)>,
 }
 
 impl PluginsPanel {
@@ -29,10 +30,6 @@ impl PluginsPanel {
         };
         host.open_panels();
         let host = &*host;
-        if host.panel_gen() != self.seen {
-            self.seen = host.panel_gen();
-            self.sel = None;
-        }
         if host.plugins().is_none() {
             ui.add_space(8.0);
             ui.weak(tr("Reading the plugins folder..."));
@@ -63,6 +60,14 @@ impl PluginsPanel {
             }
             return;
         }
+        if host.panel_gen() != self.seen {
+            self.seen = host.panel_gen();
+            self.sel = self.sel_key.take().and_then(|key| {
+                let same =
+                    |i: &usize| view.line(*i).and_then(|l| host.row_key(l)).as_ref() == Some(&key);
+                (0..view.len()).find(same)
+            });
+        }
         let pid = egui::Id::NULL.with("plugins_keys");
         if take_focus {
             ui.memory_mut(|m| m.request_focus(pid));
@@ -79,10 +84,14 @@ impl PluginsPanel {
         if nav.esc {
             state.focus_editor = true;
         }
-        if let Some(i) = self.list(ui, focused, &view, host, &mut out) {
+        if let Some(i) = self.list(ui, (pid, focused), &view, host, &mut out) {
             self.sel = Some(i);
             ui.memory_mut(|m| m.request_focus(pid));
         }
+        self.sel_key = self
+            .sel
+            .and_then(|i| view.line(i))
+            .and_then(|l| host.row_key(l));
         state.commands.extend(out);
     }
 
@@ -129,7 +138,7 @@ impl PluginsPanel {
     fn list(
         &mut self,
         ui: &mut egui::Ui,
-        focused: bool,
+        (pid, focused): (egui::Id, bool),
         view: &PanelView,
         host: &PluginHost,
         out: &mut Vec<Command>,
@@ -172,6 +181,9 @@ impl PluginsPanel {
                     selected,
                     (focused && selected).then_some(ring),
                 );
+                if selected {
+                    crate::theme::active_row(&resp, Some(pid));
+                }
                 if resp.clicked() {
                     clicked = Some(i);
                     out.extend(cmd);
@@ -257,7 +269,7 @@ fn paint_row(
     } else {
         egui::Role::Label
     };
-    resp.widget_info(|| WidgetInfo::labeled(role, true, &text));
+    resp.widget_info(|| WidgetInfo::selected(role, true, selected, &text));
     painter.text(
         pos2(rect.left() + 6.0 + indent, rect.center().y),
         Align2::LEFT_CENTER,

@@ -120,18 +120,23 @@ pub(crate) fn step_file(rows: &[Row], from: Option<usize>, step: isize) -> Optio
 fn no_repo(
     ui: &mut egui::Ui,
     state: &mut AppState,
+    snap: &GitSnapshot,
     scanning: bool,
     take_focus: bool,
     last: Option<&OpOutcome>,
 ) {
     ui.add_space(8.0);
-    let roots = state.workspace.roots.clone();
+    let mut roots = state.workspace.roots.clone();
     if roots.is_empty() {
         ui.weak(tr("Add a folder to the workspace to use Git."));
         return;
     }
     if scanning {
         ui.weak(tr("Scanning for repositories..."));
+        return;
+    }
+    roots.retain(|r| snap.unreadable.iter().all(|(u, _)| u != r));
+    if roots.is_empty() {
         return;
     }
     let w = &state.workspace.git;
@@ -270,6 +275,10 @@ pub struct GitPanel {
     view_h: f32,
     scroll_to: Option<f32>,
     hidden: Vec<PathBuf>,
+    picked: bool,
+    picked_over: Option<Option<PathBuf>>,
+    follow: bool,
+    moved: bool,
 }
 
 impl GitPanel {
@@ -292,6 +301,18 @@ impl GitPanel {
                 .weak(),
             );
         }
+        for (folder, why) in &snap.unreadable {
+            let why = why.strip_prefix("fatal: ").unwrap_or(why);
+            let text = fill(
+                tr("Git cannot read {name}: {error}"),
+                &[
+                    ("name", &repo_label(folder, &state.workspace.roots)),
+                    ("error", why),
+                ],
+            );
+            let text = egui::RichText::new(text).color(ui.visuals().warn_fg_color);
+            ui.add(egui::Label::new(text).wrap());
+        }
         match snap.availability {
             GitAvailability::Unavailable => {
                 ui.add_space(8.0);
@@ -302,7 +323,7 @@ impl GitPanel {
             }
             GitAvailability::NotARepo => {
                 let scanning = git.scanning();
-                no_repo(ui, state, scanning, take_focus, last.as_ref());
+                no_repo(ui, state, &snap, scanning, take_focus, last.as_ref());
                 return;
             }
             GitAvailability::Ready => {}
@@ -444,7 +465,9 @@ impl GitPanel {
                     |row| matches!(row, Row::File { repo, entry, staged: st } if *repo == r && *st == side && snap.repos[r].changes[*entry].rel == rel),
                 )
             };
-            at(staged).or_else(|| at(!staged))
+            let stays = at(staged);
+            self.moved = stays.is_none() && std::mem::take(&mut self.follow);
+            stays.or_else(|| at(!staged))
         });
         self.snap = Some(Arc::clone(snap));
         for r in &snap.repos {
@@ -457,10 +480,15 @@ impl GitPanel {
     }
 
     fn pick_repo(&mut self, snap: &GitSnapshot, state: &AppState) {
+        let active = state.active_path();
+        if std::mem::take(&mut self.picked) {
+            self.picked_over = Some(active.clone());
+        }
         if let Some(Row::File { repo, .. }) = self.sel.and_then(|i| self.rows.get(i)) {
             self.cur = *repo;
-        } else if self.sel.is_none() && self.cur == 0 {
-            let active = state.active_path();
+            self.picked_over = None;
+        } else if self.sel.is_none() && self.cur == 0 && self.picked_over.as_ref() != Some(&active)
+        {
             if let Some(r) = snap.active_repo(active.as_deref(), &state.workspace.roots) {
                 self.cur = snap
                     .repos
@@ -630,6 +658,9 @@ impl GitPanel {
             self.sel = Some(i);
             self.scroll_to = reveal(i, ROW_H, gap, self.scroll_y, self.view_h);
         }
+        if let Some(i) = self.sel.filter(|_| std::mem::take(&mut self.moved)) {
+            self.scroll_to = reveal(i, ROW_H, gap, self.scroll_y, self.view_h);
+        }
         let mut ask = None;
         if let Some(Row::File {
             repo,
@@ -639,6 +670,7 @@ impl GitPanel {
         {
             if space {
                 out.push(toggle_cmd(snap, repo, entry, staged));
+                self.follow = true;
             }
             if del && can_discard(snap, repo, entry, staged) {
                 let (path, is_dir) = file_path(snap, repo, entry);
@@ -745,6 +777,9 @@ impl GitPanel {
                         staged,
                     } => {
                         let current = sel == Some(i);
+                        if current {
+                            crate::theme::active_row(&resp, Some(pid));
+                        }
                         let Some(click) = file_row(
                             ui,
                             snap,
@@ -785,11 +820,12 @@ impl GitPanel {
         self.scroll_y = res.state.clamped_offset().y;
         self.view_h = res.inner_rect.height();
         if let Some(i) = clicked {
-            self.sel = Some(i);
+            (self.sel, self.follow) = (Some(i), false);
             ui.memory_mut(|m| m.request_focus(pid));
         }
         if let Some(r) = pick_repo {
             (self.cur, self.sel) = (r, None);
+            self.picked = true;
             ui.memory_mut(|m| m.request_focus(pid));
         }
         ask

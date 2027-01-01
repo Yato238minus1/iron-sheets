@@ -406,3 +406,39 @@ fn the_popup_is_anchored_at_its_change() {
     let again = h.get_by_label_contains("Changed line 3").rect();
     assert_eq!(again.top(), popup.top());
 }
+
+#[test]
+fn a_key_held_in_the_popup_does_not_type_into_the_note() {
+    if !has_git() {
+        return;
+    }
+    let (_fx, mut h, note) = setup();
+    let p = bar_at(&mut h, 2);
+    click(&mut h, p);
+    assert!(shown(&mut h).is_some());
+    let before = text(&mut h, &note);
+    let key = |pressed, repeat| egui::Event::Key {
+        key: egui::Key::S,
+        physical_key: None,
+        pressed,
+        repeat,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(key(true, false));
+    h.step();
+    assert_eq!(shown(&mut h), None);
+    for _ in 0..5 {
+        h.event(key(true, true));
+        h.event(egui::Event::Text("s".into()));
+        h.step();
+    }
+    assert_eq!(text(&mut h, &note), before, "held");
+    h.event(key(false, false));
+    settle(&mut h);
+    h.event(egui::Event::Text("typed".into()));
+    settle(&mut h);
+    assert!(
+        text(&mut h, &note).contains("typed"),
+        "the note has the keys again"
+    );
+}

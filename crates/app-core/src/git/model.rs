@@ -177,6 +177,7 @@ pub struct GitSnapshot {
     pub repos: Vec<RepoSnapshot>,
     pub root_to_repo: FxHashMap<PathBuf, usize>,
     pub old_git: Option<String>,
+    pub unreadable: Vec<(PathBuf, String)>,
 }
 
 impl GitSnapshot {

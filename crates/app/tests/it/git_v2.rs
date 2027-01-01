@@ -118,7 +118,7 @@ fn git_panel_without_a_repo_offers_initialize_and_switches_to_changes() {
 }
 
 #[test]
-fn git_init_failure_shows_git_line_and_keeps_the_button() {
+fn a_git_file_that_appears_and_is_broken_is_explained() {
     if !has_git() {
         return;
     }
@@ -139,15 +139,15 @@ fn git_init_failure_shows_git_line_and_keeps_the_button() {
             if let Some(b) = h.query_by_label("Initialize repository in notes") {
                 b.click();
             }
-            false
+            h.query_by_label_contains("Git cannot read notes").is_some()
         }),
         "init failed"
     );
     assert!(
         wait(&mut h, 30, |h| {
-            h.query_by_label("Initialize repository in notes").is_some()
+            h.query_by_label_contains("Git cannot read notes").is_some()
         }),
-        "retry stays possible"
+        "the reason"
     );
     settle(&mut h);
     shot(&mut h, "git_panel_init_failed");
@@ -1303,5 +1303,86 @@ fn git_file_history_in_a_repo_without_commits_is_empty_not_an_error() {
     assert!(
         h.query_by_label_contains("No commits touch this file yet")
             .is_some()
+    );
+}
+
+#[test]
+fn a_clicked_repository_stays_chosen_until_another_note_is_shown() {
+    if !has_git() {
+        return;
+    }
+    let fx = Fx::new();
+    let notes = fx.notes();
+    for (sub, file) in [("foo", "foo.md"), ("bar", "bar.md")] {
+        let dir = notes.join(sub);
+        std::fs::create_dir_all(&dir).unwrap();
+        init_repo(&dir);
+        std::fs::write(dir.join(file), "one\n").unwrap();
+    }
+    git(&notes.join("bar"), &["add", "."]);
+    let mut h = harness(fx.opts(vec![notes.clone()]));
+    let both = |h: &mut H| GitModule::of(st(h)).is_some_and(|g| g.snapshot().repos.len() == 2);
+    assert!(wait(&mut h, 10, both));
+    open_git_panel(&mut h);
+    for (open, click, commit) in [
+        ("foo/foo.md", "bar", "Commit (1)"),
+        ("bar/bar.md", "foo", "Commit (0)"),
+    ] {
+        st(&mut h).commands.push(Command::OpenPath {
+            path: notes.join(open),
+            new_tab: true,
+            line: None,
+        });
+        settle(&mut h);
+        h.get_by_label(&format!("Repository notes/{click}")).click();
+        settle(&mut h);
+        assert!(h.query_by_label_contains(commit).is_some(), "{click}");
+    }
+}
+
+#[test]
+fn a_repository_git_cannot_read_says_why_instead_of_offering_a_new_one() {
+    if !has_git() {
+        return;
+    }
+    let fx = Fx::new();
+    let notes = fx.notes();
+    std::fs::write(notes.join(".git"), "gitdir: nowhere\n").unwrap();
+    let mut h = harness(fx.opts(vec![notes]));
+    open_git_panel(&mut h);
+    assert!(
+        wait(&mut h, 20, |h| h
+            .query_by_label_contains("Git cannot read notes: gitfile")
+            .is_some()),
+        "the reason"
+    );
+    settle(&mut h);
+    assert!(h.query_by_label_contains("Initialize").is_none());
+    shot(&mut h, "git_panel_unreadable");
+}
+
+#[test]
+fn a_file_staged_with_space_far_down_is_followed_to_its_new_place() {
+    if !has_git() {
+        return;
+    }
+    let fx = Fx::new();
+    let notes = fx.notes();
+    init_repo(&notes);
+    for i in 100..300 {
+        std::fs::write(notes.join(format!("zz{i}.md")), "x\n").unwrap();
+    }
+    let mut h = harness(fx.opts(vec![notes]));
+    assert!(wait(&mut h, 10, |h| availability(h) == GitAvailability::Ready));
+    open_git_panel(&mut h);
+    h.key_press(egui::Key::End);
+    settle(&mut h);
+    assert!(h.query_by_label_contains("zz299.md ? not staged").is_some());
+    h.key_press(egui::Key::Space);
+    assert!(
+        wait(&mut h, 10, |h| h
+            .query_by_label("zz299.md A staged")
+            .is_some()),
+        "the staged row is on screen"
     );
 }
