@@ -598,7 +598,17 @@ impl ImageCache {
 
     pub fn forget(&mut self, path: &Path) -> bool {
         let used = self.outdate(Some(path));
-        self.forget_entry(path) || used
+        let arrived: Vec<PathBuf> = self
+            .entries
+            .iter()
+            .filter(|(p, e)| matches!(e, Entry::Failed(_)) && p.starts_with(path) && *p != path)
+            .filter(|(p, _)| p.exists())
+            .map(|(p, _)| p.clone())
+            .collect();
+        for p in &arrived {
+            self.forget_entry(p);
+        }
+        self.forget_entry(path) || used || !arrived.is_empty()
     }
 
     fn forget_entry(&mut self, path: &Path) -> bool {
@@ -1922,6 +1932,24 @@ mod tests {
         c.note_created(p.clone());
         assert_eq!(c.created(name), Some(p.as_path()));
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn a_missing_picture_shows_when_its_folder_is_moved_into_place() {
+        let t = tempfile::tempdir().expect("tempdir");
+        let (old, img) = (t.path().join("old"), t.path().join("img"));
+        std::fs::create_dir(&old).expect("mkdir");
+        image::RgbaImage::new(9, 4)
+            .save(old.join("a.png"))
+            .expect("png");
+        let p = img.join("a.png");
+        let ctx = Context::default();
+        let mut c = ImageCache::default();
+        assert!(matches!(settled(&mut c, &ctx, &p), ImgInfo::Failed(_)));
+        assert!(!c.forget(&img), "still missing: nothing to draw again");
+        std::fs::rename(&old, &img).expect("rename");
+        assert!(c.forget(&img));
+        assert_eq!(settled(&mut c, &ctx, &p), ImgInfo::Known([9, 4]));
     }
 
     #[test]
