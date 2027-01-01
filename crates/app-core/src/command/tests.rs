@@ -5010,9 +5010,10 @@ fn a_heading_link_to_another_note_accepts_slugs_and_tells_of_a_missing_one() {
     assert_eq!(follow("My **Heading**!"), (Some(2), None));
     let gone = Some("Heading \"gone\" not found in b".to_string());
     assert_eq!(follow("gone"), (None, gone));
-    for other in ["^block", "A#B"] {
-        assert_eq!(follow(other), (None, None), "{other}");
-    }
+    let gone = Some("Heading \"A#B\" not found in b".to_string());
+    assert_eq!(follow("A#B"), (None, gone));
+    assert_eq!(follow("My **Heading**!#My Heading"), (Some(6), None));
+    assert_eq!(follow("^block"), (None, None));
 }
 
 #[test]

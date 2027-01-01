@@ -5478,6 +5478,7 @@ fn collect_plugin_snap(
                 _ => note,
             },
             super::features::Link::Url(u) => u,
+            super::features::Link::Line(_) => return None,
         };
         let cr = canvas
             .caret_rect(b)

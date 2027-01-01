@@ -232,9 +232,12 @@ impl<'b> W<'_, 'b> {
                     });
                     self.fresh = true;
                 }
-                ContainerKind::Footnote { label } => {
+                ContainerKind::Footnote { label, number } => {
                     self.out.push_str("<div><sup>");
-                    escape(label, &mut self.out);
+                    match number {
+                        Some(n) => _ = write!(self.out, "[{n}]"),
+                        None => escape(label, &mut self.out),
+                    }
                     self.out.push_str("</sup> ");
                     self.fresh = true;
                 }

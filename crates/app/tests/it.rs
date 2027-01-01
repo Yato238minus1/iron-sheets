@@ -83,6 +83,8 @@ mod find_regex;
 mod fixes;
 #[path = "it/folder_notes.rs"]
 mod folder_notes;
+#[path = "it/footnotes.rs"]
+mod footnotes;
 #[path = "it/fullscreen.rs"]
 mod fullscreen;
 #[cfg(feature = "git")]

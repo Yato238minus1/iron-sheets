@@ -376,11 +376,12 @@ fn a_web_picture_in_a_diagram_loads_from_the_preview_live_and_the_viewer() {
         } else {
             let line = "logo.png (load from";
             wait(&mut h, "the line", |h| {
-                h.query_by_label_contains(line).is_some()
+                h.query_all_by_label_contains(line).last().is_some()
             });
             settle(&mut h);
             assert_eq!(greens(&mut h, view), 0);
-            h.get_by_label_contains(line).click();
+            let front = h.query_all_by_label_contains(line).last();
+            front.expect("a line").click();
         }
         wait(&mut h, "question", |h| st(h).dialogs.current.is_some());
         settle(&mut h);

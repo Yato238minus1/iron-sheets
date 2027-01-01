@@ -116,7 +116,9 @@ fn main() {
                             o.map(|n| format!("#{n}")).unwrap_or_default()
                         ),
                     },
-                    ContainerKind::Footnote { label } => format!("Footnote({label})"),
+                    ContainerKind::Footnote { label, number } => {
+                        format!("Footnote({label}, {number:?})")
+                    }
                 };
                 format!("{k}:{}{}", c.id, if c.first { "*" } else { "" })
             })

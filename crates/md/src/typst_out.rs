@@ -116,7 +116,7 @@ fn footnote_of(b: &Block) -> Option<(usize, &str)> {
         .iter()
         .enumerate()
         .find_map(|(i, c)| match &c.kind {
-            ContainerKind::Footnote { label } => Some((i, label.as_str())),
+            ContainerKind::Footnote { label, .. } => Some((i, label.as_str())),
             _ => None,
         })
 }

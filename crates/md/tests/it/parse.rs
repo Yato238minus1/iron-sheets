@@ -480,7 +480,7 @@ fn footnotes() {
         .collect();
     assert_eq!(fn_blocks.len(), 3);
     assert!(
-        matches!(&fn_blocks[0].containers[0].kind, ContainerKind::Footnote { label } if label == "a")
+        matches!(&fn_blocks[0].containers[0].kind, ContainerKind::Footnote { label, .. } if label == "a")
     );
     assert!(fn_blocks[1].containers[0].first);
     assert!(!fn_blocks[2].containers[0].first);
@@ -1572,4 +1572,106 @@ fn block_lines_match_the_parsed_lookup() {
         assert_eq!(iron_sheets_md::model::block_line(text, id), parsed, "{id}");
         assert_eq!(parsed.is_none(), matches!(id, "mid" | "nope"), "{id}");
     }
+}
+
+fn notes(d: &Document) -> Vec<(&str, Option<u32>)> {
+    d.blocks
+        .iter()
+        .flat_map(|b| &b.containers)
+        .filter(|c| c.first)
+        .filter_map(|c| match &c.kind {
+            ContainerKind::Footnote { label, number } => Some((label.as_str(), *number)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_footnote_carries_the_number_its_reference_shows() {
+    let d = parse_checked(
+        "[^early]: before its use\n\nOne[^Long-Name] two[^early] one[^long-name].\n\n[^long-name]: text\n\n[^unused]: nobody\n\n[^early]: twice\n",
+    );
+    assert_eq!(para(&d, 1).text, "One[1] two[2] one[1].");
+    assert_eq!(
+        notes(&d),
+        [
+            ("early", Some(2)),
+            ("long-name", Some(1)),
+            ("unused", None),
+            ("early", None)
+        ]
+    );
+}
+
+#[test]
+fn an_inline_footnote_is_numbered_and_listed_at_the_end() {
+    let src =
+        "A^[one *note*] b[^x].\n\n[^x]: named\n\n| a^[in a table] |\n|---|\n\n`^[code]` $x^[2]$\n";
+    let d = parse_checked(src);
+    assert_eq!(para(&d, 0).text, "A[1] b[2].");
+    let shown: Vec<_> = notes(&d).into_iter().map(|n| n.1).collect();
+    assert_eq!(shown, [Some(2), Some(1), Some(3)]);
+    let n = d.blocks.len();
+    assert_eq!(para(&d, n - 2).text, "one note");
+    assert_eq!(para(&d, n - 1).text, "in a table");
+    assert!(
+        d.blocks
+            .windows(2)
+            .all(|w| w[0].lines.start <= w[1].lines.start)
+    );
+    let own = parse_checked("a[^__inline_1]\n\n[^__inline_1]: mine\n\nend\n");
+    assert_eq!(own.blocks[1].lines, 2..3);
+}
+
+#[test]
+fn a_heading_path_leads_to_the_heading_below_the_first() {
+    let src = "# A\n\n## Notes\n\n# B\n\n## Notes\n\n# C# tips\n";
+    let d = parse_checked(src);
+    let titles = ["A", "Notes", "B", "Notes", "C# tips"];
+    for (name, want) in [
+        ("Notes", Some(1)),
+        ("A#Notes", Some(1)),
+        ("B#Notes", Some(3)),
+        ("b # notes", Some(3)),
+        ("C# tips", Some(4)),
+        ("Notes#A", None),
+        ("#", None),
+        ("a#a#a#a#a#a#a", None),
+    ] {
+        assert_eq!(d.find_heading(name), want, "{name}");
+        assert_eq!(
+            iron_sheets_md::model::heading_index(&titles, name),
+            want,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn footnotes_and_block_ids_are_read_from_the_text() {
+    use iron_sheets_md::model::{block_ids, footnote_defs, footnote_jump};
+    let src = "Use[^b] it ^id-1\n\n```\n[^no]: code ^no\n```\n> [^b]: Body\n\n[^\u{fc}]: \u{e4}\n[^B]: twice\n[^two words]: no\n";
+    let defs: Vec<_> = footnote_defs(src)
+        .iter()
+        .map(|d| (d.label, d.body, d.line))
+        .collect();
+    assert_eq!(defs, [("b", "Body", 5), ("\u{fc}", "\u{e4}", 7)]);
+    assert_eq!(block_ids(src), [("id-1", "Use[^b] it")]);
+    for at in 3..=6 {
+        assert_eq!(footnote_jump(src, at), Some(5), "{at}");
+    }
+    assert_eq!(footnote_jump(src, 1), None);
+    assert_eq!(footnote_jump(src, 9), None);
+    assert_eq!(footnote_jump(src, src.find("^b]:").expect("def")), Some(0));
+    assert_eq!(footnote_jump(src, src.find("\u{fc}]").expect("def")), None);
+    for at in 0..=src.len() + 1 {
+        let _ = footnote_jump(src, at);
+    }
+    let hostile = "[^".repeat(200_000);
+    let t = std::time::Instant::now();
+    let _ = (
+        footnote_jump(&hostile, hostile.len()),
+        footnote_defs(&hostile),
+    );
+    assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
 }

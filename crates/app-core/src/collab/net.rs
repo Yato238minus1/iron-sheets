@@ -97,6 +97,7 @@ type QuicPeers = Peers<(
 type Tries = Arc<Mutex<wire::Tries>>;
 type Listeners = Arc<Mutex<HashMap<Vec<u8>, (Events, MemPeers, u64, wire::Admit, Tries)>>>;
 pub const MAX_QUEUED: usize = 4 * wire::MAX_FRAME;
+const MAX_WAITING: usize = 1024;
 const MAX_PENDING: usize = 8;
 const HELLO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -389,6 +390,13 @@ impl Link for IrohLink {
     }
 }
 
+async fn room_for(events: &Events, bytes: usize) {
+    let full = |n: usize| n > MAX_WAITING || n.saturating_mul(bytes) > MAX_QUEUED;
+    while full(events.tx.len()) {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
 async fn read_frames(
     mut recv: iroh::endpoint::RecvStream,
     peer: u64,
@@ -409,6 +417,7 @@ async fn read_frames(
         if let Err(e) = recv.read_exact(&mut body).await {
             return (ended(&e), false);
         }
+        room_for(events, n).await;
         match wire::decode(&body) {
             Ok(i) => inbound.push(i),
             Err(e) => {
@@ -688,6 +697,38 @@ mod tests {
         fn wake(&self) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn a_peer_waits_while_too_much_is_unread() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let events = Events {
+            tx,
+            waker: Arc::new(crate::test_support::NoopWaker),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        let fits = |bytes: usize| {
+            let soon = std::time::Duration::from_millis(50);
+            rt.block_on(async { tokio::time::timeout(soon, room_for(&events, bytes)).await })
+                .is_ok()
+        };
+        let add = |n: usize| {
+            for _ in 0..n {
+                let slot = PresenceSlot::default();
+                events.send(NetEvent::Presence(1, slot));
+            }
+        };
+        add(4);
+        assert!(fits(wire::MAX_FRAME));
+        add(1);
+        assert!(!fits(wire::MAX_FRAME) && fits(1000));
+        add(MAX_WAITING);
+        assert!(!fits(1));
+        while rx.try_recv().is_ok() {}
+        assert!(fits(wire::MAX_FRAME));
     }
 
     #[test]

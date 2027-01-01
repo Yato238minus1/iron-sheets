@@ -398,6 +398,10 @@ pub struct PendingLink {
 
 pub(super) const LINK_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(3);
 
+fn open_markdown<'a>(docs: &'a crate::docs::DocStore, path: &Path) -> Option<&'a crate::docs::Doc> {
+    docs.get(path).filter(|d| d.kind == FileKind::Markdown)
+}
+
 pub(super) fn open_link(
     state: &mut CoreMut<'_>,
     note: &str,
@@ -414,7 +418,10 @@ pub(super) fn open_link(
     if note.trim().is_empty() {
         found = from.clone().map(|f| (f, None));
     }
-    if !note.trim().is_empty() || (found.is_some() && heading.is_some()) {
+    let live = found
+        .as_ref()
+        .is_some_and(|(p, _)| open_markdown(state.docs, p).is_some());
+    if !note.trim().is_empty() || (found.is_some() && heading.is_some() && !live) {
         let idx = state.indexer.index();
         let Some(g) = idx.try_read() else {
             *state.pending_link = Some(PendingLink {
@@ -441,7 +448,8 @@ pub(super) fn open_link(
             }
         }
         if let (Some((path, line)), Some(h), None) = (found.as_mut(), heading, block) {
-            if let Some(meta) = g.by_path(path).and_then(|id| g.get(id)) {
+            if open_markdown(state.docs, path).is_some() {
+            } else if let Some(meta) = g.by_path(path).and_then(|id| g.get(id)) {
                 let titles: Vec<&str> = meta.headings.iter().map(|x| x.text.as_str()).collect();
                 *line =
                     iron_sheets_md::model::heading_index(&titles, h).map(|i| meta.headings[i].line);
@@ -452,6 +460,22 @@ pub(super) fn open_link(
                     ));
                 }
             }
+        }
+    }
+    if let (Some((path, line)), Some(h), None) = (found.as_mut(), heading, block)
+        && let Some(doc) = open_markdown(state.docs, path)
+    {
+        let heads = iron_sheets_core::links::scan_markdown(&doc.text).headings;
+        let titles: Vec<&str> = heads.iter().map(|x| x.text.as_str()).collect();
+        *line = iron_sheets_md::model::heading_index(&titles, h).map(|i| heads[i].line);
+        if line.is_none() && !h.trim().is_empty() {
+            missing = Some(fill(
+                tr("Heading \"{heading}\" not found in {name}"),
+                &[
+                    ("heading", h.trim()),
+                    ("name", &super::untitled_title(path)),
+                ],
+            ));
         }
     }
     if let Some(text) = missing {
@@ -491,7 +515,8 @@ pub(super) fn open_link(
             if name.is_empty() {
                 return;
             }
-            let Some((folder, _)) = new_link_dir(state.workspace, from.as_deref()) else {
+            let Some((folder, _)) = new_link_dir(state.workspace, saved(state, from.as_deref()))
+            else {
                 state.status.error_with(
                     tr("Add a folder to the workspace first"),
                     crate::tr_noop!("Add folder..."),
@@ -535,7 +560,7 @@ fn jump_to_block(state: &mut CoreMut<'_>, i: usize) {
             put_cursor_on_line(tab, &doc.text, l);
         }
         None => {
-            let name = tab.path.file_stem().unwrap_or_default().to_string_lossy();
+            let name = super::untitled_title(&tab.path);
             state.status.info(fill(
                 tr("Block \"^{id}\" not found in {name}"),
                 &[("id", &id), ("name", &name)],
@@ -554,7 +579,6 @@ fn names_a_heading(meta: &iron_sheets_core::index::NoteMeta, fragment: &str) -> 
         && meta.size <= iron_sheets_core::index::MAX_NOTE_BYTES
         && !f.is_empty()
         && !f.starts_with('^')
-        && !f.contains('#')
         && !page
 }
 
@@ -576,6 +600,10 @@ fn link_file(name: &str) -> (&str, &str) {
         }
         _ => (name, "md"),
     }
+}
+
+fn saved<'a>(state: &CoreMut<'_>, from: Option<&'a Path>) -> Option<&'a Path> {
+    from.filter(|p| !state.tabs.is_untitled(p))
 }
 
 pub fn new_link_dir(ws: &Workspace, from: Option<&Path>) -> Option<(String, PathBuf)> {
@@ -600,7 +628,7 @@ pub(super) fn create_linked_note(
     if name.is_empty() {
         return;
     }
-    let Some((_, dir)) = new_link_dir(state.workspace, from) else {
+    let Some((_, dir)) = new_link_dir(state.workspace, saved(state, from)) else {
         state.status.error_with(
             tr("Add a folder to the workspace first"),
             crate::tr_noop!("Add folder..."),

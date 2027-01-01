@@ -927,6 +927,7 @@ pub struct WikiModel {
     ranked_note: Option<String>,
     ranked_md: bool,
     ranked_folder: Option<Folder>,
+    ranked_here: Option<(PathBuf, usize, usize)>,
     tags: TagList,
     tags_gen: Option<u64>,
     items: Vec<Item>,
@@ -1167,7 +1168,7 @@ impl WikiModel {
             }
             return;
         };
-        if self.rank_fixed(note, query) {
+        if self.rank_fixed(note, query, text, from) {
             return;
         }
         let idx = indexer.index();
@@ -1487,7 +1488,7 @@ impl WikiModel {
     ) {
         self.fences_synced = false;
         if let Some((note, query)) = self.enter(text, cursor, trigger)
-            && !self.rank_fixed(note, query)
+            && !self.rank_fixed(note, query, text, from)
         {
             self.md_from = from.to_path_buf();
             self.note_md_roots(ix);
@@ -1634,14 +1635,24 @@ impl WikiModel {
         Some((note, query))
     }
 
-    fn rank_fixed(&mut self, list: Option<&str>, query: &str) -> bool {
-        let Some(list) = list.filter(|n| n.starts_with('#') && *n != TAG_KEY) else {
+    fn rank_fixed(&mut self, list: Option<&str>, query: &str, text: &str, from: &Path) -> bool {
+        let Some(list) =
+            list.filter(|n| *n == surfaces::HERE || n.starts_with('#') && *n != TAG_KEY)
+        else {
             return false;
         };
         self.pending = None;
-        if self.ranked_note.as_deref() != Some(list) || self.ranked_query != query {
-            let at = self.ctx.map_or(0, |c| c.start);
-            self.items = surfaces::items(list, query, at, LIMIT);
+        let at = self.ctx.map_or(0, |c| c.start);
+        let md = self.ctx.is_some_and(|c| c.md.is_some());
+        let here = matches!(list, surfaces::HERE | surfaces::FOOTNOTE)
+            .then(|| (from.to_path_buf(), at, text.len()));
+        if self.ranked_note.as_deref() != Some(list)
+            || self.ranked_query != query
+            || self.ranked_here != here
+        {
+            self.ranked_here = here;
+            self.items = surfaces::in_note(list, text, query, md, LIMIT)
+                .unwrap_or_else(|| surfaces::items(list, query, at, LIMIT));
             self.inner_hits = list == surfaces::EMOJI
                 && (self.items.first()).is_some_and(|i| {
                     let name = i.insert.trim_start_matches(':');
@@ -1932,8 +1943,8 @@ mod tests {
         let (_d, mut state) = state_with(&[("hub.md", "x\n")]);
         let from = state.vault_path("hub.md");
         let note = "A paragraph with some words in it.\n\n".repeat((5 << 20) / 36);
-        for typed in ["so :smil", "> [!war", "/tab", "so plain"] {
-            let text = format!("---\ntags: [a]\n---\n{note}{typed}");
+        for typed in ["so :smil", "> [!war", "/tab", "[[#tes", "so plain"] {
+            let text = format!("---\ntags: [a]\n---\n# test\n\n[^long]: x\n\n{note}{typed}");
             std::fs::write(&from, &text).expect("write");
             let _ = state.docs.open(&from);
             let _ = state.docs.reload(&from);
@@ -1948,6 +1959,13 @@ mod tests {
             assert_eq!(m.items().is_empty(), typed == "so plain");
             println!("PERF completion after {typed:?} in a 5 MB note: {us:.0} us per key");
         }
+        let text = format!("{note}so[^lon]\n\n[^long]: x\n");
+        let t = std::time::Instant::now();
+        for _ in 0..20 {
+            assert_eq!(iron_sheets_md::model::footnote_defs(&text).len(), 1);
+        }
+        let us = t.elapsed().as_secs_f64() * 5e4;
+        println!("PERF footnotes of a 5 MB note: {us:.0} us");
     }
 
     #[test]
@@ -2196,8 +2214,8 @@ mod tests {
         update(&mut m, &state, text, text.len());
         assert_eq!(labels(&m), ["Podcasts"]);
         assert_eq!(m.items()[0].dim, "H2");
-        let text = "[[#We";
-        update(&mut m, &state, text, text.len());
+        let text = "[[#We\n# Welcome";
+        update(&mut m, &state, text, 5);
         assert_eq!(labels(&m), ["Welcome"]);
         let text = "[[Reading|al";
         update(&mut m, &state, text, text.len());
@@ -2389,7 +2407,7 @@ mod tests {
             run(&mut m, "[s](../My%20Note%202.md#se"),
             "[s](../My%20Note%202.md#sec-1)"
         );
-        assert_eq!(run(&mut m, "[t](#ta"), "[t](#tasks)");
+        assert_eq!(run(&mut m, "# Tasks\n[t](#ta"), "# Tasks\n[t](#tasks)");
         let text = "[it](Readi) more";
         m.update(&state, text, "[it](Readi".len(), &from);
         let op = m.accept(0).expect("edit");
@@ -2402,11 +2420,11 @@ mod tests {
         m.update(&state, text, "[it](Rea".len(), &from);
         let op = m.accept(0).expect("edit");
         assert_eq!(op.apply(text), "[it](../Reading.md) more", "whole target");
-        m.update(&state, "[[#Ta", 5, &from);
+        m.update(&state, "# Tasks\n[[#Ta", 13, &from);
         assert_eq!(m.items()[0].insert, "Tasks", "wiki heading");
         assert_eq!(
-            run(&mut m, "[t](#Ta"),
-            "[t](#tasks)",
+            run(&mut m, "# Tasks\n[t](#Ta"),
+            "# Tasks\n[t](#tasks)",
             "md headings are not the cached wiki list"
         );
         let text = "[a](<Rea> more";
@@ -2713,6 +2731,54 @@ mod tests {
                 out[..caret].ends_with("]]") || out[caret..].starts_with(['|', '#']),
                 "{text:?}: caret at {caret} in {out:?}"
             );
+        }
+    }
+
+    #[test]
+    fn an_unsaved_note_completes_its_own_headings_blocks_and_footnotes() {
+        let (_d, state) = state_with(VAULT);
+        let new = std::path::Path::new("nowhere/Untitled-1.md");
+        let note = "Text[^lo]\n\n[[#te]]\n[x](#te)\n\n## test2\n\n```\n# test no\n[^lo-no]: x\n```\nLine ^te-id\n\n[^longnote]: First\n[^other]: Second\n";
+        let go = |text: &str, before: &str| {
+            let mut m = WikiModel::default();
+            let cursor = text.find(before).expect("place") + before.len();
+            m.update(&state, text, cursor, new);
+            let shown: Vec<String> = labels(&m).into_iter().map(String::from).collect();
+            let done = m.accept(0).map(|op| {
+                let mut t = text.to_string();
+                t.replace_range(op.range, &op.insert);
+                assert!(t.is_char_boundary(op.select.end));
+                t.lines()
+                    .find(|l| l.contains('['))
+                    .map(str::to_string)
+                    .unwrap_or_default()
+            });
+            (shown, done.unwrap_or_default())
+        };
+        assert_eq!(
+            go(note, "[^lo"),
+            (vec!["longnote".into()], "Text[^longnote]".into())
+        );
+        assert_eq!(go(note, "[[#te").0, ["test2"]);
+        assert_eq!(go(note, "](#te").0, ["test2"]);
+        let open = "[[#te\n\n## test2\n";
+        assert_eq!(go(open, "[[#te").1, "[[#test2]]");
+        assert_eq!(go("a[^\n\n[^b]: x\n", "a[^").1, "a[^b]");
+        assert_eq!(go("[[#^\n\nLine ^te-id\n", "[[#^").1, "[[#^te-id]]");
+        assert!(go("`a[^`\n\n[^b]: x\n", "a[^").0.is_empty(), "in code");
+        assert!(go("[^b]: x\n", "[^b").0.is_empty(), "the definition itself");
+    }
+
+    #[test]
+    fn headings_follow_the_text_while_the_popup_is_open() {
+        let (_d, state) = state_with(VAULT);
+        let mut m = WikiModel::default();
+        for (text, want) in [
+            ("[[#\n\n# One\n", vec!["One"]),
+            ("[[#\n\n# One\n# Two\n", vec!["One", "Two"]),
+        ] {
+            m.update(&state, text, 3, std::path::Path::new("nowhere/New.md"));
+            assert_eq!(labels(&m), want);
         }
     }
 

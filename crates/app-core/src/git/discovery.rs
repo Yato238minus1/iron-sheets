@@ -194,6 +194,7 @@ fn probe_repo(git_bin: &str, ws_root: &Path) -> ProbeResult {
         "--show-toplevel",
         "--absolute-git-dir",
         "--git-common-dir",
+        "--is-inside-work-tree",
         "--show-prefix",
     ])) {
         Ok(o) => o,
@@ -214,6 +215,9 @@ fn probe_repo(git_bin: &str, ws_root: &Path) -> ProbeResult {
     let Some(common_raw) = lines.next() else {
         return ProbeResult::NotARepo;
     };
+    if lines.next() != Some("true") {
+        return ProbeResult::NotARepo;
+    }
     let show_prefix = lines.next().unwrap_or("");
     let resolved_ws = resolve_symlinks(ws_root);
     let repo_root = derive_repo_root(ws_root, toplevel, show_prefix);
@@ -822,6 +826,30 @@ mod tests {
         let rels: Vec<&str> = parent.changes.iter().map(|c| c.rel.as_str()).collect();
         assert_eq!(rels, ["notes/", "plain/", "top.md"]);
         assert_eq!(parent.dirty_count, 3, "the count follows the list");
+    }
+
+    #[test]
+    fn a_repo_whose_work_tree_is_another_folder_is_not_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, other) = (tmp.path().join("repo"), tmp.path().join("other"));
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output();
+            done.is_ok_and(|o| o.status.success())
+        };
+        if !git(&["init", "-q"]) {
+            return;
+        }
+        let used = |p: &Path| matches!(probe_repo("git", p), ProbeResult::Repo { .. });
+        assert!(used(&repo) && used(&repo.join("sub")));
+        assert!(git(&["config", "core.worktree", "../../repo"]));
+        assert!(used(&repo), "as in a submodule");
+        assert!(git(&["config", "core.worktree", "../../other"]));
+        assert!(!used(&repo) && !used(&repo.join("sub")));
     }
 
     #[cfg(unix)]

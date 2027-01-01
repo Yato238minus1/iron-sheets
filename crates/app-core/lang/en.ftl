@@ -2480,8 +2480,10 @@ view-source = View source
 
 ## crates/ui-egui/src/preview/markdown.rs
 
+back-to-the-text = Back to the text
 click-to-open-excalidraw-drawing = Click to open Excalidraw drawing
 document-not-loaded = Document not loaded
+footnote-name = Footnote { $name }
 full-width = Full width
 fullscreen = Fullscreen
 image = Image
@@ -2575,7 +2577,6 @@ the-image-has-too-many-pixels = the image has too many pixels
 
 embed-cycle = (embed cycle)
 excalidraw-drawing-could-not-be-rendered = Excalidraw drawing could not be rendered: { $error }
-footnote-name = Footnote { $name }
 kind-from-host-not-loaded = { $kind } from { $host }, not loaded
 target-loading = » { $target } (loading)
 

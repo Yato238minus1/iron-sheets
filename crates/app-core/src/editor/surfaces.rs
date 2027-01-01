@@ -10,6 +10,8 @@ pub(super) const BOOL: &str = "#bool";
 pub(super) const BOARD: &str = "#board";
 pub(super) const EMOJI: &str = "#emoji";
 pub(super) const SNIPPET: &str = "#snippet";
+pub(super) const FOOTNOTE: &str = "#footnote";
+pub(super) const HERE: &str = "";
 
 const CALLOUTS: &[&str] = &[
     "note",
@@ -185,6 +187,61 @@ fn callout(text: &str, ls: usize, cursor: usize) -> Option<Found<'_>> {
     })
 }
 
+fn footnote(text: &str, ls: usize, cursor: usize) -> Option<Found<'_>> {
+    let (_, query) = text[ls..cursor].rsplit_once("[^")?;
+    let label = |c: char| !c.is_whitespace() && !matches!(c, '[' | ']');
+    if !query.chars().all(label) {
+        return None;
+    }
+    let rest = &text[cursor..];
+    let after = rest.trim_start_matches(label);
+    let closes = after.starts_with(']');
+    if after.starts_with("]:") || !closes && after.len() < rest.len() {
+        return None;
+    }
+    Some(Found {
+        start: cursor - query.len(),
+        end: text.len() - after.len() + usize::from(closes),
+        list: FOOTNOTE,
+        query,
+        suffix: "]",
+        soft: false,
+    })
+}
+
+pub(super) fn in_note(
+    list: &str,
+    text: &str,
+    query: &str,
+    md: bool,
+    limit: usize,
+) -> Option<Vec<Item>> {
+    let short = |s: &str| s.chars().take(60).collect::<String>();
+    let all: Vec<Item> = match list {
+        FOOTNOTE => iron_sheets_md::model::footnote_defs(text)
+            .into_iter()
+            .map(|d| Item::fixed(d.label.into(), short(d.body), d.label.into()))
+            .collect(),
+        HERE if query.starts_with('^') => iron_sheets_md::model::block_ids(text)
+            .into_iter()
+            .map(|(id, body)| Item::fixed(format!("^{id}"), short(body), format!("^{id}")))
+            .collect(),
+        HERE => crate::fold::titles(text)
+            .into_iter()
+            .map(|h| {
+                let insert = match md {
+                    true => iron_sheets_md::github::heading_anchor(&h.text),
+                    false => h.text.clone(),
+                };
+                Item::fixed(h.text, format!("H{}", h.level), insert)
+            })
+            .collect(),
+        _ => return None,
+    };
+    let ranked = fuzzy_rank_scores(query, all.iter().map(|i| (i, i.label.as_str())), limit);
+    Some(ranked.into_iter().map(|(i, _)| i.clone()).collect())
+}
+
 fn snippet(text: &str, ls: usize, cursor: usize) -> Option<Found<'_>> {
     let query = text[ls..cursor].strip_prefix('/')?;
     let rest = &text[cursor..];
@@ -242,6 +299,7 @@ pub(super) fn find(
         }
     }
     callout(text, ls, cursor)
+        .or_else(|| footnote(text, ls, cursor))
         .or_else(|| snippet(text, ls, cursor))
         .or_else(|| emoji(text, ls, cursor))
         .filter(|_| !in_code(text, cursor))

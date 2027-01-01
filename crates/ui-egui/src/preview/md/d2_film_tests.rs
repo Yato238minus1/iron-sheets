@@ -19,11 +19,9 @@ fn made(svg: &str) -> Option<Moving> {
 }
 
 fn made_in_time(svg: &str) -> Option<Moving> {
-    film(
-        svg.as_bytes(),
-        100.0,
-        &Budget::new(&CancellationToken::default()),
-    )
+    let mut budget = Budget::new(&CancellationToken::default());
+    budget.until = Instant::now() + Duration::from_secs(2);
+    film(svg.as_bytes(), 100.0, &budget)
 }
 
 fn play(name: &str, body: &str) -> Moving {

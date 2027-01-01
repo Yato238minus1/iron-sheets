@@ -4,6 +4,7 @@ use crate::state::AppState;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use iron_sheets_core::config::UpdateMode;
 use std::io::Read;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -497,7 +498,8 @@ pub fn replace(exe: &Path, bytes: &[u8]) -> Result<(), String> {
     let old = old_names(exe)
         .find(free)
         .unwrap_or_else(|| sibling(exe, ".old"));
-    let staged = std::fs::write(&new, bytes)
+    let staged = std::fs::File::create(&new)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
         .and_then(|()| std::fs::set_permissions(&new, std::fs::metadata(exe)?.permissions()));
     if let Err(e) = staged {
         let _ = std::fs::remove_file(&new);

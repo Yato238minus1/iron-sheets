@@ -3,7 +3,7 @@ use crate::inline::{self, build, is_image_target, plain_text, split_wiki};
 use crate::model::*;
 use comrak::nodes::{AlertType, CalloutFold, Node, NodeValue, Sourcepos, TableAlignment};
 use comrak::{Anchorizer, Arena, Options};
-use rustc_hash::FxHasher;
+use rustc_hash::{FxHashMap, FxHasher};
 use smallvec::SmallVec;
 use std::hash::{Hash, Hasher};
 
@@ -81,6 +81,7 @@ pub(crate) fn options() -> Options<'static> {
     e.autolink = true;
     e.tasklist = true;
     e.footnotes = true;
+    e.inline_footnotes = true;
     e.alerts = true;
     e.ofm_callouts = true;
     e.math_dollars = true;
@@ -125,7 +126,19 @@ pub(crate) fn parse_inner(
 ) -> Out {
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, text, &options());
+    let mut numbers = FxHashMap::default();
+    if text.contains("[^") || text.contains("^[") {
+        for n in root.descendants() {
+            if let NodeValue::FootnoteReference(f) = &n.data().value
+                && f.ix > 0
+            {
+                numbers.insert(f.name.clone(), f.ix);
+            }
+        }
+    }
     let mut cx = Cx {
+        numbers,
+        at_end: None,
         text: orig,
         display,
         blocks: Vec::new(),
@@ -496,6 +509,8 @@ struct ListState {
 }
 
 struct Cx<'t> {
+    numbers: FxHashMap<String, u32>,
+    at_end: Option<std::ops::Range<u32>>,
     text: &'t str,
     display: &'t [crate::math::DisplayBlock],
     blocks: Vec<Block>,
@@ -574,7 +589,18 @@ impl Cx<'_> {
         });
     }
 
+    fn is_inline_note(&mut self, sp: Sourcepos) -> bool {
+        self.line_start(sp.start.line.saturating_sub(1))
+            .and_then(|at| {
+                self.text
+                    .as_bytes()
+                    .get(at + sp.start.column.checked_sub(1)?)
+            })
+            == Some(&b'^')
+    }
+
     fn emit(&mut self, kind: BlockKind, lines: std::ops::Range<u32>) {
+        let lines = self.at_end.clone().unwrap_or(lines);
         let mut containers: SmallVec<[Container; 2]> = SmallVec::new();
         for f in &mut self.stack {
             containers.push(Container {
@@ -586,7 +612,9 @@ impl Cx<'_> {
             f.emitted = true;
         }
         let is_heading = matches!(kind, BlockKind::Heading { .. });
-        let spacing = if self.blocks.last().is_none_or(|b| lines.start < b.lines.end) {
+        let spacing = if self.at_end.is_some() {
+            Spacing::Normal
+        } else if self.blocks.last().is_none_or(|b| lines.start < b.lines.end) {
             Spacing::None
         } else if is_heading || self.prev_heading {
             Spacing::Loose
@@ -781,9 +809,15 @@ impl Cx<'_> {
                     Act::Descend
                 }
                 NodeValue::FootnoteDefinition(d) => {
+                    let number = self.numbers.remove(&d.name);
+                    if self.at_end.is_none() && self.is_inline_note(sp) {
+                        let last = self.line_starts.as_ref().map_or(1, Vec::len) as u32;
+                        self.at_end = Some(last - 1..last);
+                    }
                     self.push_frame(
                         ContainerKind::Footnote {
                             label: d.name.clone(),
+                            number,
                         },
                         sp,
                     );
