@@ -11,7 +11,7 @@ use std::time::SystemTime;
 
 pub(crate) struct SaveJob {
     pub path: PathBuf,
-    pub text: String,
+    pub text: Arc<str>,
     pub ending: LineEnding,
     pub bom: bool,
     pub version: u64,
