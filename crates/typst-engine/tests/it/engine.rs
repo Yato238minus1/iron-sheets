@@ -780,7 +780,11 @@ fn the_preview_moves_on_while_every_export_is_overtaken_by_an_edit() {
         h.doc(7, v).layout
     };
     let first = edit(1);
-    h.wait(|| h.engine.pdf(7).filter(|p| p.0 == first));
+    assert!(
+        h.wait(|| h.engine.pdf(7).filter(|p| p.0 == first))
+            .1
+            .is_ok()
+    );
     let (mut shown, mut last) = (Vec::new(), first);
     for v in 2..=60 {
         if let Some((layout, bytes)) = h.engine.pdf(7)
