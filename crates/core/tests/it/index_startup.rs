@@ -153,6 +153,51 @@ fn cold_and_warm_index_20k() {
             );
         }
     }
+    let note = notes_in(&root).pop().expect("a note");
+    for i in 0..3 {
+        std::fs::write(&note, format!("# Changed {i}\n\n{}", "x".repeat(i))).expect("write");
+        let r = run(&root, &cache);
+        println!(
+            "PERF index one changed note: queryable {:.1} ms, done {:.1} ms, max lock hold {:.0} us",
+            r.queryable_ms, r.done_ms, r.max_hold_us
+        );
+    }
+}
+
+#[test]
+fn a_rescan_with_one_changed_note_keeps_the_names_and_ids_of_the_others() {
+    let t = tempfile::tempdir().expect("tempdir");
+    let root = t.path().join("vault");
+    make_tree(&root, 2, 20);
+    let notes = notes_in(&root);
+    let ix = indexed(&root);
+    let h = ix.handle();
+    let ids = || -> Vec<_> {
+        let g = h.index().read();
+        notes.iter().map(|p| g.by_path(p)).collect()
+    };
+    let (before, names) = (ids(), h.index().read().name_generation());
+    std::fs::write(&notes[3], "# Another title\n\n[[note-00001]]\n").expect("write");
+    ix.rescan();
+    assert!(ix.wait_idle(Duration::from_secs(60)));
+    assert_eq!(ids(), before);
+    assert_eq!(h.index().read().name_generation(), names);
+    let title = |p: &Path| {
+        let g = h.index().read();
+        g.by_path(p)
+            .and_then(|id| g.get(id))
+            .and_then(|m| m.title.as_deref().map(String::from))
+    };
+    assert_eq!(title(&notes[3]).as_deref(), Some("Another title"));
+    assert!(title(&notes[4]).is_some_and(|t| t.starts_with("Note ")));
+
+    std::fs::remove_file(&notes[5]).expect("remove");
+    std::fs::write(root.join("new.md"), "# New\n").expect("write");
+    ix.rescan();
+    assert!(ix.wait_idle(Duration::from_secs(60)));
+    assert_eq!(title(&notes[5]), None);
+    assert_eq!(title(&root.join("new.md")).as_deref(), Some("New"));
+    assert_eq!(h.index().read().len(), 20);
 }
 
 #[test]

@@ -2177,9 +2177,10 @@ impl Worker {
         let check_skip = !materialize_reused && !read_any && !missed_or_new;
         if reused_notes > 0 || check_skip {
             let index = self.shared.index.read();
-            if check_skip && reused_notes == index.len() && index.roots() == self.roots.as_slice() {
+            let same_roots = index.roots() == self.roots.as_slice();
+            if check_skip && reused_notes == index.len() && same_roots {
                 all_notes_unchanged = true;
-            } else if reused_notes > 0 {
+            } else if reused_notes > 0 && (materialize_reused || !same_roots) {
                 entries.retain_mut(|e| {
                     if e.item.kind.is_note() && e.note.is_none() {
                         if let Some(m) = index.by_path(&e.item.path).and_then(|id| index.get(id)) {
@@ -2374,6 +2375,24 @@ impl Worker {
                 let (len, changed) = self.sync_non_notes(entries);
                 files_changed = changed;
                 (stats, false, len)
+            } else if self.shared.index.read().roots() == self.roots.as_slice() {
+                let changed = stats.read_any || stats.missed_or_new;
+                let mut ops: Vec<Op> = {
+                    let keep: FxHashSet<&Path> =
+                        entries.iter().map(|e| e.item.path.as_path()).collect();
+                    let ix = self.shared.index.read();
+                    ix.files
+                        .keys()
+                        .filter(|p| !keep.contains(&***p))
+                        .map(|p| Op::Remove(p.clone()))
+                        .collect()
+                };
+                ops.extend(self.changes(entries));
+                files_changed = self.apply(ops);
+                let ix = self.shared.index.read();
+                self.overrides
+                    .retain(|p| ix.files.contains_key(p.as_path()));
+                (stats, changed, ix.len())
             } else {
                 let mut fresh = Index::with_capacity(self.roots.clone(), entries.len());
                 pipeline(
