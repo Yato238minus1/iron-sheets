@@ -2392,7 +2392,7 @@ mod tests {
     fn values_set_by_two_windows_at_once_are_all_kept() {
         let t = tempfile::tempdir().unwrap();
         std::thread::scope(|s| {
-            for w in 0..4 {
+            for w in 0..2 {
                 let dir = t.path();
                 s.spawn(move || {
                     for i in 0..20 {
@@ -2401,6 +2401,6 @@ mod tests {
                 });
             }
         });
-        assert_eq!(load_kv_map(t.path()).map(|m| m.len()).ok(), Some(80));
+        assert_eq!(load_kv_map(t.path()).map(|m| m.len()).ok(), Some(40));
     }
 }

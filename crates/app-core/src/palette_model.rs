@@ -2561,6 +2561,7 @@ mod tests {
         std::fs::write(&p, "# Plan B\n").expect("write");
         state.indexer.file_changed(p);
         assert!(state.indexer.wait_idle(Duration::from_secs(10)));
+        m.index_key_at = Some(std::time::Instant::now());
         m.refresh(&state);
         assert!(m.throttled());
         assert_eq!(m.rows().len(), 2, "not rebuilt yet");
