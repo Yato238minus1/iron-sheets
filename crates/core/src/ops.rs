@@ -575,6 +575,16 @@ fn copy_tree(from: &Path, to: &Path, top: &Path, progress: &mut dyn FnMut(u64)) 
     Ok(())
 }
 
+pub fn links_left_out(dir: &Path, found: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        match e.file_type() {
+            Ok(t) if t.is_dir() => links_left_out(&e.path(), found),
+            Ok(t) if t.is_symlink() && !e.path().is_file() => found.push(e.path()),
+            _ => {}
+        }
+    }
+}
+
 pub fn copy_size(path: &Path) -> u64 {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => {

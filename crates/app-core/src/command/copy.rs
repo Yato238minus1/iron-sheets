@@ -7,6 +7,8 @@ use crate::i18n::{fill, tr, trn};
 use crate::sidebar::moves::waiting;
 use crate::state::{AppState, CoreMut};
 use crossbeam_channel::{Receiver, Sender, unbounded};
+use iron_sheets_core::config::ViewMode;
+use iron_sheets_core::workspace::ClosedTab;
 use iron_sheets_core::{FileKind, ops, typst_paths};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,8 +31,11 @@ pub struct Done {
     replaced: Vec<PathBuf>,
     clashes: Vec<Clash>,
     failed: Vec<(PathBuf, String)>,
+    left_out: Vec<PathBuf>,
     link_into: Option<(PathBuf, usize)>,
 }
+
+pub(crate) type ShutTab = (u64, usize, ViewMode, ClosedTab);
 
 pub(super) type OpenError = (String, Option<Command>);
 
@@ -56,7 +61,7 @@ pub struct CopyJobs {
     #[cfg(test)]
     pub(crate) other_drive: Option<PathBuf>,
     pub(crate) trash: Option<Sender<PathBuf>>,
-    pub(crate) trashing: rustc_hash::FxHashSet<PathBuf>,
+    pub(crate) trashing: rustc_hash::FxHashMap<PathBuf, Vec<ShutTab>>,
 }
 
 impl Default for CopyJobs {
@@ -179,6 +184,7 @@ pub(super) fn copy_into(
                 replaced: Vec::new(),
                 clashes: Vec::new(),
                 failed: Vec::new(),
+                left_out: Vec::new(),
                 link_into,
             };
             if let Err(e) = std::fs::create_dir_all(&out.dir) {
@@ -196,8 +202,11 @@ pub(super) fn copy_into(
                         waker.wake();
                     }
                 };
+                let before = out.copied.len();
                 if let Err(e) = copy_one(&p, &mut out, &mut tick) {
                     out.failed.push((p, e.to_string()));
+                } else if out.copied.len() > before {
+                    ops::links_left_out(&p, &mut out.left_out);
                 }
             }
             let _ = tx.send(out);
@@ -426,14 +435,25 @@ fn landed(state: &mut CoreMut<'_>, d: Done) {
     }
     let folder = name_of(&d.dir);
     match d.failed.first() {
-        None => state.status.info(fill(
-            &trn(
-                "Copied {n} item into {folder}",
-                "Copied {n} items into {folder}",
-                d.copied.len(),
-            ),
-            &[("folder", &folder)],
-        )),
+        None => {
+            let mut text = fill(
+                &trn(
+                    "Copied {n} item into {folder}",
+                    "Copied {n} items into {folder}",
+                    d.copied.len(),
+                ),
+                &[("folder", &folder)],
+            );
+            if let Some(link) = d.left_out.first() {
+                let left_out = trn(
+                    "{n} link to another place was left out: {name}",
+                    "{n} links to other places were left out: {name}, …",
+                    d.left_out.len(),
+                );
+                text = format!("{text}. {}", fill(&left_out, &[("name", &name_of(link))]));
+            }
+            state.status.info(text);
+        }
         Some((p, e)) => {
             let msg = fill(
                 tr("Cannot copy {name} into {folder}: {error}"),

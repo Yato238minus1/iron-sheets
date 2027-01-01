@@ -788,7 +788,7 @@ fn rename_file(
     replaced: bool,
 ) -> std::io::Result<()> {
     let part = |t: &PathBuf| from.starts_with(t) || to.starts_with(t) || t.starts_with(from);
-    if state.copies.trashing.iter().any(part) {
+    if state.copies.trashing.keys().any(part) {
         let text = tr("a delete is still running there, try again");
         return Err(std::io::Error::other(text));
     }
