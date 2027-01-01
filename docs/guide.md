@@ -438,7 +438,9 @@ Reload and Keep mine. Neither loses a version: after both, Ctrl+Z shows the othe
 changes reloads by itself and keeps its undo steps; Ctrl+Z goes back to the text before the change. A change of only the
 line endings (LF / CRLF) or of the byte order mark is taken over without a question, unsaved edits are then saved in the
 new style. A file with mixed line endings is saved with the one most of its lines have. A note another program holds open
-for a moment (a sync client, a virus scanner) is saved a few seconds later. Closing a note without saving while a save of it is still running drops the later edits; opened again, it shows
+for a moment (a sync client, a virus scanner) is saved a few seconds later. When Linux ends iron sheets
+(`kill`, a closed terminal), autosave still writes and other unsaved text is offered as untitled notes at the next start.
+Closing a note without saving while a save of it is still running drops the later edits; opened again, it shows
 the text that save writes. When another program
 renames or moves an open note, or a folder it is in, the tab follows and the status bar says so. Autosave writes when
 typing pauses (Settings > General > "Autosave delay"), and while you type on at the latest after 10 s. A note that is not
