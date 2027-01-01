@@ -1056,9 +1056,9 @@ mod tests {
         assert_eq!(at("[a"), Some("a [b] [c](d) e"));
         assert_eq!(at("g]"), None);
         assert_eq!(at("x "), None);
-        let deep = format!("{}{}", "[a".repeat(20_000), "]".repeat(20_000));
+        let deep = format!("{}{}", "[a".repeat(40_000), "]".repeat(40_000));
         let t = std::time::Instant::now();
-        assert_eq!(label_at(&deep, 40_000), None);
+        assert_eq!(label_at(&deep, 80_000), None);
         assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
     }
 }
