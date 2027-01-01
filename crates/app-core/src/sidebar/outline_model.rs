@@ -1,5 +1,5 @@
 use iron_sheets_core::FileKind;
-use iron_sheets_core::links::{Heading, scan_markdown, scan_typst};
+use iron_sheets_core::links::{Heading, scan_markdown_headings, scan_typst};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -21,12 +21,7 @@ pub struct OutlineModel {
 
 fn line_starts(text: &str) -> Vec<usize> {
     let mut v = vec![0];
-    v.extend(
-        text.bytes()
-            .enumerate()
-            .filter(|(_, b)| *b == b'\n')
-            .map(|(i, _)| i + 1),
-    );
+    v.extend(memchr::memchr_iter(b'\n', text.as_bytes()).map(|i| i + 1));
     v
 }
 
@@ -59,20 +54,16 @@ impl OutlineModel {
                 }
             }
         }
-        let scan = match kind {
-            FileKind::Typst => scan_typst(text),
+        self.headings = match kind {
+            FileKind::Typst => scan_typst(text).headings,
             #[cfg(feature = "d2")]
-            FileKind::D2 => iron_sheets_core::links::NoteScan {
-                headings: crate::d2::outline(text),
-                ..Default::default()
-            },
+            FileKind::D2 => crate::d2::outline(text),
             FileKind::Image | FileKind::Pdf | FileKind::Svg | FileKind::Html | FileKind::Sheet => {
-                Default::default()
+                Vec::new()
             }
-            FileKind::Excalidraw if !FileKind::is_excalidraw_md(path) => Default::default(),
-            _ => scan_markdown(text),
+            FileKind::Excalidraw if !FileKind::is_excalidraw_md(path) => Vec::new(),
+            _ => scan_markdown_headings(text),
         };
-        self.headings = scan.headings;
         self.line_starts = line_starts(text);
         self.key = Some((path.to_path_buf(), version));
         self.scanned_at = Some(now);
