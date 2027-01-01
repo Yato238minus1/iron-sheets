@@ -69,6 +69,8 @@ Instead of the usual `()[]`, `[[]]` is also supported. Hovering with CTRL also s
 
 `[[Note#Heading]]` and `[text](Note.md#heading)` open the note at that heading, written as its text (case ignored) or as its GitHub slug (`my-heading`, `my-heading-1` for the second of the same name). When the note has no such heading it opens at the top and a notice says so.
 
+`[[Note#^id]]`, `[[#^id]]` and `[text](Note.md#^id)` go to the block that ends with `^id`, from the editor and the preview; a missing id gives a notice in the same way.
+
 Notes are found by their front-matter `aliases` too. Quick open (Ctrl+O) shows the note with the matching alias at the right and Enter opens it. `[[` completion lists the alias with its note and inserts `[[Note|alias]]` (with the folder when the name alone is ambiguous, and `\|` in a table row). A note is listed once, and a note of exactly the typed name comes before an alias.
 
 ### iron-sheets links

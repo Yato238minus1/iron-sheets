@@ -555,6 +555,7 @@ zoom-out = Zoom out
 
 ## crates/app-core/src/command/nav.rs
 
+block-id-not-found-in-name = Block "^{ $id }" not found in { $name }
 cannot-open-url-error = Cannot open URL: { $error }
 create = Create
 create-note = Create note

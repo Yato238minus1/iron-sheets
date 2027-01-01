@@ -1554,3 +1554,14 @@ fn live_shows_a_markdown_image_of_a_note_as_an_embed_box() {
         ]
     );
 }
+
+#[test]
+fn block_lines_match_the_parsed_lookup() {
+    let text = "---\na: 1\n---\n# T ^head\n\nSee [[#^para]]\n\n```\n\ncode ^para\n```\nfirst\nsecond ^para\n\n- one\n\n    two ^item\n\n> quoted ^q\n\n| a |\n|---|\n| b |\n\n^table\n\nmid ^mid\nof a paragraph\n";
+    let doc = iron_sheets_md::parse(text);
+    for id in ["head", "para", "item", "q", "table", "mid", "nope"] {
+        let parsed = doc.find_block(id).map(|r| doc.blocks[r.start].lines.start);
+        assert_eq!(iron_sheets_md::model::block_line(text, id), parsed, "{id}");
+        assert_eq!(parsed.is_none(), matches!(id, "mid" | "nope"), "{id}");
+    }
+}

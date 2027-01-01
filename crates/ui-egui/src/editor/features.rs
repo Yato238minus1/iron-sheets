@@ -197,7 +197,10 @@ pub fn link_at(text: &str, at: usize) -> Option<Link> {
                 let t = iron_sheets_core::links::parse_wikilink(&line[open + 2..end]);
                 return Some(Link::Wiki {
                     note: t.note.to_string(),
-                    heading: t.heading.map(str::to_string),
+                    heading: t
+                        .heading
+                        .map(str::to_string)
+                        .or_else(|| t.block.map(|b| format!("^{b}"))),
                 });
             }
         }
@@ -965,6 +968,19 @@ mod tests {
         );
         assert_eq!(link_at(t, 30), Some(Link::Url("https://a.b/c".into())));
         assert_eq!(link_at(t, 0), None);
+    }
+
+    #[test]
+    fn link_at_keeps_block_ids() {
+        for (t, note) in [("[[Plan#^abc|x]]", "Plan"), ("[[#^abc]]", "")] {
+            assert_eq!(
+                link_at(t, 3),
+                Some(Link::Wiki {
+                    note: note.into(),
+                    heading: Some("^abc".into())
+                })
+            );
+        }
     }
 
     #[test]

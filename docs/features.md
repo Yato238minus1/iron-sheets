@@ -698,6 +698,7 @@ Idle prefetch after a relayout (2026-12-12): a frame that skips the idle prefetc
 
 Status bar selection count: cached by selection ranges and document version, so an unchanged frame only compares the ranges. Select All reuses the whole-note counts. Any other selection is counted in steps of 256 KiB per frame (0.4 to 0.6 ms per step, release, best of 50 runs over 256 KiB of prose, single letters and Japanese).
 
+Block links (`#^id`) are looked up in the target note's text on the click, not in the index: the lines ending in `^id` outside code fences, then a parse of just that block with the lookup embeds use (8 ms for a 5 MB note, release; parsing the whole note took 540 ms).
 
 Before S8, the A/B against the removed `TextEdit` editor (median): keystroke 10 KB 0.62 -> 0.35 ms, 100 KB 0.60 -> 0.35 ms, 1 MB 2.84 -> 0.52 ms, 5 MB 16.6 -> 1.1 ms, 20 MB 54 -> 4.3 ms; scroll step 1 MB 3.2 -> 0.48 ms, 20 MB 69 -> 4.1 ms; process RSS after opening 20 MB 285 -> 165 MB; idle frames asking for an immediate repaint in 3 s 180 -> 0 of 180. Start-up to the first frame is unchanged (3.4 ms, nothing of the editor runs before it). Reproduce: `cargo test --profile perf -p iron-sheets --test perf -- bignote_perf:: --nocapture --test-threads 1` (`--ignored` adds 20 MB, `keystroke_big` and `own_with_accesskit`).
 

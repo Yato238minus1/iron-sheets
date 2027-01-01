@@ -5014,3 +5014,53 @@ fn a_heading_link_to_another_note_accepts_slugs_and_tells_of_a_missing_one() {
         assert_eq!(follow(other), (None, None), "{other}");
     }
 }
+
+#[test]
+fn block_links_go_to_the_blocks_line() {
+    let target = "# Abc\n\ntext\n\n```\nfenced ^abc\n```\n\nhit ^abc\n";
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "a"), ("b.md", target)]);
+    state.indexer.rescan();
+    let t = std::time::Instant::now();
+    while state.indexer.index().read().resolve("b", None).is_none() {
+        assert!(t.elapsed().as_secs() < 30, "not indexed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let a = state.vault_path("a.md");
+    let b = state.vault_path("b.md");
+    let link = |state: &mut AppState<()>, note: &str, heading: &str, from: &Path| {
+        let _ = execute(
+            state,
+            &mut TestPlatform,
+            Command::OpenLink {
+                note: note.into(),
+                heading: Some(heading.into()),
+                from: Some(from.to_path_buf()),
+                new_tab: false,
+            },
+        );
+    };
+    let cursor = |state: &mut AppState<()>| {
+        let t = std::time::Instant::now();
+        loop {
+            crate::command::poll_open(state);
+            let tab = state.tabs.active_tab().expect("tab");
+            if tab.pending_block.is_none() && state.docs.get(&tab.path).is_some() {
+                return tab.pending_cursor.clone();
+            }
+            assert!(t.elapsed().as_secs() < 30, "not loaded");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let at = target.find("hit").expect("hit");
+    link(&mut state, "b", "^abc", &a);
+    assert_eq!(state.tabs.active_path(), Some(b.as_path()));
+    assert_eq!(cursor(&mut state), Some(at..at), "a note not loaded yet");
+    state.tabs.active_tab_mut().expect("tab").pending_cursor = None;
+    link(&mut state, "", "^abc", &b);
+    assert_eq!(cursor(&mut state), Some(at..at), "the same note");
+    assert!(state.status.current().is_none());
+    link(&mut state, "b", "^nope", &a);
+    cursor(&mut state);
+    let said = state.status.current().map(|m| m.text.clone());
+    assert_eq!(said.as_deref(), Some("Block \"^nope\" not found in b"));
+}

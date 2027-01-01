@@ -295,3 +295,66 @@ fn escape_over_page_popup_closes_confirm_dialog_without_closing_popup() {
         "second Esc closes PagePopup"
     );
 }
+
+#[test]
+fn preview_block_links_go_to_the_block_and_the_selection_is_counted() {
+    let fx = Fx::new();
+    let host = fx.notes().join("Host.md");
+    let text = "# Host\n\nGo to [[#^here]]\n\nor to [[#^gone]]\n\nor to [[Other#^there]]\n\n"
+        .to_owned()
+        + &"filler\n\n".repeat(200)
+        + "local ^here\n\n"
+        + &"after\n\n".repeat(200);
+    let other = "# Other\n\none\n\ntwo ^there\n";
+    std::fs::write(&host, &text).expect("write");
+    let other_path = fx.notes().join("Other.md");
+    std::fs::write(&other_path, other).expect("write");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    st(&mut h).commands.push(Command::OpenPath {
+        path: host,
+        new_tab: true,
+        line: None,
+    });
+    wait(&mut h, "index", |s| {
+        s.indexer.index().read().resolve("Other", None).is_some()
+    });
+    st(&mut h)
+        .commands
+        .push(Command::SetViewMode(ViewMode::Split));
+    settle(&mut h);
+
+    let offset = |s: &mut AppState| s.tabs.active_tab().map_or(0.0, |t| t.preview_scroll.offset);
+    let r = preview_hit(&mut h, "link:#^gone");
+    click_pos(&mut h, r.center(), Modifiers::NONE);
+    wait(&mut h, "notice", |s| {
+        s.status
+            .current()
+            .is_some_and(|m| m.text == "Block \"^gone\" not found in Host")
+    });
+    assert!(offset(st(&mut h)) < 1.0);
+
+    let r = preview_hit(&mut h, "link:#^here");
+    click_pos(&mut h, r.center(), Modifiers::NONE);
+    wait(&mut h, "preview at the block", |s| offset(s) > 1000.0);
+    let tab = st(&mut h).tabs.active_tab_mut().expect("tab");
+    tab.preview_scroll.force = Some(0.0);
+    tab.editor_scroll.force = Some(0.0);
+    settle(&mut h);
+
+    let r = preview_hit(&mut h, "link:Other");
+    click_pos(&mut h, r.center(), Modifiers::NONE);
+    let at = other.find("two").expect("two");
+    wait(&mut h, "other note's block", |s| {
+        s.active_path().as_deref() == Some(other_path.as_path())
+            && s.tabs.active_tab().and_then(|t| t.cursor.clone()) == Some(at..at)
+    });
+
+    click_pos(&mut h, egui::pos2(400.0, 300.0), Modifiers::NONE);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    settle(&mut h);
+    wait(&mut h, "selection count", |s| {
+        s.stats.counts_text() == "5 of 5 words, 25 of 25 chars"
+    });
+    settle(&mut h);
+    shot(&mut h, "selection_count");
+}

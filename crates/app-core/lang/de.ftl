@@ -491,6 +491,7 @@ zoom-out = Verkleinern
 line-number-1-to-last = Zeilennummer (1 bis { $last })
 go-to-line-2 = Gehe zu Zeile
 iron-sheets-had-to-stop-error = iron sheets musste beendet werden: { $error }{"\u000A"}{"\u000A"}Wenn das bei jedem Start passiert, aktualisiere den Grafiktreiber. Einzelheiten stehen in { $path }
+block-id-not-found-in-name = Block „^{ $id }“ in { $name } nicht gefunden
 cannot-open-url-error = URL kann nicht geöffnet werden: { $error }
 create = Erstellen
 create-note = Notiz erstellen

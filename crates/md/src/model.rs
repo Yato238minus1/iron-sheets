@@ -37,11 +37,89 @@ impl Document {
         match_heading(heads, name)
     }
 
+    pub fn find_block(&self, id: &str) -> Option<Range<usize>> {
+        let tag = format!("^{id}");
+        let end = self
+            .blocks
+            .iter()
+            .enumerate()
+            .position(|(k, b)| match &b.kind {
+                BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => {
+                    let text = i.text.trim_end();
+                    text.ends_with(&tag)
+                        && !i.spans.iter().any(|s| {
+                            s.link.is_some() && s.range.contains(&((text.len() - tag.len()) as u32))
+                        })
+                        && self
+                            .blocks
+                            .get(k + 1)
+                            .is_none_or(|n| n.spacing != Spacing::None)
+                }
+                _ => false,
+            })?;
+        let start = self.blocks[..=end]
+            .iter()
+            .rposition(|b| b.spacing != Spacing::None)
+            .unwrap_or(0);
+        Some(start..end + 1)
+    }
+
+    pub fn find_fragment(&self, fragment: &str) -> Option<usize> {
+        match fragment.trim().strip_prefix('^') {
+            Some(id) => self.find_block(id.trim()).map(|r| r.start),
+            None => self.find_heading(fragment),
+        }
+    }
+
     pub fn block_at_line(&self, line: u32) -> Option<usize> {
         let i = self.blocks.partition_point(|b| b.lines.start <= line);
         let i = i.checked_sub(1)?;
         (line < self.blocks[i].lines.end).then_some(i)
     }
+}
+
+pub fn block_line(text: &str, id: &str) -> Option<u32> {
+    let tag = format!("^{id}");
+    if !text.contains(&tag) {
+        return None;
+    }
+    let mut fence: Option<(char, usize)> = None;
+    let mut from = (0, 0);
+    let mut at = 0;
+    for (n, line) in (0u32..).zip(text.split_inclusive('\n')) {
+        let start = at;
+        at += line.len();
+        let body = line.trim_start_matches([' ', '\t', '>']);
+        let mark = body.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let run = mark.map_or(0, |c| body.len() - body.trim_start_matches(c).len());
+        match (fence, mark) {
+            (Some((c, open)), Some(m))
+                if m == c && run >= open && body[run..].trim().is_empty() =>
+            {
+                fence = None;
+            }
+            (None, Some(c)) if run >= 3 => fence = Some((c, run)),
+            (None, _) if body.trim().is_empty() => from = (at, n + 1),
+            (None, _) if line.trim_end().ends_with(&tag) => {
+                let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+                let window = &text[from.0.min(start)..end];
+                let indent = window.len() - window.trim_start_matches([' ', '\t']).len();
+                let flat: String = window
+                    .split_inclusive('\n')
+                    .map(|l| {
+                        let own = l.len() - l.trim_start_matches([' ', '\t']).len();
+                        &l[own.min(indent)..]
+                    })
+                    .collect();
+                let doc = crate::parse::parse(&flat);
+                if let Some(r) = doc.find_block(id) {
+                    return Some(from.1 + doc.blocks[r.start].lines.start);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 pub fn heading_index(titles: &[&str], name: &str) -> Option<usize> {
@@ -296,6 +374,17 @@ pub enum LinkTarget {
     Footnote(String),
     Tag(String),
     Abbr,
+}
+
+impl LinkTarget {
+    pub fn fragment(&self) -> Option<String> {
+        match self {
+            LinkTarget::Wiki { heading, block, .. } => heading
+                .clone()
+                .or_else(|| block.as_ref().map(|b| format!("^{b}"))),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

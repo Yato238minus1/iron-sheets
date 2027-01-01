@@ -34,6 +34,7 @@ pub struct Tab {
     pub pending_cursor: Option<Range<usize>>,
     pub pending_line: Option<u32>,
     pub pending_hit: Option<(u32, String)>,
+    pub pending_block: Option<String>,
     pub hit: Option<HitMark>,
     #[cfg(feature = "pdf-view")]
     pub pending_pdf: Option<PdfTarget>,
@@ -158,6 +159,7 @@ impl Tab {
             pending_cursor: None,
             pending_line: None,
             pending_hit: None,
+            pending_block: None,
             hit: None,
             #[cfg(feature = "pdf-view")]
             pending_pdf: None,
