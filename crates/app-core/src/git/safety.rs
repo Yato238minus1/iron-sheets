@@ -337,6 +337,7 @@ mod tests {
         std::fs::write(&included, format!("[core]\n\tsshCommand = {evil}\n")).unwrap();
         let hunk = |stage| GitOp::Hunk {
             rel: "a.md".into(),
+            orig: None,
             mark: DiffMark {
                 start: 0,
                 end: 1,

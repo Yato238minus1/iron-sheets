@@ -145,9 +145,9 @@ fn links_inside_an_unsaved_note_stay_in_it() {
 
 #[test]
 fn typing_in_a_new_note_offers_its_footnotes_and_headings() {
-    let fx = Fx::new();
     let rest = "\n\n## test2\n\n[^longnote]: First paragraph.\n";
     for (typed, want) in [("a[^lo", "a[^longnote]"), ("[[#te", "[[#test2]]")] {
+        let fx = Fx::new();
         let mut h = new_note(&fx, "en", rest, ViewMode::Split);
         let ti = st(&mut h).tabs.active.expect("tab");
         st(&mut h).tabs.tabs[ti].pending_cursor = Some(0..0);

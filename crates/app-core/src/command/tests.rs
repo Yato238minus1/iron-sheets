@@ -5066,3 +5066,30 @@ fn block_links_go_to_the_blocks_line() {
     assert_eq!(said.as_deref(), Some("Block \"^nope\" not found in b"));
 }
 mod notes;
+
+#[test]
+fn a_pasted_or_dragged_copy_holds_what_was_typed() {
+    let (_d, mut state) =
+        crate::test_support::state_with(&[("a.md", "one"), ("f/b.md", "two"), ("d/x.md", "")]);
+    let (a, b) = (state.vault_path("a.md"), state.vault_path("f/b.md"));
+    for p in [&a, &b] {
+        state.docs.open(p).unwrap().apply_edit(0..0, "new ");
+    }
+    let copy = Command::CopyInto {
+        dir: state.vault_path("d"),
+        paths: vec![a, state.vault_path("f")],
+        how: CopyHow::Paste,
+    };
+    let _ = execute(&mut state, &mut TestPlatform, copy);
+    let t0 = std::time::Instant::now();
+    while state.has_pending_copies() && t0.elapsed().as_secs() < 10 {
+        poll_saves(&mut state);
+        run_queued(&mut state);
+        poll_copies(&mut state);
+    }
+    let read = |p| std::fs::read_to_string(state.vault_path(p)).unwrap();
+    assert_eq!(
+        (read("d/a.md"), read("d/f/b.md")),
+        ("new one".into(), "new two".into())
+    );
+}

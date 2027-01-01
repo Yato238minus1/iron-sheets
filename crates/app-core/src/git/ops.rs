@@ -286,10 +286,11 @@ pub(super) fn run_op_as(
         }
         GitOp::Hunk {
             rel,
+            orig,
             mark,
             text,
             stage,
-        } => hunk_op(&git, rel, mark, text, *stage),
+        } => hunk_op(&git, rel, orig.as_deref(), mark, text, *stage),
         GitOp::Init => Err(tr("Init runs before the repository checks").into()),
     }
 }
@@ -406,6 +407,7 @@ pub(super) fn blob(git: &dyn Fn() -> Command, spec: &str) -> Result<Vec<u8>, Str
 fn hunk_op(
     git: &dyn Fn() -> Command,
     rel: &str,
+    orig: Option<&str>,
     mark: &DiffMark,
     text: &str,
     stage: bool,
@@ -429,11 +431,12 @@ fn hunk_op(
         return Err(tr("Only regular files that are not in conflict can be staged by hunk").into());
     };
     let index = blob(git, oid)?;
+    let in_head = format!("HEAD:{}", orig.unwrap_or(rel));
     let new = if stage {
-        let head = blob(git, &format!("HEAD:{rel}")).ok();
+        let head = blob(git, &in_head).ok();
         stage_blob(&index, head.as_deref(), text, FileStyle::of(&index), mark)?
     } else {
-        let head = blob(git, &format!("HEAD:{rel}")).map_err(|_| {
+        let head = blob(git, &in_head).map_err(|_| {
             tr("This file is not in the last commit: unstage the whole file").to_string()
         })?;
         unstage_blob(&index, &head, text, mark)?
@@ -865,6 +868,7 @@ mod tests {
             repo,
             &GitOp::Hunk {
                 rel: file.into(),
+                orig: None,
                 mark: *mark,
                 text: text.into(),
                 stage,
