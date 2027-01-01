@@ -51,6 +51,33 @@ fn click_opens_file_in_tab_and_navigation_replaces() {
 }
 
 #[test]
+fn a_click_shows_its_result_in_the_same_frame() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    click_label(&mut h, "Welcome.md");
+    let pos = h.get_by_label("Ideas.md").rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    h.step();
+    let frames = h.ctx.cumulative_frame_nr();
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.step();
+    assert_eq!(h.ctx.cumulative_frame_nr(), frames + 1);
+    let st = &h.state_mut().app().state;
+    assert_eq!(
+        st.tabs.active_path(),
+        Some(fx.notes().join("Ideas.md").as_path())
+    );
+    assert_eq!(st.tabs.tabs[0].history.len(), 3, "opened once");
+}
+
+#[test]
 fn typing_marks_dirty_and_autosave_writes() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes()]));

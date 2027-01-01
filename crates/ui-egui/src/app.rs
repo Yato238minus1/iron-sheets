@@ -431,6 +431,9 @@ impl App {
         }
         self.tick_timers(&ctx);
         self.after_panels(&ctx);
+        if !self.state.commands.is_empty() && ctx.input(|i| i.pointer.any_click()) {
+            ctx.request_discard("a click queued commands");
+        }
         self.finish_frame(&ctx, t0);
         crate::settings::lend(&ctx, &mut self.state);
     }
