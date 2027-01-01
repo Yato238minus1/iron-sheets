@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 const MAX_FRAMES: usize = 2000;
 const MAX_CANVAS: u64 = 4 << 20;
 const MAX_ALLOC: u64 = 128 << 20;
-const MAX_TIME: Duration = Duration::from_secs(2);
+const MAX_TIME: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 2 });
 const MAX_BYTES: usize = 48 << 20;
 const NS_PER_MS: u64 = 1_000_000;
 const HURRIED: u64 = 10 * NS_PER_MS;

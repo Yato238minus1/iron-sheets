@@ -1986,7 +1986,8 @@ mod tests {
         assert_eq!(shown(&mut c), Some([5, 5]));
         std::fs::write(&p, b"half").expect("write");
         c.forget(&p);
-        for _ in 0..200 {
+        let written = Instant::now();
+        while written.elapsed() < RETRY / 5 {
             c.poll(&ctx);
             std::thread::sleep(Duration::from_millis(1));
         }

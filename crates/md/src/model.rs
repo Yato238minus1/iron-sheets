@@ -286,6 +286,9 @@ pub fn block_ids(text: &str) -> Vec<(&str, &str)> {
 }
 
 pub fn footnote_jump(text: &str, at: usize) -> Option<u32> {
+    if !text.is_char_boundary(at) {
+        return None;
+    }
     let start = crate::edit::line_start(text, at);
     let line = text[start..].split('\n').next()?;
     let col = at - start;

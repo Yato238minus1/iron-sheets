@@ -2743,7 +2743,7 @@ mod tests {
             let mut m = WikiModel::default();
             let cursor = text.find(before).expect("place") + before.len();
             m.update(&state, text, cursor, new);
-            let shown: Vec<String> = labels(&m).iter().map(|s| s.to_string()).collect();
+            let shown: Vec<String> = labels(&m).into_iter().map(String::from).collect();
             let done = m.accept(0).map(|op| {
                 let mut t = text.to_string();
                 t.replace_range(op.range, &op.insert);

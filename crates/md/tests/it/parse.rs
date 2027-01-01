@@ -1664,7 +1664,7 @@ fn footnotes_and_block_ids_are_read_from_the_text() {
     assert_eq!(footnote_jump(src, 9), None);
     assert_eq!(footnote_jump(src, src.find("^b]:").expect("def")), Some(0));
     assert_eq!(footnote_jump(src, src.find("\u{fc}]").expect("def")), None);
-    for at in (0..=src.len()).filter(|&i| src.is_char_boundary(i)) {
+    for at in 0..=src.len() + 1 {
         let _ = footnote_jump(src, at);
     }
     let hostile = "[^".repeat(200_000);
