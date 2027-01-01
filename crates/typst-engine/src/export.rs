@@ -163,6 +163,20 @@ pub(crate) fn export(
 }
 
 #[cfg(feature = "pdf")]
+pub(crate) fn preview_pdf(good: &Good) -> Result<Vec<u8>, String> {
+    let options = typst_pdf::PdfOptions {
+        tagged: false,
+        ..Default::default()
+    };
+    typst_pdf::pdf(&good.doc, &options).map_err(|e| first_error(&e))
+}
+
+#[cfg(not(feature = "pdf"))]
+pub(crate) fn preview_pdf(good: &Good) -> Result<Vec<u8>, String> {
+    pdf_bytes(good, None, None)
+}
+
+#[cfg(feature = "pdf")]
 pub(crate) fn pdf_bytes(
     good: &Good,
     standard: Option<PdfStandardChoice>,

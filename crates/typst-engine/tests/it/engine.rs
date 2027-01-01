@@ -769,6 +769,66 @@ fn pdf_bytes_follow_the_compiled_version() {
     assert!(h.engine.pdf(7).is_none(), "closed documents export nothing");
 }
 
+#[cfg(feature = "pdf")]
+#[test]
+fn the_preview_moves_on_while_every_export_is_overtaken_by_an_edit() {
+    let h = harness(false);
+    let body = "= Part\n\nSome *words* here.\n\n#pagebreak()\n".repeat(80);
+    let edit = |v: u64| {
+        h.engine
+            .set_document(7, None, None, format!("{body}{v}"), v);
+        h.doc(7, v).layout
+    };
+    let first = edit(1);
+    assert!(
+        h.wait(|| h.engine.pdf(7).filter(|p| p.0 == first))
+            .1
+            .is_ok()
+    );
+    let (mut shown, mut last) = (Vec::new(), first);
+    for v in 2..=60 {
+        if let Some((layout, bytes)) = h.engine.pdf(7)
+            && layout != last
+        {
+            assert!(bytes.is_ok());
+            assert!(layout > last, "never an older one");
+            shown.push(layout);
+            last = layout;
+        }
+        edit(v);
+    }
+    eprintln!("{} new previews during 59 edits", shown.len());
+    assert!(!shown.is_empty());
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+#[ignore = "timing"]
+fn preview_pdf_of_100_pages() {
+    let h = harness(false);
+    let body: String = (0..100)
+        .map(|i| {
+            format!(
+                "= Chapter {i}\n\n{}$ x^2 + {i} $\n\n#table(columns: 3, [a], [b], [c], [1], [2], [3])\n#pagebreak()\n",
+                "Some *bold* words and a longer sentence to fill the line.\n\n".repeat(12)
+            )
+        })
+        .collect();
+    for v in 1..=12u64 {
+        h.engine
+            .set_document(7, None, None, format!("{body}{v}"), v);
+        let layout = h.doc(7, v).layout;
+        let t = Instant::now();
+        let (_, bytes) = h.wait(|| h.engine.pdf(7).filter(|p| p.0 == layout));
+        let n = bytes.expect("export").len();
+        println!(
+            "PREVIEW PDF {:.1} ms, {} KB",
+            t.elapsed().as_secs_f64() * 1e3,
+            n / 1024
+        );
+    }
+}
+
 const EXPORT_DOC: &str = "= Intro\n\nSome *bold* and _emph_ text with a #link(\"https://example.com\")[link].\n\n- one\n- two\n  - nested\n\n#table(columns: 2, [a], [b], [c], [d])\n\n$ x^2 + y^2 = z^2 $\n\n#pagebreak()\n\n= Second\n\nInline $a + b$ math.\n\n```rust\nfn main() {}\n```\n";
 
 fn exported(h: &Harness, id: u64, out: PathBuf, format: ExportFormat) -> PathBuf {
