@@ -31,6 +31,16 @@ This file holds for every checkout. Machine- or workflow-specific overrides (pat
 
 Crates do not depend on each other except `app-core` (depends on core, md and optionally typst-engine), `ui-egui` (app-core, core, md, symrec, typst-engine) and `app` (app-core, ui-egui). Versions in use: egui/eframe 0.38, Typst 0.15.1, comrak 1.4. Read the crate sources in the cargo registry instead of trusting memory; these versions are recent.
 
+## Finding code
+
+|question|do this|
+|-|-|
+|where is this behaviour handled?|`scripts/find-code.py <plain words>`: ranked files, their best functions with lines, the last matching commit|
+|who calls this, and the name exists once|`git grep -nw name`|
+|who calls this, and the name exists several times (`new`, `get`, `open`), or before you remove or rename it|put `#[deprecated]` above the function, run `cargo check --workspace --all-targets --all-features --message-format short`, read the warnings, take it out again; the compiler does not allow it on a method of a trait impl|
+
+Code graph and language server tools were measured on this repository and left out: agents answered no better with them.
+
 ## App architecture (crates/app-core, crates/ui-egui, crates/app)
 
 - Renderer: glow. 
@@ -85,6 +95,8 @@ scripts/third-party-licenses.py [--check]     # regenerate (or verify) THIRD-PAR
 I18N_BLESS=1 cargo test -p iron-sheets-app-core --lib i18n   # regenerate en.ftl after new `tr()` texts; add the German to de.ftl by hand
 scripts/open-work.py [--check|--count]        # open work from docs/issues and docs/plans
 ```
+
+`scripts/test-split.py [-n 4] <cargo test arguments>` runs a test binary split over several processes and fails when a listed test did not run; `--load 16 --only <name>` runs one test 16 times at once, to see whether it holds under load.
 
 Perf loop without rebuilding: `cargo test -p iron-sheets --profile perf --test perf --no-run` prints the binary path after `Executable`; run it from `crates/app` with `<filter> --nocapture --test-threads 1`. A no-op cargo call does not rebuild ui-egui.
 
