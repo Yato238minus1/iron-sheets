@@ -985,7 +985,43 @@ fn scratch_name(path: &Path) -> bool {
         .any(|e| lower.ends_with(e))
 }
 
+pub fn fs_rescan<U>(st: &mut AppState<U>) {
+    let hosted = st.collab.sessions.iter().filter(|s| s.host && s.folder);
+    for dir in hosted.map(|s| s.path.clone()).collect::<Vec<_>>() {
+        share_new_files(st, &dir);
+    }
+}
+
+fn share_new_files<U>(st: &mut AppState<U>, dir: &Path) {
+    let scan = scan_folder(dir, MAX_FOLDER_FILES);
+    let known = |p: &Path| {
+        let mut hosted = st.collab.sessions.iter().filter(|s| s.host && s.folder);
+        hosted.any(|s| s.item_of(p).is_some() || s.blobs.list.iter().any(|b| b.path == p))
+    };
+    let files = scan.found.into_iter().map(|(_, p)| p);
+    let new: Vec<PathBuf> = files
+        .chain(scan.blobs.into_iter().map(|b| b.path))
+        .filter(|p| !known(p))
+        .collect();
+    for p in new {
+        fs_changed(st, &p);
+    }
+}
+
 pub fn fs_changed<U>(st: &mut AppState<U>, path: &Path) {
+    let arrived = |s: &Session| {
+        s.host
+            && s.folder
+            && path != s.path
+            && wire::rel_of(&s.path, path)
+                .is_some_and(|r| !r.split('/').any(|c| c.starts_with('.')))
+            && !s.items.iter().any(|i| i.path.starts_with(path))
+    };
+    if st.collab.sessions.iter().any(arrived)
+        && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+    {
+        return share_new_files(st, path);
+    }
     if blobs::sendable(path) {
         for s in st.collab.sessions.iter_mut().filter(|s| s.host && s.folder) {
             s.blob_changed(path);

@@ -264,6 +264,8 @@ impl App {
                     state.ui.md_preview.files_changed();
                     #[cfg(any(feature = "excalidraw", feature = "svg"))]
                     state.ui.excalidraw_preview.files_changed(None, true);
+                    #[cfg(feature = "collab")]
+                    iron_sheets_app_core::collab::session::fs_rescan(state);
                     state.indexer.rescan();
                     state.tree.invalidate_all();
                     state.docs.prefetch.invalidate_all();
