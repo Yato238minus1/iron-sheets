@@ -1877,6 +1877,7 @@ pub fn run(args: RunArgs) -> RunResult {
             opts.start.elapsed().as_secs_f32() * 1000.0
         );
     }
+    iron_sheets_core::window_thread::prefer_this_thread();
     eframe::run_native(
         "iron-sheets",
         options,

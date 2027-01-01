@@ -40,6 +40,7 @@ pub mod typst_main;
 pub mod typst_paths;
 pub mod untitled;
 pub mod watch;
+pub mod window_thread;
 pub mod workspace;
 
 pub use kind::FileKind;
