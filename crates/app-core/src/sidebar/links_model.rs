@@ -330,6 +330,9 @@ fn source_lines(path: &Path, want: &[u32]) -> Vec<String> {
     let Ok(f) = std::fs::File::open(path) else {
         return out;
     };
+    if iron_sheets_core::tree::online_only_file(&f) {
+        return out;
+    }
     let mut r = std::io::BufReader::new(f);
     let mut buf = Vec::new();
     for n in 0..=last {

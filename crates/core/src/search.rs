@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchQuery {
@@ -277,7 +277,7 @@ fn search_one(
     m: &Matcher,
     cancel: &AtomicBool,
     max_hits: usize,
-    open: &OpenTexts,
+    (open, left_out): (&OpenTexts, &AtomicUsize),
     scratch: &mut SearchScratch,
 ) -> Vec<SearchHit> {
     let mut hits = Vec::new();
@@ -291,6 +291,10 @@ fn search_one(
         let Ok(mut file) = std::fs::File::open(path) else {
             return hits;
         };
+        if crate::tree::online_only_file(&file) {
+            left_out.fetch_add(1, Ordering::Relaxed);
+            return hits;
+        }
         scratch.bytes.clear();
         scratch.bytes.reserve(READ_RESERVE);
         let head = (&mut file)
@@ -344,16 +348,15 @@ pub fn search_files(
     max_hits: usize,
 ) -> Vec<SearchHit> {
     let mut out = Vec::new();
-    search_chunks(paths, &OpenTexts::new(), query, cancel, max_hits, |h| {
-        out.extend(h);
-    });
+    let texts = (&OpenTexts::new(), &AtomicUsize::new(0));
+    search_chunks(paths, texts, query, cancel, max_hits, |h| out.extend(h));
     out.truncate(max_hits);
     out
 }
 
 fn search_chunks(
     paths: &[PathBuf],
-    open: &OpenTexts,
+    texts: (&OpenTexts, &AtomicUsize),
     query: &SearchQuery,
     cancel: &AtomicBool,
     max_hits: usize,
@@ -376,7 +379,14 @@ fn search_chunks(
         let per: Vec<Vec<SearchHit>> = c
             .par_iter()
             .map_init(SearchScratch::default, |scratch, p| {
-                search_one(p, &m, cancel, max_hits - total.min(max_hits), open, scratch)
+                search_one(
+                    p,
+                    &m,
+                    cancel,
+                    max_hits - total.min(max_hits),
+                    texts,
+                    scratch,
+                )
             })
             .collect();
         if cancel.load(Ordering::Relaxed) {
@@ -412,6 +422,7 @@ pub struct SearchJob {
     failed: Arc<Mutex<Option<JobError>>>,
     done: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
+    left_out: Arc<AtomicUsize>,
 }
 
 impl SearchJob {
@@ -427,7 +438,9 @@ impl SearchJob {
         let done = Arc::new(AtomicBool::new(false));
         let cancel = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(Mutex::new(None));
+        let left_out = Arc::new(AtomicUsize::new(0));
         let (h, d, c, fl) = (hits.clone(), done.clone(), cancel.clone(), failed.clone());
+        let lo = left_out.clone();
         let spawned = std::thread::Builder::new()
             .name("iron-sheets-search".into())
             .spawn(move || {
@@ -438,7 +451,7 @@ impl SearchJob {
                     return;
                 }
                 let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    search_chunks(&paths, &open, &query, &c, max_hits, |batch| {
+                    search_chunks(&paths, (&open, &lo), &query, &c, max_hits, |batch| {
                         h.lock().extend(batch);
                         notify();
                     });
@@ -458,6 +471,7 @@ impl SearchJob {
             failed,
             done,
             cancel,
+            left_out,
         }
     }
 
@@ -467,6 +481,10 @@ impl SearchJob {
 
     pub fn failed(&self) -> Option<JobError> {
         self.failed.lock().clone()
+    }
+
+    pub fn left_out(&self) -> usize {
+        self.left_out.load(Ordering::Relaxed)
     }
 
     pub fn finished(&self) -> bool {
@@ -817,7 +835,7 @@ mod tests {
         let mut hits = Vec::new();
         search_chunks(
             &[p, t.path().join("new.md")],
-            &open,
+            (&open, &AtomicUsize::new(0)),
             &q("hello", false, false),
             &AtomicBool::new(false),
             100,
@@ -853,7 +871,7 @@ mod tests {
         let mut sizes = Vec::new();
         search_chunks(
             &paths,
-            &OpenTexts::new(),
+            (&OpenTexts::new(), &AtomicUsize::new(0)),
             &q("needle", false, false),
             &AtomicBool::new(false),
             1000,
@@ -867,5 +885,29 @@ mod tests {
                 .all(|w| w[1] >= w[0] || w[1] == *sizes.last().unwrap()),
             "chunks grow: {sizes:?}"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_online_only_file_is_left_out_and_counted() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join("a.md"), t.path().join("b.md"));
+        std::fs::write(&a, "needle").unwrap();
+        std::fs::write(&b, "needle").unwrap();
+        crate::tree::set_offline(&b, true);
+        let job = SearchJob::start(
+            vec![a.clone(), b],
+            OpenTexts::new(),
+            q("needle", false, false),
+            10,
+            Arc::new(|| {}),
+        );
+        while !job.finished() {
+            std::thread::yield_now();
+        }
+        let hits = job.poll();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(*hits[0].path, *a);
+        assert_eq!(job.left_out(), 1);
     }
 }

@@ -11,6 +11,8 @@
 )]
 
 pub mod applink;
+#[cfg(windows)]
+mod carry;
 pub mod config;
 pub mod crash;
 pub mod fuzzy;

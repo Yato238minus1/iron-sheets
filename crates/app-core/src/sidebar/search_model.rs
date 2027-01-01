@@ -83,6 +83,7 @@ pub struct SearchModel {
     rows: Vec<SearchRow>,
     total: usize,
     finished: bool,
+    left_out: usize,
     sel: Option<usize>,
     rev: u64,
 }
@@ -144,6 +145,7 @@ impl SearchModel {
         self.rows.clear();
         self.total = 0;
         self.finished = false;
+        self.left_out = 0;
         self.sel = None;
         self.again = false;
         self.rev += 1;
@@ -171,6 +173,7 @@ impl SearchModel {
             && !old.text.is_empty()
             && new.text.contains(&old.text);
         let complete = self.finished
+            && self.left_out == 0
             && !self.after_scan
             && self.error.is_none()
             && self.total < self.limit()
@@ -403,7 +406,9 @@ impl SearchModel {
         let changed = !new.is_empty();
         let finishing = self.again;
         self.finished |= done;
+        let left_out = if done { job.left_out() } else { 0 };
         if !changed && !finishing {
+            self.left_out = self.left_out.max(left_out);
             return;
         }
         let sel = self.sel.and_then(|row| self.place(row));
@@ -413,6 +418,7 @@ impl SearchModel {
             self.job = job;
             self.finished = done;
         }
+        self.left_out = self.left_out.max(left_out);
         let first_rows = changed && self.rows.is_empty();
         let n = self.groups.len();
         for h in new {
@@ -545,7 +551,7 @@ impl SearchModel {
         } else if self.pending_after_scan {
             tr("indexing workspace...").into()
         } else if self.total == 0 && (self.finished || self.again) {
-            fill(tr("No results for '{query}'"), &[("query", &self.query)])
+            fill(tr("No results for '{query}'"), &[("query", &self.query)]) + &self.left_out_text()
         } else {
             let mut s = fill(
                 tr("{hits} in {files}"),
@@ -563,7 +569,18 @@ impl SearchModel {
             if !self.finished && !self.again {
                 s.push_str(tr(", searching..."));
             }
-            s
+            s + &self.left_out_text()
+        }
+    }
+
+    fn left_out_text(&self) -> String {
+        match self.left_out {
+            0 => String::new(),
+            n => trn(
+                " ({n} online-only file not searched)",
+                " ({n} online-only files not searched)",
+                n,
+            ),
         }
     }
 }
@@ -820,6 +837,40 @@ mod tests {
         run(&mut m, &d);
         assert_eq!(m.status_text(), "No results for 'zzz'");
         assert_eq!(m.selected(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn online_only_files_are_named_in_the_status() {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = vault();
+        let offline = d.path().join("b.md");
+        std::fs::remove_file(&offline).expect("remove");
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .attributes(0x1000)
+            .open(&offline)
+            .expect("create");
+        f.write_all(b"alpha\n").expect("write");
+        drop(f);
+        let mut m = SearchModel {
+            query: "alpha".into(),
+            ..Default::default()
+        };
+        run(&mut m, &d);
+        assert_eq!(m.counts(), (1, 1));
+        assert_eq!(
+            m.status_text(),
+            "1 hit in 1 file (1 online-only file not searched)"
+        );
+        m.query = "zzz".into();
+        run(&mut m, &d);
+        assert_eq!(
+            m.status_text(),
+            "No results for 'zzz' (1 online-only file not searched)"
+        );
     }
 
     #[test]

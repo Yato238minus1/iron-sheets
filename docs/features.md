@@ -1758,6 +1758,17 @@ Measured headless with `crates/app/tests/perf/pdf_perf.rs` (`--profile perf`, fi
   longest frame 7.8 ms (zoom in Split). A Typst note is compiled anew about 63 ms after a key, of which 60 ms are the
   pause the preview waits for by design (`DEBOUNCE`).
 
+## Online-only files (Windows, 2026-12-31)
+
+- A file with `FILE_ATTRIBUTE_OFFLINE`, `RECALL_ON_OPEN` or `RECALL_ON_DATA_ACCESS` is not read by the index, the
+  workspace search, the prefetcher, the backlink context, the rename preview or the search for a Typst main file
+  (`tree::online_only`). The index stores it with modification time 0, so it is read once the attribute is gone,
+  also from the disk cache. A link update after a rename still reads the notes it has to rewrite.
+- The index takes the attributes from metadata it already has. The search asks the open file for them
+  (`GetFileInformationByHandleEx`, one call per file). 2000 notes on a loaded machine, best of 9 alternating runs:
+  search 79 ms before, 73 ms after; warm index 19.5 ms before, 18.1 ms after. 20,000 notes, warm index done, 3 runs:
+  66-187 ms before, 71-140 ms after.
+
 ### Start-up on Windows: where the time goes, and why the OpenGL driver is not loaded ahead (2026-12-31)
 
 The first frame comes about 200 ms after the start (release, RTX 4060). Most of it is the driver (temporary milestones, thin LTO, medians of 8 runs; ms):

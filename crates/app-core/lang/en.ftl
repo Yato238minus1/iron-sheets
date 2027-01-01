@@ -1757,6 +1757,11 @@ n-hits =
         [one] { $n } hit
        *[other] { $n } hits
     }
+n-online-only-files-not-searched =
+    { $n ->
+        [one] {" "}({ $n } online-only file not searched)
+       *[other] {" "}({ $n } online-only files not searched)
+    }
 no-results-for-query = No results for '{ $query }'
 search-failed-error = Search failed: { $error }
 searching = , searching...

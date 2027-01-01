@@ -599,7 +599,10 @@ fn worker(sh: Arc<Shared>) {
                 let result = (|| {
                     let file = std::fs::File::open(&path).ok()?;
                     let meta = file.metadata().ok()?;
-                    if !meta.is_file() || meta.len() > MAX_FILE {
+                    if !meta.is_file()
+                        || meta.len() > MAX_FILE
+                        || iron_sheets_core::tree::online_only(&meta)
+                    {
                         return None;
                     }
                     let size = meta.len();

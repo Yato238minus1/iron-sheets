@@ -892,6 +892,11 @@ fn preview(notes: &[(PathBuf, Option<String>)], roots: &[PathBuf], plan: &Plan) 
         let loaded;
         let text = match open {
             Some(t) => t.as_str(),
+            None if std::fs::metadata(old)
+                .is_ok_and(|m| iron_sheets_core::tree::online_only(&m)) =>
+            {
+                continue;
+            }
             None => match iron_sheets_core::textio::load_text_bounded(old, PREVIEW_BYTES) {
                 Ok(l) => {
                     loaded = l.text;

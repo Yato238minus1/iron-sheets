@@ -892,6 +892,11 @@ n-hits =
         [one] { $n } Treffer
        *[other] { $n } Treffer
     }
+n-online-only-files-not-searched =
+    { $n ->
+        [one] {" "}({ $n } nur online verfügbare Datei nicht durchsucht)
+       *[other] {" "}({ $n } nur online verfügbare Dateien nicht durchsucht)
+    }
 no-results-for-query = Keine Ergebnisse für „{ $query }“
 searching = , Suche läuft …
 type-to-search-all-notes = Tippe, um alle Notizen zu durchsuchen
