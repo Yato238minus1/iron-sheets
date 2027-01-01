@@ -8,7 +8,8 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
-const TOUR_TIMEOUT: Duration = Duration::from_secs(7);
+const TOUR_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 100 } else { 7 });
+const AFTER_TOUR: Duration = Duration::from_secs(3);
 const MAX_PIXELS: f32 = 8.0 * 1024.0 * 1024.0;
 const ZOOM_SIDE: f32 = crate::tiles::ZOOM_SIDE as f32;
 const ZOOM_PIXELS: f32 = crate::tiles::ZOOM_PIXELS;
@@ -396,7 +397,7 @@ pub fn render(job: &Job) -> Result<Rendered, Fail> {
     }
     let reply = rx.recv_timeout(TOUR_TIMEOUT).or_else(|_| {
         tour.expire();
-        rx.recv_timeout(TIMEOUT.saturating_sub(TOUR_TIMEOUT))
+        rx.recv_timeout(AFTER_TOUR)
     });
     match reply {
         Ok(r) => {

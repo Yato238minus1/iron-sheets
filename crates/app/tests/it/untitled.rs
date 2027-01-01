@@ -887,7 +887,7 @@ fn without_folders_ctrl_n_starts_a_note_and_saving_it_offers_its_folder() {
     let to = fx.dir.path().join("First.md");
     st(&mut h).commands.push(Command::SaveAsTo {
         from,
-        to: to.clone(),
+        to,
         after: iron_sheets::dialogs::AfterSave::Nothing,
     });
     settle(&mut h);

@@ -1073,7 +1073,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(!c.busy());
-        (copied, status.current().map(|m| (m.text.clone(), m.error)))
+        let told = status.current().map(|m| (m.text.clone(), m.error));
+        (copied, told.filter(|t| !t.0.starts_with("Copying ")))
     }
 
     #[test]

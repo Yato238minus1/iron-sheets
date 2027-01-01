@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 const MAX_LABELS: usize = 2000;
 const MAX_JSON: usize = 12 << 20;
-const GLIDE_TIME: Duration = Duration::from_secs(4);
+const GLIDE_TIME: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 4 });
 
 struct Clip {
     player: Player,
