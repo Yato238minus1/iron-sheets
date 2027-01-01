@@ -142,6 +142,9 @@ fn resolve_redirect(base: &str, location: &str) -> Result<String, HostError> {
         return Ok(format!("{scheme}://{authority}{loc}"));
     }
     let path_base = base.split(['?', '#']).next().unwrap_or(base);
+    if loc.starts_with('?') {
+        return Ok(format!("{path_base}{loc}"));
+    }
     let prefix = match path_base.rfind('/') {
         Some(idx) if idx >= scheme.len() + 3 => &path_base[..=idx],
         _ => return Ok(format!("{scheme}://{authority}/{loc}")),
@@ -267,4 +270,16 @@ pub fn execute_http(
         });
     }
     Err(HostError::Unavailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_redirect_to_another_query_keeps_the_path() {
+        let to = |l| resolve_redirect("https://a.org/x/y?q=1", l).ok();
+        assert_eq!(to("?a=1").as_deref(), Some("https://a.org/x/y?a=1"));
+        assert_eq!(to("z").as_deref(), Some("https://a.org/x/z"));
+    }
 }
