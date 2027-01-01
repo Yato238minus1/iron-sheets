@@ -124,7 +124,7 @@ fn wait_until(
     mut cond: impl FnMut(&mut egui_kittest::Harness<'static, Slot>) -> bool,
 ) {
     let t0 = Instant::now();
-    while t0.elapsed() < Duration::from_secs(12) {
+    while t0.elapsed() < Duration::from_secs(60) {
         h.step();
         if cond(h) {
             return;

@@ -208,7 +208,11 @@ mod tests {
             has
         };
         while !(has('日') && has('\u{0639}')) && t.elapsed() < Duration::from_secs(10) {
+            if missing.lock().len() == 2 {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(20));
+            layout(&ctx, "日\u{0639}");
         }
         for (c, script) in [('日', "Han"), ('\u{0639}', "Arabic")] {
             if missing.lock().contains(&script) {

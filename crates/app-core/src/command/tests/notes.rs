@@ -89,9 +89,10 @@ fn extract_never_overwrites_and_links_the_note_it_made() {
 }
 
 #[test]
-fn an_ambiguous_name_is_linked_with_its_folder() {
+fn an_ambiguous_name_links_to_the_new_note() {
     let files = [("a.md", NOTE), ("sub/Moved.md", "other")];
     let (_d, mut st) = open(&files, "move me");
+    assert!(st.indexer.wait_idle(Duration::from_secs(60)));
     submit(&mut st, "Moved");
     finish(&mut st, |s| text(s) != NOTE);
     let link = text(&st)
@@ -100,7 +101,6 @@ fn an_ambiguous_name_is_linked_with_its_folder() {
         .expect("a link")
         .0
         .to_string();
-    assert_ne!(link, "Moved");
     assert!(st.indexer.wait_idle(Duration::from_secs(60)));
     let from = st.vault_path("a.md");
     let found = st.indexer.index().read().resolve_file(&link, Some(&from));

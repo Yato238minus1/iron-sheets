@@ -1757,3 +1757,23 @@ Measured headless with `crates/app/tests/perf/pdf_perf.rs` (`--profile perf`, fi
   0.9-1.2 ms in Split with the Markdown preview in the same frame, 0.7-1.1 ms in a Typst note; 200 pasted lines 0.7-2.0 ms;
   longest frame 7.8 ms (zoom in Split). A Typst note is compiled anew about 63 ms after a key, of which 60 ms are the
   pause the preview waits for by design (`DEBOUNCE`).
+
+### Start-up on Windows: where the time goes, and why the OpenGL driver is not loaded ahead (2026-12-31)
+
+The first frame comes about 200 ms after the start (release, RTX 4060). Most of it is the driver (temporary milestones, thin LTO, medians of 8 runs; ms):
+
+|step|ms|
+|-|-|
+|process start to `main`|13|
+|event loop, storage, egui context|4|
+|window|11|
+|WGL display: `opengl32.dll` and the vendor driver load|138|
+|pixel format choice, context, surface|15|
+|`egui_glow` painter (shaders)|31|
+|app state, fonts|10|
+|first pass, paint, swap|25|
+
+Tried and left out: a thread that loads the driver while the window is made. Only the overlap is saved, because the main thread then waits for the same load.
+
+- With a thread that ends after the load, the app can hang for good before its window shows: the driver's thread-exit code waits for the main thread, which waits in `wglMakeCurrent` for the loader lock. Seen once in about a hundred normal starts of a measuring run, not in 414 later ones; with 40 such threads ending one after another 5 of 14 starts hung.
+- With threads that never end 0 of 75 starts hung under the same load, but the first frame came only about 4 ms sooner (244 -> 240 ms, 50 starts each, alternating).
