@@ -627,7 +627,7 @@ profile, one run each, before -> after: scroll step median 1.07 -> 0.75 ms, p90 
 
 ### Sidebar views as dock tabs
 
-Every sidebar view (Files, Search, Outline, Links, Symbols, Git, Calendar, Plugins) is a tab like a note and moves the
+Every sidebar view (Files, Search, Outline, Links, Symbols, Git, Calendar, Plugins, Tags) is a tab like a note and moves the
 same way (see "Tabs and split leaves"). A sidebar with one view has no tab bar and the strip switches
 it in place, as before. Ctrl+B hides only the sidebar; view shortcuts find a view wherever it is docked. The sidebar
 layout is saved with the session (`DockLayout::sidebar`; old sessions get one sidebar view). Cost with the earlier two-dock version, perf profile,
@@ -1114,6 +1114,8 @@ popup open):
 
 Links, headings and tags no longer complete inside a code fence, inline code or math
 (`links_and_tags_inside_code_get_no_popup`); before, only the tag trigger had that guard.
+
+The Tags sidebar view lists `Index::all_tags()` (built once per index generation, the same list as quick open's `#` mode), read with `try_read` and drawn as a virtualized list.
 
 ### Quick open, outside changes and reloads off the UI thread
 

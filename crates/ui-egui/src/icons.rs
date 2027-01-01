@@ -9,7 +9,7 @@ egui_phosphor::subset! {
             ARROWS_OUT_LINE_HORIZONTAL, ARROWS_OUT_LINE_VERTICAL, APP_WINDOW, CALENDAR_BLANK,
             CALENDAR_DOT, CARET_DOWN, CARET_LEFT, CARET_RIGHT, CARET_UP, CHECK, CIRCLE_HALF, CLOCK,
             CODE, COPY, CORNERS_OUT, DOTS_SIX, DOTS_SIX_VERTICAL, DOTS_THREE, EYE, FOLDER,
-            FRAME_CORNERS, GIT_BRANCH, GRAPH, HARD_DRIVES, LINK, LIST_BULLETS, LIST_PLUS,
+            FRAME_CORNERS, GIT_BRANCH, GRAPH, HARD_DRIVES, HASH, LINK, LIST_BULLETS, LIST_PLUS,
             MAGNIFYING_GLASS, MAGNIFYING_GLASS_MINUS, MAGNIFYING_GLASS_PLUS, MINUS, NOTE_PENCIL,
             PAUSE, PENCIL_SIMPLE, PLAY, PLUS, SIDEBAR_SIMPLE, SIGMA, SORT_ASCENDING, SQUARE,
             SQUARE_SPLIT_HORIZONTAL, TEXT_AA, TRASH, TRAY_ARROW_DOWN, X,
@@ -84,6 +84,7 @@ pub enum Icon {
     Stage,
     #[cfg(feature = "graph")]
     Graph,
+    Tags,
 }
 
 struct Pen<'a> {
@@ -212,6 +213,7 @@ fn glyph(icon: Icon) -> Option<&'static str> {
         Icon::Stage => g::LIST_PLUS,
         #[cfg(feature = "graph")]
         Icon::Graph => g::GRAPH,
+        Icon::Tags => g::HASH,
         Icon::ActualSize | Icon::Word | Icon::Regex => return None,
     })
 }

@@ -520,6 +520,7 @@ show-plugins = Show plugins
 show-recent-messages = Show recent messages
 show-search = Show search
 show-symbols = Show symbols
+show-tags = Show tags
 side-by-side = Side by side
 sidebar = Sidebar
 smaller-editor-and-preview-font = Smaller editor and preview font
@@ -2397,6 +2398,7 @@ show-only-its-folder-in-the = Show only its folder in the file tree
 show-sidebar = Show sidebar
 switch-workspace = Switch workspace
 symbols = Symbols
+tags = Tags
 undo-remove-folder-name = Undo remove folder '{ $name }'
 view = View
 workspace = Workspace
@@ -3069,6 +3071,7 @@ more-views = More views
 notes-and-their-links-coloured-by = Notes and their links, coloured by tag
 panels-of-your-plugins = Panels of your plugins
 share-notes-live-join-shares-follow = Share notes live, join shares, follow people
+tags-of-the-workspace-and-their = Tags of the workspace and their note counts
 undo-steps-of-the-open-note-2 = Undo steps of the open note and file changes
 
 ## crates/ui-egui/src/sidebar/outline.rs
@@ -3090,6 +3093,10 @@ whole-word = Whole word
 ## crates/ui-egui/src/sidebar/symbols.rs
 
 typst-support-is-not-built-in-2 = Typst support is not built in (cargo feature `typst`), so the symbol panel is unavailable.
+
+## crates/ui-egui/src/sidebar/tags.rs
+
+no-tags-in-this-workspace-yet = No tags in this workspace yet.
 
 ## crates/ui-egui/src/sidebar/trees.rs
 

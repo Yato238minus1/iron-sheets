@@ -211,7 +211,11 @@ fn with_400_notes() -> Fx {
     let many = fx.notes().join("many");
     std::fs::create_dir(&many).expect("mkdir");
     for n in 0..400 {
-        std::fs::write(many.join(format!("n{n:03}.md")), "[[Target]]\n").expect("write");
+        std::fs::write(
+            many.join(format!("n{n:03}.md")),
+            format!("[[Target]]\n#t{n:03}\n"),
+        )
+        .expect("write");
     }
     let headings: String = (0..400).map(|n| format!("## Part {n}\n\n")).collect();
     std::fs::write(fx.notes().join("Target.md"), headings).expect("write");
@@ -253,7 +257,7 @@ fn the_end_key_shows_the_last_row_of_a_long_outline_and_link_list() {
         .wait_idle(std::time::Duration::from_secs(20));
     assert!(idle, "indexed");
     open(&mut h, &fx.notes().join("Target.md"));
-    for view in [SidebarView::Outline, SidebarView::Links] {
+    for view in [SidebarView::Outline, SidebarView::Links, SidebarView::Tags] {
         st(&mut h).commands.push(Command::SetSidebarView(view));
         wait_background_idle(&mut h);
         let begun = Instant::now();
@@ -266,6 +270,10 @@ fn the_end_key_shows_the_last_row_of_a_long_outline_and_link_list() {
         settle(&mut h);
         h.key_press(Key::End);
         settle(&mut h);
+        if view == SidebarView::Tags {
+            assert!(in_view(&h, Role::Button, "#t399 (1)"), "last tag");
+            continue;
+        }
         let links = &st(&mut h).ui.links;
         let last = match links.selected().map(|i| &links.model.rows()[i]) {
             Some(LinkRow::Back { text, .. }) => text.clone(),

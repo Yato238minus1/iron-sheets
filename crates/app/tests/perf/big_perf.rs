@@ -591,6 +591,7 @@ fn big_links_view() {
         SidebarView::Links,
         SidebarView::Outline,
         SidebarView::History,
+        SidebarView::Tags,
         SidebarView::Files,
     ] {
         st(&mut h).commands.push(Command::SetSidebarView(view));

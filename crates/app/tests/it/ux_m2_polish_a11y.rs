@@ -59,6 +59,7 @@ fn accessibility_check_passes_across_main_shell_find_palette_settings_and_dialog
         SidebarView::Search,
         SidebarView::Outline,
         SidebarView::Links,
+        SidebarView::Tags,
         SidebarView::Files,
     ] {
         st(&mut h).commands.push(Command::SetSidebarView(v));

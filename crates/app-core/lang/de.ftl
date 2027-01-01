@@ -452,6 +452,7 @@ show-outline = Gliederung anzeigen
 show-plugin-panels = Plugin-Bereiche anzeigen
 show-search = Suche anzeigen
 show-symbols = Symbole anzeigen
+show-tags = Tags anzeigen
 smaller-editor-and-preview-font = Kleinere Schrift in Editor und Vorschau
 source-mode = Quelltext
 split-mode = Geteilt
@@ -2062,12 +2063,14 @@ file-tree-n = Dateibaum { $n }
 find-a-typst-symbol = Ein Typst-Symbol finden
 headings-of-the-open-note = Überschriften der offenen Notiz
 links-and-backlinks-of-the-open = Links und Rückverweise der offenen Notiz
+tags-of-the-workspace-and-their = Tags des Arbeitsbereichs und ihre Notizanzahl
 month-grid-and-daily-notes = Monatsraster und Tagesnotizen
 more-views = Weitere Ansichten
 outline = Gliederung
 panels-of-your-plugins = Bereiche deiner Plugins
 search = Suche
 symbols = Symbole
+tags = Tags
 
 ## crates/ui-egui/src/sidebar/outline.rs
 
@@ -2322,6 +2325,10 @@ type-a-web-address-and-press-2 = Gib eine Webadresse ein und drücke die Eingabe
 ## crates/ui-egui/src/settings.rs (display of core values)
 
 default = Standard
+
+## crates/ui-egui/src/sidebar/tags.rs
+
+no-tags-in-this-workspace-yet = Noch keine Tags in diesem Arbeitsbereich.
 
 ## crates/ui-egui/src/sidebar/files.rs (tree sort)
 

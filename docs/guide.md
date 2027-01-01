@@ -233,6 +233,10 @@ Sidebar tab "History" (clock icon, next to the calendar; palette "Show history")
 
 Details and measurements: [features.md](features.md#change-history).
 
+### Tags view
+
+Sidebar tab "Tags" (`#` icon, at the end of the view icons until you move it; palette "Show tags", View > Sidebar): every tag of the workspace with the number of notes that carry it, most used first. Click a tag, or move with the arrows and press Enter, to search the workspace for `#tag`; Esc returns to the editor. Nested tags (`a/b`) are listed as they are written; the list has no filter field (quick open's `#` mode filters tags).
+
 ### Graph view
 
 "Open graph view" (View menu, palette) opens a dock tab with every note as a dot and every resolved wiki-link or Markdown link as a line; the same view is in the sidebar strip ("Graph"). Global shows the whole workspace, Local the active note and its neighbours up to the chosen depth (1-3). Drag the background to pan, turn the wheel to zoom around the pointer, hover a dot to light it up with its neighbours and their names, click to open the note (Ctrl+click in a new tab), drag a dot to pin it, right-click to release it. The filter field keeps notes whose name contains the text, `tag:x` (or `#x`, sub-tags too) and `path:x` (workspace folder name and folder); several terms must all match. Toggles: Orphans (notes without links), Attachments and missing notes (linked files and links to notes that do not exist; a click on a missing one creates it), Tag colours, Tag gravity (notes with the same first tag pull together). Settings > Extensions > "Graph: always animate" (on by default) keeps the graph moving while the view is shown and its window has the focus, as when a dot is dragged: the dots float slowly and pull their neighbours along; off, they move only while the layout settles or a dot is dragged. Settings > Extensions > Graph view: colour groups, one per line as `query #rrggbb` (e.g. `tag:project #f28e2b`); the first match colours a note, else its first tag gets a fixed colour. Measurements: [features.md](features.md#graph).

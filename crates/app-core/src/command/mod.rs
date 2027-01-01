@@ -1349,6 +1349,13 @@ static COMMANDS: &[CommandInfo] = &[
         |_| Some(Command::SetSidebarView(SidebarView::History))
     ),
     cmd!(
+        "view.tags",
+        crate::tr_noop!("Show tags"),
+        Some("View"),
+        None,
+        |_| Some(Command::SetSidebarView(SidebarView::Tags))
+    ),
+    cmd!(
         "pane.split_right",
         crate::tr_noop!("Split right"),
         Some("View"),

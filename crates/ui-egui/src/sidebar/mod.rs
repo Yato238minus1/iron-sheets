@@ -10,6 +10,7 @@ pub mod outline;
 pub mod plugins;
 pub mod search;
 pub mod symbols;
+pub mod tags;
 pub mod trees;
 pub use iron_sheets_app_core::sidebar::{links_model, outline_model, search_model};
 
@@ -90,6 +91,11 @@ const ALL_VIEWS: &[View] = &[
         tr_noop!("Graph"),
         tr_noop!("Notes and their links, coloured by tag"),
         SidebarView::Graph,
+    ),
+    (
+        tr_noop!("Tags"),
+        tr_noop!("Tags of the workspace and their note counts"),
+        SidebarView::Tags,
     ),
 ];
 
@@ -175,6 +181,7 @@ fn icon(v: SidebarView) -> crate::icons::Icon {
         SidebarView::Collab => Icon::Sync,
         #[cfg(feature = "graph")]
         SidebarView::Graph => Icon::Graph,
+        SidebarView::Tags => Icon::Tags,
         #[allow(unreachable_patterns)]
         _ => Icon::Folder,
     }
@@ -392,6 +399,11 @@ fn view(ui: &mut egui::Ui, state: &mut AppState, v: SidebarView) {
         SidebarView::Collab => crate::collab::panel(ui, state),
         #[cfg(feature = "graph")]
         SidebarView::Graph => crate::graph::show(ui, state),
+        SidebarView::Tags => {
+            let mut p = std::mem::take(&mut state.ui.tags);
+            p.show(ui, state);
+            state.ui.tags = p;
+        }
         #[allow(unreachable_patterns)]
         _ => {}
     }

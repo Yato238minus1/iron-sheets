@@ -324,6 +324,8 @@ mod tab_window;
 mod tables_batch;
 #[path = "it/tabs_dock.rs"]
 mod tabs_dock;
+#[path = "it/tags_view.rs"]
+mod tags_view;
 #[cfg(all(feature = "terminal", unix))]
 #[path = "it/terminal.rs"]
 mod terminal;

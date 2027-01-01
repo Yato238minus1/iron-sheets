@@ -408,6 +408,7 @@ fn tour_sidebars_and_views() {
         (SidebarView::Symbols, "symbols"),
         (SidebarView::Calendar, "calendar"),
         (SidebarView::History, "history"),
+        (SidebarView::Tags, "tags"),
     ] {
         run(&mut h, Command::SetSidebarView(v));
         work_done(&mut h);
