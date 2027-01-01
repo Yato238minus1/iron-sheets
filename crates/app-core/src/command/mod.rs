@@ -1894,10 +1894,9 @@ pub fn all_commands() -> &'static [CommandInfo] {
 }
 
 pub fn hidden(config: &iron_sheets_core::config::AppConfig, id: &str) -> bool {
-    (id == "view.live" && !config.module_live)
-        || (id.starts_with("plugins.") && !config.module_plugins)
-        || (id.starts_with("vlinks.") && !config.module_vlinks)
-        || (id == "file.random_note" && !config.newtab_random_note)
+    crate::modules::SWITCHES
+        .iter()
+        .any(|s| s.covers(id) && !(s.on)(config))
 }
 
 fn open_random_note(state: &mut CoreMut<'_>) {

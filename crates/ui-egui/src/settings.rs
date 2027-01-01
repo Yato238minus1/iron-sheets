@@ -684,6 +684,7 @@ fn content(
                 } else {
                     visible_items(ui_state, sel_section)
                 };
+                visible.retain(|(_, it)| !row_off(&state.config, it.label));
                 if changed_only {
                     visible.retain(|(_, it)| differs(state, ui_state, it));
                 }
@@ -789,7 +790,7 @@ fn content(
                 if searching {
                     let whole = means_keyboard(&ui_state.search);
                     let words = shortcut_words(&ui_state.search);
-                    let kb = matching_commands(&words);
+                    let kb = matching_commands(&state.keymap, &words);
                     if shown == 0 && !changed_only && !whole && kb == 0 {
                         ui.label(tr("No matching option"));
                     }
@@ -1060,7 +1061,7 @@ pub fn rgb_row(ui: &mut egui::Ui, value: &mut String, auto: Color32, label: egui
 }
 
 fn newtab_buttons(ui: &mut egui::Ui, cfg: &mut AppConfig, label: egui::Id) -> bool {
-    use iron_sheets_app_core::setting_cmds::newtab_label;
+    use iron_sheets_app_core::setting_cmds::{entry_command, entry_off, newtab_label};
     let pick_id = egui::Id::NULL.with("newtab_button_pick");
     let mut query: String = ui.data_mut(|d| d.get_temp(pick_id).unwrap_or_default());
     let found: Vec<(&'static str, String)> = if query.trim().is_empty() {
@@ -1079,6 +1080,10 @@ fn newtab_buttons(ui: &mut egui::Ui, cfg: &mut AppConfig, label: egui::Id) -> bo
         .collect()
     };
     let empty = iron_sheets_app_core::tabs::Tabs::default();
+    let cmds = cfg.newtab_buttons.iter();
+    let state: Vec<(bool, bool)> = cmds
+        .map(|id| (entry_off(id, cfg), entry_command(id, cfg, &empty).is_some()))
+        .collect();
     let list = &mut cfg.newtab_buttons;
     let (mut moved, mut removed, mut added) = (None, None, None);
     let mut rows = Vec::new();
@@ -1086,8 +1091,12 @@ fn newtab_buttons(ui: &mut egui::Ui, cfg: &mut AppConfig, label: egui::Id) -> bo
     ui.vertical(|ui| {
         let n = list.len();
         for (i, id) in list.iter().enumerate() {
+            let (off, shown) = state[i];
+            if off {
+                rows.push(rows.last().copied().unwrap_or(f32::NEG_INFINITY));
+                continue;
+            }
             let name = newtab_label(id).unwrap_or_else(|| id.clone());
-            let shown = iron_sheets_app_core::setting_cmds::entry_command(id, &empty).is_some();
             let row = ui.horizontal_wrapped(|ui| {
                 for (delta, icon, tip, ok) in [
                     (-1, crate::icons::Icon::Up, tr("Move {name} up"), i > 0),
@@ -1621,7 +1630,9 @@ fn item_row_inner(
                     let cur = f(cfg).id().to_owned();
                     let list: Vec<_> = list
                         .iter()
-                        .filter(|(id, _)| iron_sheets_app_core::setting_cmds::choice_offered(id))
+                        .filter(|(id, _)| {
+                            iron_sheets_app_core::setting_cmds::choice_offered(id, cfg)
+                        })
                         .collect();
                     let (shown, text) =
                         **list.iter().find(|(id, _)| *id == cur).unwrap_or(&list[0]);
@@ -1717,20 +1728,24 @@ fn item_row_inner(
                         let layout = iron_sheets_app_core::settings_model::sidebar_layout(
                             &cfg.sidebar_views,
                         );
-                        for (i, &(v, shown)) in layout.iter().enumerate() {
+                        let on: Vec<(usize, bool)> = layout
+                            .iter()
+                            .map(|o| !iron_sheets_app_core::modules::view_off(cfg, o.0))
+                            .enumerate()
+                            .filter(|o| o.1)
+                            .collect();
+                        for (n, &(i, _)) in on.iter().enumerate() {
+                            let (v, shown) = layout[i];
+                            let to = |k: Option<usize>| Some(on.get(k?)?.0 as isize - i as isize);
+                            let (up, down) = (to(n.checked_sub(1)), to(Some(n + 1)));
                             let name = crate::sidebar::label(v);
                             ui.horizontal(|ui| {
-                                for (delta, icon, dir, ok) in [
-                                    (-1, crate::icons::Icon::Up, tr("Move {name} up"), i > 0),
-                                    (
-                                        1,
-                                        crate::icons::Icon::Down,
-                                        tr("Move {name} down"),
-                                        i + 1 < layout.len(),
-                                    ),
+                                for (delta, icon, dir) in [
+                                    (up, crate::icons::Icon::Up, tr("Move {name} up")),
+                                    (down, crate::icons::Icon::Down, tr("Move {name} down")),
                                 ] {
                                     let r = ui
-                                        .add_enabled_ui(ok, |ui| {
+                                        .add_enabled_ui(delta.is_some(), |ui| {
                                             crate::icons::button(
                                                 ui,
                                                 icon,
@@ -1742,7 +1757,7 @@ fn item_row_inner(
                                         iron_sheets_app_core::settings_model::move_sidebar_view(
                                             &mut cfg.sidebar_views,
                                             v,
-                                            delta,
+                                            delta.unwrap_or(0),
                                         );
                                         changed = true;
                                     }
@@ -3537,7 +3552,7 @@ fn keyboard_section(ui: &mut egui::Ui, state: &mut Lent, ui_state: &mut Settings
         });
         if searching {
             ui.weak(tr("The filter searches all commands"));
-            let n = matching_items(&ui_state.search);
+            let n = matching_items(&state.config, &ui_state.search);
             if n > 0
                 && ui
                     .link(trn(

@@ -67,7 +67,7 @@ remote-images = ["iron-sheets-app-core/remote-images", "iron-sheets-ui-egui?/rem
 updater = ["iron-sheets-app-core/updater", "iron-sheets-ui-egui?/updater"]
 # New-tab quotes (niche; off by default).
 quotes = ["iron-sheets-app-core/quotes", "iron-sheets-ui-egui?/quotes"]
-excalidraw = ["iron-sheets-core/excalidraw", "iron-sheets-ui-egui?/excalidraw"]
+excalidraw = ["iron-sheets-core/excalidraw", "iron-sheets-app-core/excalidraw", "iron-sheets-ui-egui?/excalidraw"]
 # Browser tabs (off by default): address bar, states and (Linux) the page in a tab, drawn by a helper process: this
 # binary started as `iron-sheets --webview-helper` (src/webview_helper.rs, wry; Linux: GTK offscreen WebKitGTK 4.1 into
 # shared memory; other non-Windows systems: a tao window), so the binary links WebKitGTK/GTK when the feature is on.
@@ -138,6 +138,11 @@ required-features = ["ui-egui"]
 
 [[test]]
 name = "tabset"
+required-features = ["ui-egui"]
+
+# Its own binary: it changes the file kinds of the whole process.
+[[test]]
+name = "switches"
 required-features = ["ui-egui"]
 
 [[test]]

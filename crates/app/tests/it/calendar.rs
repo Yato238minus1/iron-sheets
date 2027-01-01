@@ -132,10 +132,8 @@ fn today_command_creates_todays_note_and_the_toggle_hides_the_tab() {
     st(&mut h).settings_gen += 1;
     iron_sheets_app_core::settings_model::apply(st(&mut h), true);
     settle(&mut h);
-    assert!(
-        h.query_by_label("Calendar is off (Settings, Modules).")
-            .is_some()
-    );
+    assert_eq!(st(&mut h).sidebar_view, SidebarView::Files);
+    assert!(h.query_by_label("Calendar").is_none());
 }
 
 #[test]

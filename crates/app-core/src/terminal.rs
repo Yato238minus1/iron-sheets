@@ -833,6 +833,7 @@ pub fn poll<U>(st: &mut AppState<U>) {
 
 pub(crate) fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> {
     match cmd {
+        Command::NewTerminal if !st.config.module_terminal => None,
         Command::NewTerminal => {
             let dir = start_dir(st);
             let i = match st

@@ -43,7 +43,7 @@ quotes = ["iron-sheets-app-core/quotes"]
 updater = ["iron-sheets-app-core/updater"]
 # Images from the internet in notes (loaded after the user agrees; download and cache in app-core).
 remote-images = ["iron-sheets-app-core/remote-images"]
-excalidraw = ["iron-sheets-core/excalidraw", "iron-sheets-md/excalidraw", "dep:resvg"]
+excalidraw = ["iron-sheets-core/excalidraw", "iron-sheets-app-core/excalidraw", "iron-sheets-md/excalidraw", "dep:resvg"]
 # Colours fenced code blocks (syntect with the two-face syntax set).
 codehl = ["iron-sheets-app-core/codehl", "dep:syntect", "dep:two-face"]
 # Mermaid diagrams as images (merman, rasterised by resvg).

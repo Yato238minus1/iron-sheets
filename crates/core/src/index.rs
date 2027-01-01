@@ -258,6 +258,7 @@ fn ends_with_component(hay: &str, needle: &str) -> bool {
 fn strip_note_ext(name: &str) -> (&str, bool) {
     const EXCALIDRAW_MD: &str = ".excalidraw.md";
     if cfg!(feature = "excalidraw")
+        && crate::kind::is_on(crate::kind::EXCALIDRAW)
         && name.len() > EXCALIDRAW_MD.len()
         && name.as_bytes()[name.len() - EXCALIDRAW_MD.len()..]
             .eq_ignore_ascii_case(EXCALIDRAW_MD.as_bytes())

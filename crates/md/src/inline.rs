@@ -393,9 +393,18 @@ pub(crate) fn plain_text(node: Node<'_>) -> String {
     }
 }
 
+static EXCALIDRAW: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(cfg!(feature = "excalidraw"));
+
+pub fn set_excalidraw(on: bool) {
+    let on = on && cfg!(feature = "excalidraw");
+    EXCALIDRAW.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn is_image_target(target: &str) -> bool {
     let name = target.split(['#', '|']).next().unwrap_or(target).trim();
-    if cfg!(feature = "excalidraw")
+    let drawings = EXCALIDRAW.load(std::sync::atomic::Ordering::Relaxed);
+    if drawings
         && name.len() > 14
         && name.as_bytes()[name.len() - 14..].eq_ignore_ascii_case(b".excalidraw.md")
     {
@@ -407,7 +416,7 @@ pub(crate) fn is_image_target(target: &str) -> bool {
                 "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico",
             ];
             EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e))
-                || (cfg!(feature = "excalidraw") && ext.eq_ignore_ascii_case("excalidraw"))
+                || (drawings && ext.eq_ignore_ascii_case("excalidraw"))
         }
         _ => false,
     }

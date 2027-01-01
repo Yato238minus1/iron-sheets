@@ -1,5 +1,21 @@
 use std::borrow::Cow;
 use std::path::Path;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+pub const EXCALIDRAW: u8 = 1;
+pub const PDF: u8 = 2;
+pub const OFFICE: u8 = 4;
+pub const SVG: u8 = 8;
+
+static OFF: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_off(mask: u8) -> bool {
+    OFF.swap(mask, Ordering::Relaxed) != mask
+}
+
+pub fn is_on(bit: u8) -> bool {
+    OFF.load(Ordering::Relaxed) & bit == 0
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum FileKind {
@@ -19,6 +35,7 @@ pub enum FileKind {
 fn strip_excalidraw_md(name: &str) -> Option<&str> {
     const SUFFIX: &str = ".excalidraw.md";
     if cfg!(feature = "excalidraw")
+        && is_on(EXCALIDRAW)
         && name.len() > SUFFIX.len()
         && name.as_bytes()[name.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX.as_bytes())
     {
@@ -67,20 +84,19 @@ impl FileKind {
             b"typ" => FileKind::Typst,
             b"html" | b"htm" | b"xhtml" => FileKind::Html,
             #[cfg(feature = "excalidraw")]
-            b"excalidraw" => FileKind::Excalidraw,
+            b"excalidraw" if is_on(EXCALIDRAW) => FileKind::Excalidraw,
             b"png" | b"jpg" | b"jpeg" | b"gif" | b"webp" | b"bmp" => FileKind::Image,
             #[cfg(feature = "d2")]
             b"d2" => FileKind::D2,
             #[cfg(feature = "svg")]
-            b"svg" => FileKind::Svg,
-            #[cfg(not(feature = "svg"))]
+            b"svg" if is_on(SVG) => FileKind::Svg,
             b"svg" => FileKind::Image,
             #[cfg(feature = "pdf-view")]
-            b"pdf" => FileKind::Pdf,
+            b"pdf" if is_on(PDF) => FileKind::Pdf,
             #[cfg(feature = "office")]
-            b"xlsx" | b"xlsm" | b"xls" | b"ods" => FileKind::Sheet,
+            b"xlsx" | b"xlsm" | b"xls" | b"ods" if is_on(OFFICE) => FileKind::Sheet,
             #[cfg(feature = "office")]
-            b"docx" | b"odt" | b"pptx" => FileKind::Document,
+            b"docx" | b"odt" | b"pptx" if is_on(OFFICE) => FileKind::Document,
             _ => FileKind::Other,
         }
     }

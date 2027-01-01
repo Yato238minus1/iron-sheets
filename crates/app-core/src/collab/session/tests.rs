@@ -174,6 +174,36 @@ fn share_join_edit_both_ways_reconnect_and_leave() {
     assert!(text(&g, &gp).starts_with("offline H") && gp.exists());
 }
 
+#[test]
+fn switching_collaboration_off_ends_own_shares_and_keeps_every_text() {
+    let ((_hd, mut h), (_gd, mut g), hp, ticket) = host_and_guest(Arc::new(Memory::default()));
+    run(&mut g, Op::Join(ticket.clone()));
+    let gp = g.collab.sessions[0].path.clone();
+    assert!(pump(&mut h, &mut g, 10, |h, g| conn(h) == Conn::Connected
+        && text(g, &gp) == text(h, &hp)));
+    type_in(&mut g, &gp, 0, "mine ");
+    assert!(pump(&mut h, &mut g, 10, |h, g| text(h, &hp) == text(g, &gp)));
+
+    g.config.module_collab = false;
+    poll(&mut g);
+    assert!(g.collab.sessions.is_empty() && g.collab.transport.is_none());
+    assert!(text(&g, &gp).starts_with("mine # Plan") && gp.exists());
+    assert!(!g.docs.get(&gp).expect("doc").is_shared());
+
+    h.config.module_collab = false;
+    poll(&mut h);
+    assert!(h.collab.sessions.is_empty() && h.collab.transport.is_none());
+    let d = h.docs.get(&hp).expect("doc");
+    assert!(!d.is_shared() && d.text.starts_with("mine # Plan"));
+
+    run(&mut h, Op::Share);
+    run(&mut g, Op::Join(ticket));
+    for st in [&mut h, &mut g] {
+        poll(st);
+        assert!(st.collab.sessions.is_empty() && st.collab.transport.is_none());
+    }
+}
+
 fn remote(st: &AppState) -> Option<(String, Option<(usize, usize)>)> {
     st.collab.sessions[0]
         .peers

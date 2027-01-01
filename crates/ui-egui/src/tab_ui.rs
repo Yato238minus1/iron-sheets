@@ -614,10 +614,12 @@ fn empty_page(ui: &mut egui::Ui, state: &mut AppState) {
             .config
             .newtab_buttons
             .iter()
-            .filter(|id| !iron_sheets_app_core::command::hidden(&state.config, id))
             .filter_map(|id| {
-                let (label, cmd) =
-                    iron_sheets_app_core::setting_cmds::newtab_button(id, &state.tabs)?;
+                let (label, cmd) = iron_sheets_app_core::setting_cmds::newtab_button(
+                    id,
+                    &state.config,
+                    &state.tabs,
+                )?;
                 Some((label, hint_of(state, id), cmd))
             })
             .collect()
@@ -707,8 +709,10 @@ pub fn show_content(ui: &mut egui::Ui, state: &mut AppState) {
         .filter(|&i| state.tabs.tabs.get(i).is_some_and(|t| t.web.is_some()))
     {
         #[cfg(feature = "webview")]
-        crate::webtab::show(ui, state, i);
-        #[cfg(not(feature = "webview"))]
+        if state.config.module_webview {
+            crate::webtab::show(ui, state, i);
+            return;
+        }
         no_web(ui, state, i);
         return;
     }
@@ -743,7 +747,6 @@ pub fn show_content(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
-#[cfg(not(feature = "webview"))]
 fn no_web(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
     let url = state.tabs.tabs[i]
         .web
@@ -752,7 +755,12 @@ fn no_web(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
         .unwrap_or_default();
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() * 0.18).min(120.0));
-        ui.label(egui::RichText::new(tr("Browser tabs are not in this build")).heading());
+        let why = if cfg!(feature = "webview") {
+            tr("Browser tabs are turned off (Settings > Extensions)")
+        } else {
+            tr("Browser tabs are not in this build")
+        };
+        ui.label(egui::RichText::new(why).heading());
         if !url.is_empty() && ui.button(tr("Open in system browser")).clicked() {
             state.commands.push(Command::OpenUrl(url));
         }

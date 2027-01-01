@@ -435,12 +435,12 @@ fn ended(p: &mut Page, code: Option<i32>) -> Phase {
 pub fn poll<U>(st: &mut AppState<U>) {
     let b = &mut st.web;
     let tabs = &mut st.tabs;
-    let gen_changed = b.runtime_gen != st.runtime_gen;
+    let gone = b.runtime_gen != st.runtime_gen || !st.config.module_webview;
     b.runtime_gen = st.runtime_gen;
     for (_, p) in b
         .pages
         .extract_if(.., |(id, _)| {
-            gen_changed || !tabs.tabs.iter().any(|t| t.id == *id && t.web.is_some())
+            gone || !tabs.tabs.iter().any(|t| t.id == *id && t.web.is_some())
         })
         .collect::<Vec<_>>()
     {
@@ -540,6 +540,15 @@ pub fn poll<U>(st: &mut AppState<U>) {
 }
 
 pub(crate) fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> {
+    if !st.config.module_webview {
+        return match cmd {
+            Command::OpenWeb { url, .. } => {
+                protocol::is_web_url(&url).then_some(Command::OpenUrl(url))
+            }
+            Command::Web { .. } => None,
+            c => Some(c),
+        };
+    }
     match cmd {
         Command::OpenUrl(u) if st.config.web_links_in_tab && protocol::is_web_url(&u) => {
             open_tab(st, &u, false);

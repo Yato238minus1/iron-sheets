@@ -338,7 +338,7 @@ fn colour_rows_in_settings_show_both_variants_and_reset_one() {
     st(&mut h).settings.jump = Some("Colors");
     settle(&mut h);
     h.get_by_label("Accent");
-    h.get_by_label("More (16)").click();
+    h.get_by_label("More (15)").click();
     settle(&mut h);
     h.get_by_label("Editor background");
     h.get_by_label("Math colour");

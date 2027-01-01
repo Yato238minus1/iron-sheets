@@ -675,13 +675,17 @@ pub fn paint_dots(painter: &egui::Painter, right_center: egui::Pos2, colors: &[[
 
 #[derive(Default)]
 pub struct Marks {
+    off: bool,
     sessions: Vec<(std::path::PathBuf, bool, bool)>,
     dots: Vec<(std::path::PathBuf, [u8; 3])>,
     tips: Vec<String>,
 }
 
 pub fn marks(st: &AppState) -> Marks {
-    let mut m = Marks::default();
+    let mut m = Marks {
+        off: !st.config.module_collab,
+        ..Default::default()
+    };
     for s in &st.collab.sessions {
         m.sessions.push((s.path.clone(), s.host, s.folder));
         m.tips.push(source_tip(s));
@@ -727,6 +731,9 @@ pub fn share_items(
     label: &str,
     out: &mut Vec<Command>,
 ) {
+    if m.off {
+        return;
+    }
     if m.hosted(path) {
         if ui.button(tr("Stop sharing")).clicked() {
             out.push(Command::Collab(Op::StopPath(path.to_path_buf())));

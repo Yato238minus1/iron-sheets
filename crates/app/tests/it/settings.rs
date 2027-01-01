@@ -401,8 +401,8 @@ fn settings_window_sections_and_search() {
     h.get_by_label("Preview font size");
     assert!(h.query_by_label("Autosave").is_none());
     shot(&mut h, "settings_search");
-    assert_eq!(settings::matching_items("zzzz"), 0);
-    assert!(settings::matching_items("") >= 18);
+    assert_eq!(settings::matching_items(&AppConfig::default(), "zzzz"), 0);
+    assert!(settings::matching_items(&AppConfig::default(), "") >= 18);
     h.state_mut().app().state.settings.search.clear();
     h.state_mut().app().state.settings.section = Section::General;
     settle(&mut h);
