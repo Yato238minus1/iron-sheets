@@ -14,7 +14,7 @@ fn st(h: &mut H) -> &mut AppState {
 
 fn text(h: &mut H) -> String {
     let p = st(h).active_path().expect("note");
-    st(h).docs.get(&p).expect("doc").text.to_string()
+    st(h).docs.get(&p).expect("doc").text.clone()
 }
 
 fn new_note(fx: &Fx, language: &str, text: &str, view: ViewMode) -> H {
