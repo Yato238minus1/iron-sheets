@@ -1032,30 +1032,27 @@ mod tests {
                 }
             }
         }
-        let mut slow = true;
-        let (ms, found) = (0..30)
-            .map_while(|n| {
-                if n >= 5 && !slow {
-                    return None;
-                }
-                let t = Instant::now();
-                let found = find_nested_repos(
-                    std::slice::from_ref(&root),
-                    &ExcludeSet::new(&["node_modules", "__pycache__"]),
-                    &RepoFilter::default(),
-                );
-                let ms = t.elapsed().as_secs_f64() * 1000.0;
-                slow &= ms >= 500.0;
-                Some((ms, found))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .unwrap();
-        eprintln!(
-            "nested repo walk: {} folders, {} repos, {ms:.1} ms",
-            10 + 100 + 4900,
-            found.len()
-        );
-        assert_eq!(found.len(), 9);
-        assert!(ms < 500.0, "{ms} ms");
+        fn plain_walk(dir: &Path) -> usize {
+            let folders = std::fs::read_dir(dir).unwrap().flatten();
+            let folders = folders.filter(|e| e.file_type().unwrap().is_dir());
+            folders.map(|e| 1 + plain_walk(&e.path())).sum()
+        }
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let (mut plain, mut search) = (f64::MAX, f64::MAX);
+        for _ in 0..5 {
+            let t = Instant::now();
+            assert_eq!(plain_walk(&root), 10 + 100 + 4900 + 9);
+            plain = plain.min(ms(t));
+            let t = Instant::now();
+            let found = find_nested_repos(
+                std::slice::from_ref(&root),
+                &ExcludeSet::new(&["node_modules", "__pycache__"]),
+                &RepoFilter::default(),
+            );
+            search = search.min(ms(t));
+            assert_eq!(found.len(), 9);
+        }
+        eprintln!("nested repo walk: 5010 folders, {search:.1} ms, plain walk {plain:.1} ms");
+        assert!(search < 3.0 * plain, "{search} ms, plain walk {plain} ms");
     }
 }

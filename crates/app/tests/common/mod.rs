@@ -244,6 +244,10 @@ pub fn settle(h: &mut Harness<'static, Slot>) {
             a.state.tree.has_pending_loads()
                 || a.state.ui.trees.has_pending_loads()
                 || a.state.is_active_tab_loading()
+                || a.state.indexer.status().scanning
+                || a.state.docs.checks_pending() > 0
+                || a.state.docs.reloading() > 0
+                || a.state.pending_link.is_some()
                 || a.state.dialogs.is_folder_browser_loading()
                 || a.state.has_pending_trash()
                 || a.state.has_pending_copies()

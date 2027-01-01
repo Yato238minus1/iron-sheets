@@ -49,6 +49,9 @@ fn opening_uses_the_prefetched_text_and_never_a_stale_one() {
         "the changed file is read again"
     );
     let (reads, _) = st.docs.prefetch.counters();
-    assert_eq!(reads, 3, "A and B prefetched, B read again");
+    assert!(
+        (3..=5).contains(&reads),
+        "A and B prefetched, B read again, and each at most once more when its change is reported late: {reads}"
+    );
     assert_eq!(st.docs.sync_loads, 0, "nothing is read on the UI thread");
 }

@@ -17,10 +17,9 @@ fn first_render_shows_a_page_placeholder() {
         new_tab: true,
         line: None,
     });
-    for _ in 0..4 {
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    wait_until(&mut h, "the compiling... cue", |h| {
+        h.query_by_label("compiling...").is_some()
+    });
     let waiting = {
         let st = &h.state_mut().app().state;
         st.tabs.active_tab().is_some_and(|t| {
