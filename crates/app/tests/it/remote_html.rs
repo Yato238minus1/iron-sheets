@@ -238,6 +238,7 @@ fn remote_embeds_in_a_trusted_folder_open_with_one_click() {
     open(&mut h, &p, ViewMode::Preview);
     wait(&mut h, "placeholder", |h| h.query_by_label(LOAD).is_some());
     settle(&mut h);
+    leave_clicks_queued(&mut h);
     h.get_by_label(LOAD).click();
     let mut clicked = false;
     for _ in 0..6 {
