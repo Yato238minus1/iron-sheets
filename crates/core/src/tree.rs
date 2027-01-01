@@ -375,6 +375,46 @@ pub fn os_hidden(_: &std::fs::Metadata) -> bool {
     false
 }
 
+pub fn online_only_attrs(attrs: u32) -> bool {
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_OPEN: u32 = 0x4_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+    attrs & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+}
+
+#[cfg(windows)]
+pub fn online_only(m: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    online_only_attrs(m.file_attributes())
+}
+
+#[cfg(not(windows))]
+pub fn online_only(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn online_only_file(file: &std::fs::File) -> bool {
+    crate::carry::attributes(file).is_some_and(online_only_attrs)
+}
+
+#[cfg(not(windows))]
+pub fn online_only_file(_: &std::fs::File) -> bool {
+    false
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn set_offline(p: &Path, on: bool) {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_OFFLINE, SetFileAttributesW,
+    };
+    let flag = if on { FILE_ATTRIBUTE_OFFLINE } else { 0 };
+    let name = crate::carry::wide(p);
+    // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call.
+    let ok = unsafe { SetFileAttributesW(name.as_ptr(), FILE_ATTRIBUTE_ARCHIVE | flag) };
+    assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+}
+
 pub fn os_hidden_entry(e: &std::fs::DirEntry) -> bool {
     cfg!(windows) && e.metadata().is_ok_and(|m| os_hidden(&m))
 }
@@ -3713,5 +3753,15 @@ mod tests {
             "following startup must hit fast-stat with zero dir reads"
         );
         assert!(m3.cache_snapshot().is_none());
+    }
+
+    #[test]
+    fn online_only_means_offline_or_recalled_on_use() {
+        for a in [0x1000, 0x40000, 0x400000, 0x401220] {
+            assert!(online_only_attrs(a), "{a:#x}");
+        }
+        for a in [0, 0x2, 0x20, 0x80, 0x400, 0x800, 0x80000, 0x100000] {
+            assert!(!online_only_attrs(a), "{a:#x}");
+        }
     }
 }

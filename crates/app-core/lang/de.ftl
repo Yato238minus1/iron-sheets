@@ -846,6 +846,11 @@ could-not-update-links-in-n =
        *[other] Links in { $n } Notizen konnten nicht aktualisiert werden: { $list }
     }
 don-t-update = Nicht aktualisieren
+links-in-n-online-only-notes =
+    { $n ->
+        [one] Links in { $n } nur online verfügbaren Notiz nicht geprüft
+       *[other] Links in { $n } nur online verfügbaren Notizen nicht geprüft
+    }
 links-not-checked-still-indexing = Links nicht geprüft: Indizierung läuft noch
 moved-name-to-folder = { $name } nach { $folder } verschoben
 n-links =
@@ -891,6 +896,11 @@ n-hits =
     { $n ->
         [one] { $n } Treffer
        *[other] { $n } Treffer
+    }
+n-online-only-files-not-searched =
+    { $n ->
+        [one] {" "}({ $n } nur online verfügbare Datei nicht durchsucht)
+       *[other] {" "}({ $n } nur online verfügbare Dateien nicht durchsucht)
     }
 no-results-for-query = Keine Ergebnisse für „{ $query }“
 searching = , Suche läuft …

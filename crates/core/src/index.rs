@@ -1488,7 +1488,7 @@ struct Item {
     root: u16,
     rel: String,
     kind: FileKind,
-    listed: Option<(u64, u64)>,
+    listed: Option<(u64, u64, bool)>,
 }
 
 struct Entry {
@@ -1615,7 +1615,7 @@ fn walk(
                         let listed = (cfg!(windows) && ft.is_file() && kind.is_note())
                             .then(|| e.metadata().ok())
                             .flatten()
-                            .map(|m| (mtime_ms_of(&m), m.len()));
+                            .map(|m| (mtime_ms_of(&m), m.len(), crate::tree::online_only(&m)));
                         files.push(Item {
                             path,
                             root: *root,
@@ -1733,9 +1733,12 @@ fn read_scan(
     kind: FileKind,
     path: &Path,
     size: u64,
+    online_only: bool,
     read_any: &AtomicBool,
 ) -> Option<NoteScan> {
-    if size > MAX_NOTE_BYTES || (kind == FileKind::Excalidraw && !FileKind::is_excalidraw_md(path))
+    if online_only
+        || size > MAX_NOTE_BYTES
+        || (kind == FileKind::Excalidraw && !FileKind::is_excalidraw_md(path))
     {
         return Some(NoteScan::default());
     }
@@ -1749,9 +1752,10 @@ fn load_item(shared: &Shared, item: Item, read_any: &AtomicBool) -> Option<Prepa
     let note = if item.kind.is_note() {
         let md = std::fs::metadata(&item.path).ok()?;
         let size = md.len();
-        let scan = read_scan(shared, item.kind, &item.path, size, read_any)?;
+        let online = crate::tree::online_only(&md);
+        let scan = read_scan(shared, item.kind, &item.path, size, online, read_any)?;
         Some(NoteData {
-            mtime_ms: mtime_ms_of(&md),
+            mtime_ms: if online { 0 } else { mtime_ms_of(&md) },
             size,
             scan,
         })
@@ -2120,14 +2124,19 @@ impl Worker {
                             reused_notes.fetch_add(1, Ordering::Relaxed);
                             return Some(Entry { item, note: None });
                         }
-                        let (mtime_ms, size) = match item.listed.filter(|_| !forced) {
-                            Some(l) if known(&item.path) == Some(l) => l,
+                        let old = known(&item.path);
+                        let (mtime_ms, size, online) = match item.listed.filter(|_| !forced) {
+                            Some((m, s, o)) if old == Some((m, s)) => (m, s, o),
+                            Some((_, s, true)) if old == Some((0, s)) => (0, s, true),
                             _ => {
                                 let md = std::fs::metadata(&item.path).ok()?;
-                                (mtime_ms_of(&md), md.len())
+                                let online = crate::tree::online_only(&md);
+                                (mtime_ms_of(&md), md.len(), online)
                             }
                         };
-                        if !forced && known(&item.path) == Some((mtime_ms, size)) {
+                        let stamp = if online { 0 } else { mtime_ms };
+                        if !forced && (old == Some((mtime_ms, size)) || old == Some((stamp, size)))
+                        {
                             reused_notes.fetch_add(1, Ordering::Relaxed);
                             if let Some(p) = progress {
                                 p.maybe_notify();
@@ -2135,14 +2144,21 @@ impl Worker {
                             return Some(Entry { item, note: None });
                         }
                         missed_or_new.store(true, Ordering::Relaxed);
-                        let scan = read_scan(&self.shared, item.kind, &item.path, size, &read_any)?;
+                        let scan = read_scan(
+                            &self.shared,
+                            item.kind,
+                            &item.path,
+                            size,
+                            online,
+                            &read_any,
+                        )?;
                         if let Some(p) = progress {
                             p.maybe_notify();
                         }
                         Some(Entry {
                             item,
                             note: Some(NoteData {
-                                mtime_ms,
+                                mtime_ms: stamp,
                                 size,
                                 scan,
                             }),
@@ -4279,5 +4295,63 @@ mod tests {
             &root.join("other/Diagram.excalidraw.md"),
             &FxHashSet::default()
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_online_only_note_is_listed_but_read_only_once_it_is_local() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("ws");
+        std::fs::create_dir_all(&root).unwrap();
+        let (a, b) = (root.join("a.md"), root.join("b.md"));
+        std::fs::write(&a, "# A\n[[b]] #far\n").unwrap();
+        std::fs::write(&b, "# B\n").unwrap();
+        crate::tree::set_offline(&a, true);
+        let cache = t.path().join("cache.bin");
+        let spawn = || {
+            let ix = Indexer::spawn(vec![root.clone()], Some(cache.clone()), noop());
+            assert!(ix.wait_idle(Duration::from_secs(10)));
+            ix
+        };
+        let links = |ix: &Indexer, p: &Path| {
+            let index = ix.index();
+            let g = index.read();
+            let id = g.by_path(p).expect("listed");
+            assert_eq!(g.resolve("a", None), g.by_path(&a), "a link target by name");
+            g.get(id).unwrap().links.len()
+        };
+        let settle = |ix: &Indexer| assert!(ix.wait_idle(Duration::from_secs(10)));
+
+        let ix = spawn();
+        assert_eq!((ix.read_count(), links(&ix, &a)), (1, 0));
+        ix.rescan();
+        settle(&ix);
+        ix.file_changed(a.clone());
+        settle(&ix);
+        assert_eq!((ix.read_count(), links(&ix, &a)), (1, 0));
+        drop(ix);
+
+        let ix = spawn();
+        assert_eq!((ix.read_count(), links(&ix, &a)), (0, 0), "from the cache");
+        crate::tree::set_offline(&a, false);
+        ix.file_changed(a.clone());
+        settle(&ix);
+        assert_eq!((ix.read_count(), links(&ix, &a)), (1, 1), "downloaded");
+
+        crate::tree::set_offline(&a, true);
+        ix.rescan();
+        settle(&ix);
+        ix.file_changed(a.clone());
+        settle(&ix);
+        assert_eq!((ix.read_count(), links(&ix, &a)), (1, 1), "freed up, kept");
+        drop(ix);
+
+        std::fs::remove_file(&cache).unwrap();
+        let ix = spawn();
+        assert_eq!(links(&ix, &a), 0);
+        drop(ix);
+        crate::tree::set_offline(&a, false);
+        let ix = spawn();
+        assert_eq!((ix.read_count(), links(&ix, &a)), (1, 1), "after a restart");
     }
 }

@@ -47,6 +47,7 @@ instead of a vault:
 - by name, the tree lists "Welcome" before "Welcome 1", whatever the file type
 - deleting with the Delete key, one or several marked rows, moves the keyboard on to the next row that stays
 - folders may overlap: a whole drive or home folder and a folder inside it can both be roots. A file in the inner folder shows under both roots in the file tree (one tab, one search hit, counted once in the status bar); it belongs to the innermost root (paths in quick open and search and exclude patterns are relative to it). Removing either root leaves the other working.
+- online-only files (Windows: OneDrive "Free up space" and other on-demand folders) are listed, found by quick open and linked by name, but are not downloaded in the background: until such a note is opened or downloaded, its title, links, backlinks, tags and headings are unknown, the workspace search leaves it out and says how many were left out, and renaming a file does not update links inside it (the message after the rename says how many such notes there are). A note that was read before it was freed up keeps what was known
 - root folders can be renamed, reordered and added from the tree: the root row's context menu has "Rename..." (also F2, or the key bound to "Rename file...", on a focused root row), "Move up" and "Move down"; dragging a root row above or below another root row moves it there (a line shows where; near the tree's top or bottom edge the tree scrolls; Esc cancels; dropping it on a normal folder does nothing); after a move a notice offers Undo, and the move only re-sorts the index and tree without a rescan. The name is a label in the workspace file only, the folder on disk keeps its name; an empty name goes back to the folder name. The tree, quick open, the new-note folder list, the "Remove folder" menu and the daily-note folder setting show the label; tooltips and "Copy path" keep the full path. "Set as root folder" in the menu of any other folder adds it as a workspace root through the usual add-folder path. A label is dropped with its folder when the folder is removed (Undo of "Remove folder" brings it back).
 
 ### Markdown
@@ -422,6 +423,8 @@ them again. "Save all" and autosave do not. A tab that goes on to another note a
 one, and quitting asks for it. When the file comes back, nothing is asked. A save into a folder that is gone offers
 "Save as...". For the active note the status bar and the palette have
 the way out: "Reload from disk", "Keep my version" and "Save again" (no default keys; bind them in Settings > Keyboard).
+A save replaces the file as a whole. On Windows the new file keeps the hidden attribute, the named data streams (such
+as the "downloaded from the internet" mark) and the access rules set on the file itself.
 An error stays in the status bar until its time is over or you close it; "Show recent messages" (palette
 `view.messages`) lists the last 20 messages with their buttons, for example all notes whose links could not be updated.
 An untitled note is open in one window only. A workspace shown in another window cannot be renamed or deleted. A link or

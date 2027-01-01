@@ -17,6 +17,7 @@ pub struct Plan {
     names: Vec<String>,
     pub notes: Vec<PathBuf>,
     pub linking: usize,
+    pub unread: usize,
 }
 
 fn lower<'a>(s: &str, buf: &'a mut [u8; 64]) -> std::borrow::Cow<'a, str> {
@@ -119,6 +120,7 @@ impl Plan {
         };
         let mut buf = [0u8; 64];
         for n in index.notes().filter(|n| n.kind == FileKind::Markdown) {
+            plan.unread += usize::from(n.mtime_ms == 0);
             let moved_note = plan.moves.contains_key(&n.path);
             let (mut hit, mut any) = (false, false);
             for l in &n.links {

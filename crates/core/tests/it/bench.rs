@@ -218,3 +218,44 @@ fn bench_search_20k_notes() {
         println!("search 20k '{text}' max {max}: {best:.1} ms best of 5 ({n} hits)");
     }
 }
+
+#[test]
+#[ignore]
+fn bench_save() {
+    let t = tempfile::tempdir().unwrap();
+    let plain = t.path().join("plain.md");
+    let stream = t.path().join("stream.md");
+    let text = "word ".repeat(800);
+    std::fs::write(&plain, &text).unwrap();
+    std::fs::write(&stream, &text).unwrap();
+    if cfg!(windows) {
+        let mut s = stream.clone().into_os_string();
+        s.push(":mark");
+        std::fs::write(s, "kept").unwrap();
+    }
+    for (name, p) in [("plain", &plain), ("with a named stream", &stream)] {
+        for (how, save) in [
+            (
+                "flushed",
+                iron_sheets_core::textio::atomic_write as fn(&std::path::Path, &[u8]) -> _,
+            ),
+            (
+                "unflushed",
+                iron_sheets_core::textio::atomic_write_unflushed,
+            ),
+        ] {
+            let mut ms: Vec<f64> = (0..300)
+                .map(|_| {
+                    let t0 = Instant::now();
+                    save(p, text.as_bytes()).unwrap();
+                    t0.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            println!(
+                "save {name} {how}: median {:.3} ms, p90 {:.3} ms",
+                ms[150], ms[270]
+            );
+        }
+    }
+}

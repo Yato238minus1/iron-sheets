@@ -94,6 +94,9 @@ pub fn find_main_in(index: &RwLock<Index>, opened: &Path) -> Option<PathBuf> {
     let mut files: Vec<TypFile> = paths
         .into_iter()
         .filter_map(|(path, root)| {
+            if std::fs::metadata(&path).is_ok_and(|m| crate::tree::online_only(&m)) {
+                return None;
+            }
             let max = crate::index::MAX_NOTE_BYTES;
             let text = crate::textio::load_text_bounded(&path, max).ok()?.text;
             Some(TypFile { path, root, text })
