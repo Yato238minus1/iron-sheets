@@ -1043,7 +1043,11 @@ fn op_for(kind: &str, repo: &RepoSnapshot, path: &Path, payload: &str) -> Option
         "commit" => Some(GitOp::Commit(payload.to_string())),
         "push" => Some(GitOp::Push),
         "discard" => rel()
-            .filter(|r| repo.changes.iter().any(|c| &c.rel == r && c.unstaged()))
+            .filter(|r| {
+                repo.changes
+                    .iter()
+                    .any(|c| c.rel.trim_end_matches('/') == r && c.unstaged())
+            })
             .map(GitOp::Discard),
         "undo_discard" => Some(GitOp::UndoDiscard(
             (!payload.is_empty()).then(|| payload.to_string()),

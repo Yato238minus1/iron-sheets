@@ -1203,6 +1203,81 @@ fn git_discard_of_a_deleted_file_says_it_brings_the_file_back() {
 }
 
 #[test]
+fn git_discard_of_an_untracked_folder_backs_it_up_and_undo_restores_it() {
+    if !has_git() {
+        return;
+    }
+    let fx = Fx::new();
+    let notes = fx.notes();
+    init_repo(&notes);
+    std::fs::write(notes.join(".gitignore"), "*.tmp\n").unwrap();
+    git(&notes, &["add", ".gitignore", "Welcome.md"]);
+    git(&notes, &["commit", "-m", "first"]);
+    std::fs::create_dir_all(notes.join("drafts/sub")).unwrap();
+    std::fs::write(notes.join("drafts/a.md"), "a\n").unwrap();
+    std::fs::write(notes.join("drafts/sub/b.md"), "b\n").unwrap();
+    std::fs::write(notes.join("drafts/keep.tmp"), "ignored\n").unwrap();
+    std::fs::create_dir_all(notes.join("vendor")).unwrap();
+    std::fs::write(notes.join("vendor/v.md"), "v\n").unwrap();
+    std::fs::create_dir_all(notes.join("vendor/inner")).unwrap();
+    init_repo(&notes.join("vendor/inner"));
+    std::fs::write(notes.join("vendor/inner/i.md"), "i\n").unwrap();
+    let mut h = open_changes(&fx, &notes, 2);
+
+    h.get_by_label("Discard drafts/").click();
+    settle(&mut h);
+    shot(&mut h, "git_discard_folder_confirm");
+    assert!(
+        h.query_by_label_contains("Delete the untracked folder drafts?")
+            .is_some()
+    );
+    h.get_by_label("Discard").click();
+    assert!(
+        wait(&mut h, 10, |_| !notes.join("drafts/a.md").exists()
+            && !notes.join("drafts/sub").exists()),
+        "untracked files deleted"
+    );
+    assert!(
+        notes.join("drafts/keep.tmp").is_file(),
+        "ignored files stay"
+    );
+    assert!(wait(&mut h, 30, |h| st(h).notice.is_some()), "toast");
+    let text = st(&mut h).notice.as_ref().map(|n| n.text.clone()).unwrap();
+    let backup = Path::new(text.split("Backup: ").nth(1).unwrap_or_default()).to_path_buf();
+    assert!(
+        backup.join("sub/b.md").is_file() && !backup.starts_with(&notes),
+        "{text}"
+    );
+    st(&mut h).commands.push(Command::Module {
+        id: "git.undo_discard",
+        path: notes.clone(),
+        arg: String::new(),
+    });
+    assert!(
+        wait(&mut h, 10, |_| std::fs::read_to_string(
+            notes.join("drafts/sub/b.md")
+        )
+        .is_ok_and(|t| t == "b\n")
+            && notes.join("drafts/a.md").is_file()),
+        "undo restored every file"
+    );
+    let _ = std::fs::remove_dir_all(backup.ancestors().nth(2).unwrap_or(&backup));
+
+    assert!(wait(&mut h, 10, |h| h
+        .query_by_label("Discard vendor/")
+        .is_some()));
+    h.get_by_label("Discard vendor/").click();
+    settle(&mut h);
+    h.get_by_label("Discard").click();
+    assert!(wait(&mut h, 30, |h| h
+        .query_all_by_label_contains("another Git repository")
+        .next()
+        .is_some()));
+    shot(&mut h, "git_discard_folder_refused");
+    assert!(notes.join("vendor/v.md").is_file() && notes.join("vendor/inner/i.md").is_file());
+}
+
+#[test]
 fn git_file_history_in_a_repo_without_commits_is_empty_not_an_error() {
     if !has_git() {
         return;

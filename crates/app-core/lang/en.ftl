@@ -768,19 +768,22 @@ task = Task
 ## crates/app-core/src/git/backup.rs
 
 could-not-back-up-path-error = could not back up { $path }: { $error }; nothing was discarded
+could-not-delete-path-error = could not delete { $path }: { $error }
 could-not-make-the-backup-folder = could not make the backup folder: { $error }
 could-not-restore-path-error = could not restore { $path }: { $error }
 discarded-path = Discarded { $path }
 discarded-path-backup-backup = Discarded { $path }. Backup: { $backup }
-discarding-a-folder-is-not-supported = Discarding a folder is not supported; use the file tree
 no-discarded-file-to-restore = No discarded file to restore
 not-a-backup-of-this-repository = Not a backup of this repository
 path-changed-since-it-was-discarded = { $path } changed since it was discarded; not overwriting it. The copy is { $backup }
+path-contains-another-git-repository-use = { $path } contains another Git repository; use a terminal
+path-has-files-that-git-tracks = { $path } has files that Git tracks; discard them one by one
 path-is-not-a-path-inside = '{ $path }' is not a path inside the repository
 path-is-not-a-regular-file = { $path } is not a regular file; use a terminal
 path-is-over-50-mb-too = { $path } is over 50 MB, too large to back up; discard it in a terminal
 path-is-reached-through-a-symbolic = { $path } is reached through a symbolic link; use a terminal
 restored-path = Restored { $path }
+that-folder-has-no-files-to = That folder has no files to discard
 
 ## crates/app-core/src/git/lists.rs
 
@@ -2992,7 +2995,9 @@ commit-the-staged-files-ctrl-enter = Commit the staged files (Ctrl+Enter in the 
 commits-as-name = Commits as { $name }
 commits-as-name-email = Commits as { $name } <{ $email }>
 delete-the-untracked-file-name = Delete the untracked file { $name }?
+delete-the-untracked-folder-name-ignored = Delete the untracked folder { $name }? Ignored files inside it stay.
 delete-this-untracked-file-a-copy = Delete this untracked file (a copy is kept)
+delete-this-untracked-folder-a-copy = Delete this untracked folder (a copy is kept)
 discard-changes = Discard changes
 discard-name = Discard { $name }
 discard-the-changes-a-copy-is = Discard the changes (a copy is kept)
