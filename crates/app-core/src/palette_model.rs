@@ -1056,10 +1056,12 @@ impl PaletteModel {
             st.scanning.then_some(st.notes),
         );
         if first {
-            self.create_hint =
-                crate::command::new_link_dir(&state.workspace, state.tabs.active_path())
-                    .map(|(l, _)| fill(tr("in {folder}"), &[("folder", &l)]))
-                    .unwrap_or_default();
+            self.create_hint = crate::command::new_link_dir(
+                &state.workspace,
+                (state.tabs.active_path()).filter(|p| !state.tabs.is_untitled(p)),
+            )
+            .map(|(l, _)| fill(tr("in {folder}"), &[("folder", &l)]))
+            .unwrap_or_default();
         }
         if first
             && self.sel == 0
@@ -1948,6 +1950,7 @@ mod tests {
         m.query_changed();
         settle(&mut m, &state, Some(0));
         m.press_enter(false);
+        (m.rows, m.last) = (Vec::new(), None);
         (m.indexing, m.throttled) = (None, true);
         assert_eq!(m.take_enter(), None, "the list is not rebuilt yet");
         settle(&mut m, &state, None);

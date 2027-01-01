@@ -22,7 +22,7 @@ impl Document {
     }
 
     pub fn find_heading(&self, name: &str) -> Option<usize> {
-        let heads = self
+        let heads: Vec<_> = self
             .blocks
             .iter()
             .enumerate()
@@ -33,8 +33,9 @@ impl Document {
                     Cow::Borrowed(slug.as_str()),
                 )),
                 _ => None,
-            });
-        match_heading(heads, name)
+            })
+            .collect();
+        heading_path(&heads, name)
     }
 
     pub fn find_block(&self, id: &str) -> Option<Range<usize>> {
@@ -127,19 +128,27 @@ pub fn block_line(text: &str, id: &str) -> Option<u32> {
 pub fn heading_index(titles: &[&str], name: &str) -> Option<usize> {
     let name_slug = Anchorizer::new().anchorize(name.trim());
     let mut anchors = Anchorizer::new();
-    let heads = titles.iter().enumerate().map(|(i, title)| {
-        let (text, plain) = rendered(title, &name_slug);
-        (i, text, Cow::Owned(anchors.anchorize(&plain)))
-    });
+    let last_slug = match name.rsplit_once('#') {
+        Some((_, last)) => Anchorizer::new().anchorize(last.trim()),
+        None => String::new(),
+    };
+    let heads: Vec<_> = titles
+        .iter()
+        .enumerate()
+        .map(|(i, title)| {
+            let (text, plain) = rendered(title, &[&name_slug, &last_slug]);
+            (i, text, Cow::Owned(anchors.anchorize(&plain)))
+        })
+        .collect();
     let want = name.trim().to_lowercase();
-    match_heading(heads, name)
+    heading_path(&heads, name)
         .or_else(|| titles.iter().position(|t| t.trim().to_lowercase() == want))
 }
 
-fn rendered<'a>(title: &'a str, name_slug: &str) -> (String, Cow<'a, str>) {
+fn rendered<'a>(title: &'a str, slugs: &[&str]) -> (String, Cow<'a, str>) {
     if changes_slug(title)
         || title.contains(['*', '`', '~', '=', '\\', '^'])
-            && Anchorizer::new().anchorize(title) == name_slug
+            && slugs.contains(&Anchorizer::new().anchorize(title).as_str())
     {
         let src = format!("# {title}");
         let (doc, plains, _) = parse_full(&src, &Pre::new(&src), true);
@@ -162,19 +171,34 @@ fn changes_slug(title: &str) -> bool {
         })
 }
 
-fn match_heading<'a>(
-    heads: impl Iterator<Item = (usize, String, Cow<'a, str>)>,
-    name: &str,
-) -> Option<usize> {
+const HEADING_LEVELS: usize = 6;
+
+type Head<'a> = (usize, String, Cow<'a, str>);
+
+fn heading_path(heads: &[Head<'_>], name: &str) -> Option<usize> {
+    let at = match_heading(heads, name).or_else(|| {
+        let parts = || name.split('#').filter(|p| !p.trim().is_empty());
+        if !(2..=HEADING_LEVELS).contains(&parts().take(HEADING_LEVELS + 1).count()) {
+            return None;
+        }
+        parts().try_fold(None, |above: Option<usize>, part| {
+            let from = above.map_or(0, |a| a + 1);
+            Some(Some(from + match_heading(&heads[from..], part)?))
+        })?
+    })?;
+    Some(heads[at].0)
+}
+
+fn match_heading(heads: &[Head<'_>], name: &str) -> Option<usize> {
     let name = name.trim();
     let lower = name.to_lowercase();
     let name_slug = Anchorizer::new().anchorize(name);
     let mut by_slug = None;
-    for (i, text, slug) in heads {
-        if text.trim().to_lowercase() == lower || slug == lower.as_str() {
+    for (i, (_, text, slug)) in heads.iter().enumerate() {
+        if text.trim().to_lowercase() == lower || *slug == lower.as_str() {
             return Some(i);
         }
-        if by_slug.is_none() && (slug == name_slug.as_str() || slug_base(&slug) == name_slug) {
+        if by_slug.is_none() && (*slug == name_slug.as_str() || slug_base(slug) == name_slug) {
             by_slug = Some(i);
         }
     }
@@ -186,6 +210,107 @@ fn slug_base(slug: &str) -> &str {
         Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
         _ => slug,
     }
+}
+
+fn plain_lines(text: &str) -> impl Iterator<Item = (u32, usize, &str)> {
+    let mut fence: Option<(char, usize)> = None;
+    let mut at = 0;
+    (0u32..)
+        .zip(text.split_inclusive('\n'))
+        .filter_map(move |(n, line)| {
+            let start = at;
+            at += line.len();
+            let body = line.trim_start_matches([' ', '\t', '>']);
+            let mark = body.chars().next().filter(|c| matches!(c, '`' | '~'));
+            let run = mark.map_or(0, |c| body.len() - body.trim_start_matches(c).len());
+            match (fence, mark) {
+                (Some((c, open)), m) => {
+                    if m == Some(c) && run >= open && body[run..].trim().is_empty() {
+                        fence = None;
+                    }
+                    None
+                }
+                (None, Some(c)) if run >= 3 => {
+                    fence = Some((c, run));
+                    None
+                }
+                _ => Some((n, start, line)),
+            }
+        })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoteDef<'a> {
+    pub label: &'a str,
+    pub body: &'a str,
+    pub line: u32,
+}
+
+fn note_def(line: &str) -> Option<(&str, &str)> {
+    let (label, body) = line
+        .trim_start_matches([' ', '\t', '>'])
+        .strip_prefix("[^")?
+        .split_once("]:")?;
+    let named = !label.is_empty() && !label.contains([']', '[', ' ', '\t']);
+    named.then(|| (label, body.trim()))
+}
+
+pub fn footnote_defs(text: &str) -> Vec<NoteDef<'_>> {
+    if memchr::memmem::find(text.as_bytes(), b"[^").is_none() {
+        return Vec::new();
+    }
+    let mut seen = rustc_hash::FxHashSet::default();
+    plain_lines(text)
+        .filter_map(|(line, _, l)| {
+            let (label, body) = note_def(l)?;
+            seen.insert(label.to_lowercase())
+                .then_some(NoteDef { label, body, line })
+        })
+        .collect()
+}
+
+pub fn block_ids(text: &str) -> Vec<(&str, &str)> {
+    if memchr::memchr(b'^', text.as_bytes()).is_none() {
+        return Vec::new();
+    }
+    plain_lines(text)
+        .filter_map(|(_, _, l)| {
+            let l = l.trim();
+            let (before, id) = l.rsplit_once('^')?;
+            let named =
+                !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');
+            (named && (before.is_empty() || before.ends_with([' ', '\t'])))
+                .then(|| (id, before.trim()))
+        })
+        .collect()
+}
+
+pub fn footnote_jump(text: &str, at: usize) -> Option<u32> {
+    let start = crate::edit::line_start(text, at);
+    let line = text[start..].split('\n').next()?;
+    let col = at - start;
+    let open = line
+        .get(..(col + 2).min(line.len()))
+        .unwrap_or(&line[..col]);
+    let open = open.rfind("[^")?;
+    let label = line[open + 2..].split(']').next()?;
+    let close = open + 2 + label.len();
+    if col > close || !line[close..].starts_with(']') || label.contains([' ', '\t', '[']) {
+        return None;
+    }
+    let same = |l: &str| l.to_lowercase() == label.to_lowercase();
+    let defs = footnote_defs(text);
+    let def = defs.iter().find(|d| same(d.label))?;
+    let on_def = line[close..].starts_with("]:") && note_def(line).is_some_and(|(l, _)| same(l));
+    if !on_def {
+        return Some(def.line);
+    }
+    plain_lines(text).find_map(|(n, _, l)| {
+        l.match_indices("[^")
+            .filter_map(|(i, _)| l[i + 2..].split_once(']'))
+            .any(|(name, rest)| same(name) && !(rest.starts_with(':') && note_def(l).is_some()))
+            .then_some(n)
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,6 +377,7 @@ pub enum ContainerKind {
     },
     Footnote {
         label: String,
+        number: Option<u32>,
     },
 }
 

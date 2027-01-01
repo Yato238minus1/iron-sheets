@@ -329,6 +329,7 @@ fn whole_only(text: &str) -> bool {
         || memchr::memchr(b'\r', b).is_some()
         || memchr::memmem::find(b, b"%%").is_some()
         || memchr::memmem::find(b, b"[^").is_some()
+        || memchr::memmem::find(b, b"^[").is_some()
         || has_link_def(b)
 }
 

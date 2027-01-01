@@ -428,6 +428,10 @@ Measured 2026-12-22 (perf profile, shared machine, before / after interleaved, t
 
 Callouts, front matter, emoji and snippets (2026-12-23): `crates/app-core/src/editor/surfaces.rs` finds the context on the caret's line and gives the popup a fixed list, before the index lock is touched. No list is a setting; emoji come from the `emojis` crate comrak already uses. A key at the end of a 5 MB note costs 0.03-0.07 ms in the model (`fixed_list_cost_in_a_5mb_note`, dev profile, half of the calls with the popup open), the tag popup 0.06 ms.
 
+Headings, block ids and footnotes of the note itself (2026-12-31): `[[#`, `[[#^`, `(#` and `[^` take their list from the text in the editor (`surfaces::in_note`), not from the index, so a new or changed note completes too; links to a heading of an open note are looked up in its text as well. Per key in a 5 MB note while such a popup is open: headings 2.1 ms, footnotes 3.3 ms (`fixed_list_cost_in_a_5mb_note`, perf profile); nothing otherwise. Headings of other notes come from the index; their block ids are not offered, nor are headings after a second `#`.
+
+Footnotes in the preview (2026-12-31): a definition carries the number of its references (`ContainerKind::Footnote`), `None` when nothing refers to it or an earlier definition has the same name. `^[inline]` footnotes are blocks after the last line of the note.
+
 Typst preview, files on disk (2026-12-23): the compile worker keeps time and size of every file a document read (included
 files, images, data). When the folder watcher reports a change, a thread compares them once and the preview compiles again
 only if one differs; without a watcher report nothing runs.

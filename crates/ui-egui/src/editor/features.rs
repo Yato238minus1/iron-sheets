@@ -172,6 +172,7 @@ pub enum Link {
         heading: Option<String>,
     },
     Url(String),
+    Line(u32),
 }
 
 fn line_at(text: &str, at: usize) -> Option<(&str, usize)> {
@@ -228,6 +229,9 @@ pub fn link_at(text: &str, at: usize) -> Option<Link> {
 }
 
 pub fn md_link_at(text: &str, at: usize) -> Option<Link> {
+    if let Some(line) = iron_sheets_md::model::footnote_jump(text, at) {
+        return Some(Link::Line(line));
+    }
     let (line, col) = line_at(text, at)?;
     let Some(label) = label_at(line, col) else {
         return dest_at(line, col).or_else(|| reference(text, &line[shortcut_at(line, col)?]));
@@ -372,14 +376,13 @@ fn any_link_at(state: &AppState, doc: &Doc, byte: usize) -> Option<Link> {
 fn follow(link: Link, path: PathBuf, new_tab: bool) -> Command {
     match link {
         Link::Url(u) => Command::OpenUrl(u),
+        Link::Line(line) => Command::OpenPath {
+            path,
+            new_tab: false,
+            line: Some(line),
+        },
         Link::Wiki { note, heading } => Command::OpenLink {
-            note: if note.is_empty() {
-                path.file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            } else {
-                note
-            },
+            note,
             heading,
             from: Some(path),
             new_tab,

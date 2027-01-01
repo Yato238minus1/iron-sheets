@@ -369,21 +369,17 @@ pub fn show(
     if let (Some(new_tab), Some(link)) = (p.open, link) {
         state.commands.push(match link {
             Link::Url(u) => Command::OpenUrl(u),
-            Link::Wiki { note, heading } => {
-                let note = if note.is_empty() {
-                    path.file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                } else {
-                    note
-                };
-                Command::OpenLink {
-                    note,
-                    heading,
-                    from: Some(path),
-                    new_tab,
-                }
-            }
+            Link::Line(line) => Command::OpenPath {
+                path,
+                new_tab: false,
+                line: Some(line),
+            },
+            Link::Wiki { note, heading } => Command::OpenLink {
+                note,
+                heading,
+                from: Some(path),
+                new_tab,
+            },
         });
     }
     if acted {

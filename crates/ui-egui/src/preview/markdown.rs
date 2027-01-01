@@ -1346,11 +1346,8 @@ fn scroll_heading(pc: &mut Pc, name: &str) {
         }
     }
     let p = pc.note().to_path_buf();
-    let note = p
-        .file_stem()
-        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     pc.cmds.push(Command::OpenLink {
-        note,
+        note: String::new(),
         heading: Some(name),
         from: Some(p),
         new_tab: false,
@@ -1421,6 +1418,18 @@ fn url_command(note: &Path, u: &str, new_tab: bool) -> Option<Command> {
     })
 }
 
+fn show_block(pc: &mut Pc, i: usize, new_tab: bool) {
+    if pc.embed.is_some() {
+        pc.cmds.push(Command::OpenPath {
+            path: pc.note().to_path_buf(),
+            new_tab,
+            line: Some(pc.doc.blocks[i].lines.start),
+        });
+    } else {
+        *pc.scroll_to = Some((pc.tops[i] - 8.0).max(0.0));
+    }
+}
+
 fn click_link(pc: &mut Pc, l: &LinkSpan, new_tab: bool) {
     if let LinkAction::Remote { url, look } = &l.action {
         let asked = look.clicked(url, pc.note());
@@ -1445,22 +1454,14 @@ fn click_link(pc: &mut Pc, l: &LinkSpan, new_tab: bool) {
                 });
             }
         }
-        LinkTarget::Footnote(_) if pc.embed.is_some() => {
-            let path = pc.note().to_path_buf();
-            pc.cmds.push(Command::OpenPath {
-                path,
-                new_tab,
-                line: None,
-            });
-        }
         LinkTarget::Footnote(label) => {
             let i = pc.doc.blocks.iter().position(|b| {
-                b.containers
-                    .iter()
-                    .any(|c| matches!(&c.kind, ContainerKind::Footnote { label: l } if l == label))
+                b.containers.iter().any(
+                    |c| matches!(&c.kind, ContainerKind::Footnote { label: l, .. } if l == label),
+                )
             });
             if let Some(i) = i {
-                *pc.scroll_to = Some((pc.tops[i] - 8.0).max(0.0));
+                show_block(pc, i, new_tab);
             }
         }
         LinkTarget::Tag(t) => pc.cmds.push(Command::GlobalSearch {
@@ -2578,15 +2579,10 @@ fn paint_containers(
                 }
                 list_depth += 1;
             }
-            ContainerKind::Footnote { label } => {
+            ContainerKind::Footnote { label, number } => {
                 if c.first {
-                    ui.painter().text(
-                        pos2(lx, yc),
-                        Align2::LEFT_CENTER,
-                        format!("{label}."),
-                        egui::FontId::new(st.body_size * 0.85, crate::theme::families().preview),
-                        st.link,
-                    );
+                    let r = Rect::from_min_max(pos2(lx, ytop), pos2(lx + ind - 4.0 * e, bottom));
+                    paint_note_number(ui, pc, r, yc, (i, k), (label, *number));
                 }
             }
         }
@@ -2622,6 +2618,50 @@ fn paint_bullet(ui: &egui::Ui, c: Pos2, m: f32, bullet: u8, filled: bool, color:
         }
         _ => {
             p.circle_stroke(c, 2.5 * m, stroke);
+        }
+    }
+}
+
+fn paint_note_number(
+    ui: &mut egui::Ui,
+    pc: &mut Pc,
+    room: Rect,
+    yc: f32,
+    at: (usize, usize),
+    (label, number): (&str, Option<u32>),
+) {
+    let st = pc.style;
+    let color = number.map_or(st.text, |_| st.link);
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        number.map_or_else(|| label.to_string(), |n| format!("{n}.")),
+        egui::FontId::new(st.body_size * 0.85, crate::theme::families().preview),
+        color,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room.width());
+    let g = ui.painter().layout_job(job);
+    let r = Rect::from_min_size(pos2(room.left(), yc - g.size().y / 2.0), g.size());
+    pc.hits.push((r, format!("note-number:{}", g.text())));
+    ui.painter().galley(r.min, g, color);
+    let id = ui.scope_id().with(("md-note", pc.tab_id, at));
+    if number.is_none() {
+        ui.interact(r, id, Sense::hover())
+            .on_hover_text(fill(tr("Footnote {name}"), &[("name", label)]));
+        return;
+    }
+    let rs = ui.interact(r, id, Sense::click());
+    rs.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, tr("Back to the text")));
+    crate::theme::focus_ring(ui, r.expand(2.0), &rs);
+    let rs = rs
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(tr("Back to the text"));
+    if rs.clicked() {
+        let used = pc.doc.blocks.iter().position(|b| {
+            embed::any_inlines(b, |t| {
+                (t.links.iter()).any(|l| matches!(&l.target, LinkTarget::Footnote(n) if n == label))
+            })
+        });
+        if let Some(i) = used {
+            show_block(pc, i, false);
         }
     }
 }

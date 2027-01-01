@@ -256,6 +256,21 @@ pub fn headings(text: &str) -> Vec<usize> {
     out
 }
 
+pub fn titles(text: &str) -> Vec<iron_sheets_core::links::Heading> {
+    let mut out = Vec::new();
+    scan(text, 0, text.len(), |at, _, body| {
+        let own = &text[at..body.min(text.len())];
+        out.extend(
+            iron_sheets_core::links::scan_markdown(own)
+                .headings
+                .into_iter()
+                .take(1),
+        );
+        true
+    });
+    out
+}
+
 pub fn section(text: &str, head: usize) -> Option<Range<usize>> {
     if head > text.len() || (head > 0 && text.as_bytes()[head - 1] != b'\n') {
         return None;

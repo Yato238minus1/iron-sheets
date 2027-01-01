@@ -1602,6 +1602,7 @@ listing-files = Dateien werden aufgelistet …
 
 ## crates/ui-egui/src/git_dialogs.rs
 
+back-to-the-text = Zurück zur Textstelle
 back-to-the-list = Zurück zur Liste
 branch = Branch
 cancel-rename = Umbenennen abbrechen

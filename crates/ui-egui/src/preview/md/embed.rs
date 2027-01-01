@@ -218,7 +218,7 @@ fn any_file_link(b: &Block) -> bool {
     any_inlines(b, |i| i.links.iter().any(file))
 }
 
-fn any_inlines(b: &Block, inl: impl Fn(&Inlines) -> bool) -> bool {
+pub(crate) fn any_inlines(b: &Block, inl: impl Fn(&Inlines) -> bool) -> bool {
     match &b.kind {
         BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => inl(i),
         BlockKind::Table { header, rows, .. } => {
