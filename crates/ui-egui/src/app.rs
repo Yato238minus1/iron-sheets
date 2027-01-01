@@ -181,7 +181,7 @@ impl egui::Plugin for HeldKeys {
     }
 
     fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
-        let focus = ui.memory(|m| m.focused());
+        let focus = ui.memory(egui::Memory::focused);
         ui.input_mut(|i| {
             i.events.retain(|e| match e {
                 egui::Event::Key {
