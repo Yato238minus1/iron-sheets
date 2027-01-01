@@ -196,7 +196,7 @@ Without it: no window on Linux without one
 
 the screen-reader tree (AccessKit, drops the zbus stack on Linux)
 
-Status bar messages and toasts are live regions (errors assertive, the rest polite; progress text is not). Every text link in view in the Markdown preview is a focusable `Link` node, one per link also when it wraps: Tab order is reading order (the header links of a stuck table come after its rows), Enter or a screen reader click follows it, the mouse path is unchanged. Task boxes are `CheckBox` nodes named with the item text.
+Status bar messages and toasts are live regions (errors assertive, the rest polite; progress text is not). Every text link in view in the Markdown preview is a focusable `Link` node, one per link also when it wraps: Tab order is reading order (the header links of a stuck table come after its rows), Enter or a screen reader click follows it, the mouse path is unchanged. Task boxes are `CheckBox` nodes named with the item text. Cost of the links on an idle preview frame with 130 links in view (perf profile, Windows, with and without in turn in one run, median of 1000 frames, three runs with other builds running): 0.20 / 0.21 / 0.40 -> 0.23 / 0.24 / 0.45 ms, with a screen reader 0.23 / 0.24 / 0.23 -> 0.30 / 0.44 / 0.30 ms.
 
 Without it: widgets still carry names, but no assistive technology sees them
 
