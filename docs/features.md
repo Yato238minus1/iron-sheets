@@ -196,6 +196,8 @@ Without it: no window on Linux without one
 
 the screen-reader tree (AccessKit, drops the zbus stack on Linux)
 
+Status bar messages and toasts are live regions (errors assertive, the rest polite; progress text is not). Every text link in view in the Markdown preview is a focusable `Link` node, one per link also when it wraps: Tab order is reading order (the header links of a stuck table come after its rows), Enter or a screen reader click follows it, the mouse path is unchanged. Task boxes are `CheckBox` nodes named with the item text.
+
 Without it: widgets still carry names, but no assistive technology sees them
 
 ### `image-extra`

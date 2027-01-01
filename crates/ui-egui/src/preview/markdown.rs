@@ -1712,6 +1712,7 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
         ctx.set_cursor_icon(CursorIcon::Text);
     }
     let Some(resp) = resp else { return };
+    focus_links(ui, pc, pos, tb, id);
     for l in &tb.links {
         if let LinkAction::Remote { url, look } = &l.action {
             let auto = look.auto_load(url, pc.note());
@@ -1755,6 +1756,60 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
                     click_link(pc, l, middle || m.command);
                 }
             }
+        }
+    }
+}
+
+fn focus_links(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id) {
+    let mut links = tb.links.iter().peekable();
+    while let Some(l) = links.next() {
+        let target = match &l.action {
+            LinkAction::Tip | LinkAction::Target(LinkTarget::Abbr) => continue,
+            LinkAction::Target(t) => Some(t),
+            LinkAction::Remote { .. } => None,
+        };
+        let mut chars = l.chars.clone();
+        while let Some(next) = links.next_if(|n| {
+            n.chars.start == chars.end
+                && matches!(&n.action, LinkAction::Target(t) if Some(t) == target)
+        }) {
+            chars.end = next.chars.end;
+        }
+        let rows =
+            || select::sel_rects(&tb.galley, &chars).map(|(_, r)| r.translate(pos.to_vec2()));
+        if !rows()
+            .any(|r| ui.is_rect_visible(r) && !pc.sticky.is_some_and(|s| s.contains(r.center())))
+        {
+            continue;
+        }
+        let area = rows().fold(Rect::NOTHING, Rect::union);
+        let rs = ui.interact(
+            area,
+            id.with(("link", chars.start)),
+            Sense::focusable_noninteractive(),
+        );
+        rs.widget_info(|| {
+            let text = tb.galley.text().chars().skip(chars.start);
+            let text: String = text.take(chars.len()).collect();
+            let name = match text.trim() {
+                "" => &l.tip,
+                t => t,
+            };
+            egui::WidgetInfo::labeled(egui::Role::Link, true, name)
+        });
+        let click = egui::accesskit::Action::Click;
+        ui.ctx()
+            .accesskit_node_builder(rs.id, |b| b.add_action(click));
+        if rs.has_focus() {
+            for r in rows() {
+                crate::theme::focus_ring(ui, r.expand(2.0), &rs);
+            }
+        }
+        let m = ui.input(|i| i.modifiers);
+        let entered =
+            rs.has_focus() && !m.alt && !m.shift && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if entered || ui.input(|i| i.has_accesskit_action_request(rs.id, click)) {
+            click_link(pc, l, m.command);
         }
     }
 }
