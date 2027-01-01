@@ -563,6 +563,10 @@ pub fn error_text(e: &str) -> String {
         ("binary file, not opened", _) => tr("binary file, not opened"),
         ("file is too large to open", _) => tr("file is too large to open"),
         ("read-only file", _) => tr("read-only file"),
+        ("it changed while it was copied", _) => tr("it changed while it was copied"),
+        ("a link to another place cannot change the drive", _) => {
+            tr("a link to another place cannot change the drive")
+        }
         (_, Some(2)) => tr("it does not exist (any more)"),
         (_, Some(3)) if cfg!(windows) => tr("it does not exist (any more)"),
         (_, Some(5)) if cfg!(windows) => tr("no permission"),

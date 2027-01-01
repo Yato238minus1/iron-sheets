@@ -36,8 +36,16 @@ pub enum Done {
     Planned(u64, Pending, Option<bool>, bool),
     PlannedMany(u64, Group, Plan),
     Cleared(u64, Pending, bool, bool, std::io::Result<()>),
+    Crossed(u64, Crossed, Option<(Pending, bool, bool)>),
+    Left(PathBuf, std::io::Result<()>),
     Rewritten(u64, Report),
     Details(PathBuf, PathBuf, String),
+}
+
+pub struct Crossed {
+    from: PathBuf,
+    to: PathBuf,
+    copy: std::io::Result<ops::CopyForMove>,
 }
 
 pub struct Report {
@@ -342,6 +350,10 @@ fn move_some(state: &mut CoreMut<'_>) {
     let Some(mut run) = state.copies.group.take() else {
         return;
     };
+    if state.copies.crossing.is_some() {
+        state.copies.group = Some(run);
+        return;
+    }
     let start = Instant::now();
     let here = run.runtime == *state.runtime_gen;
     while let Some((from, to)) = run.left.as_slice().first().cloned() {
@@ -353,6 +365,13 @@ fn move_some(state: &mut CoreMut<'_>) {
         if !here || name_taken(state, &from, &to, Some(run.update), run.dnd) {
             run.plan.stays(&from);
         } else if let Err(e) = rename_file(state, &from, &to, false) {
+            if e.kind() == std::io::ErrorKind::CrossesDevices {
+                cross(state, &from, &to, None);
+                let rest = std::iter::once((from, to)).chain(run.left);
+                run.left = rest.collect::<Vec<_>>().into_iter();
+                state.copies.group = Some(run);
+                return;
+            }
             run.plan.stays(&from);
             cannot_move(state, from, &e);
         } else {
@@ -641,6 +660,18 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
     }
     let replaced = matches!(over, Over::Replaced(_));
     if let Err(e) = rename_file(state, &from, &to, replaced) {
+        if e.kind() == std::io::ErrorKind::CrossesDevices {
+            let (a, b) = (from.clone(), to.clone());
+            let p = Pending {
+                from,
+                to,
+                plan,
+                incomplete,
+                over,
+                kept,
+            };
+            return cross(state, &a, &b, Some((p, update, dnd)));
+        }
         if replaced {
             state.commands.push(Command::RestoreFromTrash(vec![to]));
         }
@@ -701,7 +732,61 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
     update_links(state, plan, update, done);
 }
 
-fn rename_file(state: &CoreMut<'_>, from: &Path, to: &Path, replaced: bool) -> std::io::Result<()> {
+fn cross(state: &mut CoreMut<'_>, from: &Path, to: &Path, single: Option<(Pending, bool, bool)>) {
+    state.copies.crossed = None;
+    state.copies.crossing = Some(moving(from));
+    state.copies.moving += 1;
+    let (tx, waker, runtime) = (
+        state.relink_tx.clone(),
+        state.waker.clone(),
+        *state.runtime_gen,
+    );
+    let (from, to) = (from.to_path_buf(), to.to_path_buf());
+    std::thread::spawn(move || {
+        let copy = catch_unwind(AssertUnwindSafe(|| ops::CopyForMove::new(&from, &to)))
+            .unwrap_or_else(|_| Err(std::io::Error::other(tr("internal error"))));
+        let _ = tx.send(Done::Crossed(runtime, Crossed { from, to, copy }, single));
+        waker.wake();
+    });
+}
+
+fn leave_original(state: &mut CoreMut<'_>, from: &Path) {
+    state.copies.moving += 1;
+    let (tx, waker, from) = (
+        state.relink_tx.clone(),
+        state.waker.clone(),
+        from.to_path_buf(),
+    );
+    std::thread::spawn(move || {
+        let res = catch_unwind(|| ops::trash(&from))
+            .unwrap_or_else(|_| Err(std::io::Error::other(tr("internal error"))));
+        let _ = tx.send(Done::Left(from, res));
+        waker.wake();
+    });
+}
+
+fn change_place(state: &mut CoreMut<'_>, from: &Path, to: &Path) -> std::io::Result<()> {
+    let ours = |c: &mut Crossed| c.from == from && c.to == to;
+    if let Some(c) = state.copies.crossed.take_if(ours) {
+        c.copy?.take_place()?;
+        leave_original(state, from);
+        return Ok(());
+    }
+    #[cfg(test)]
+    if let Some(d) = &state.copies.other_drive
+        && from.starts_with(d) != to.starts_with(d)
+    {
+        return Err(std::io::ErrorKind::CrossesDevices.into());
+    }
+    ops::rename(from, to)
+}
+
+fn rename_file(
+    state: &mut CoreMut<'_>,
+    from: &Path,
+    to: &Path,
+    replaced: bool,
+) -> std::io::Result<()> {
     let part = |t: &PathBuf| from.starts_with(t) || to.starts_with(t) || t.starts_with(from);
     if state.copies.trashing.iter().any(part) {
         let text = tr("a delete is still running there, try again");
@@ -719,14 +804,17 @@ fn rename_file(state: &CoreMut<'_>, from: &Path, to: &Path, replaced: bool) -> s
             &[("name", &name)],
         )));
     }
-    ops::rename(from, to)
+    change_place(state, from, to)
 }
 
 fn cannot_move(state: &mut CoreMut<'_>, from: PathBuf, error: &std::io::Error) {
     state.status.error_with(
         fill(
             tr("Cannot move {name}: {error}"),
-            &[("name", &name_of(&from)), ("error", &error.to_string())],
+            &[
+                ("name", &name_of(&from)),
+                ("error", &crate::command::error_text(&error.to_string())),
+            ],
         ),
         crate::tr_noop!("Reveal in file manager"),
         Command::RevealInFileManager(from),
@@ -948,7 +1036,11 @@ pub(crate) fn poll_inner(state: &mut CoreMut<'_>) {
     while let Ok(done) = state.relink_rx.try_recv() {
         if matches!(
             done,
-            Done::Planned(..) | Done::PlannedMany(..) | Done::Cleared(..)
+            Done::Planned(..)
+                | Done::PlannedMany(..)
+                | Done::Cleared(..)
+                | Done::Crossed(..)
+                | Done::Left(..)
         ) {
             state.copies.moving = state.copies.moving.saturating_sub(1);
         }
@@ -979,6 +1071,44 @@ pub(crate) fn poll_inner(state: &mut CoreMut<'_>) {
                 let event = crate::change_history::FileEvent::Trashed(p.to.clone());
                 crate::change_history::record(state, event);
                 planned(state, p, Some(update), dnd);
+                continue;
+            }
+            Done::Crossed(runtime, crossed, single) => {
+                state.copies.crossing = None;
+                let here = runtime == *state.runtime_gen;
+                state.copies.crossed = here.then_some(crossed);
+                match single {
+                    Some((p, update, dnd)) if here => planned(state, p, Some(update), dnd),
+                    Some((p, ..)) => {
+                        if matches!(p.over, Over::Replaced(_)) {
+                            state.commands.push(Command::RestoreFromTrash(vec![p.to]));
+                        }
+                        let text = tr("Not moved: the workspace changed meanwhile");
+                        state.status.error(text);
+                    }
+                    None => move_some(state),
+                }
+                continue;
+            }
+            Done::Left(from, res) => {
+                if let Some(dir) = from.parent() {
+                    state.tree.invalidate(dir);
+                }
+                state.indexer.file_changed(from.clone());
+                state.modules.on_save(&from);
+                if let Err(e) = res {
+                    state.status.error_with(
+                        fill(
+                            tr("{name} is moved, but the original is still there: {error}"),
+                            &[
+                                ("name", &name_of(&from)),
+                                ("error", &crate::command::error_text(&e.to_string())),
+                            ],
+                        ),
+                        crate::tr_noop!("Reveal in file manager"),
+                        Command::RevealInFileManager(from),
+                    );
+                }
                 continue;
             }
             Done::Planned(..) if another_dialog(state) => {
