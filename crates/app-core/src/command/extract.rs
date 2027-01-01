@@ -188,7 +188,13 @@ pub(super) fn extract(state: &mut CoreMut<'_>, dir: PathBuf, source: Source, nam
     }
     let stem = note_name(name).to_string();
     spawn(state, move || {
-        let made = ops::create_note(&dir, &stem, "md", &source.text);
+        let made = ops::create_note(&dir, &stem, "md", &source.text).and_then(|p| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&p)?
+                .sync_all()?;
+            Ok(p)
+        });
         Done::Extracted(source, dir.join(format!("{stem}.md")), made)
     });
 }

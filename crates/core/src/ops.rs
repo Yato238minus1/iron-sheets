@@ -23,14 +23,7 @@ pub fn create_note(dir: &Path, stem: &str, ext: &str, contents: &str) -> io::Res
             .open(&p)
         {
             Ok(mut f) => {
-                let written = f.write_all(contents.as_bytes()).and_then(|()| {
-                    if contents.is_empty() {
-                        Ok(())
-                    } else {
-                        f.sync_all()
-                    }
-                });
-                if let Err(e) = written {
+                if let Err(e) = f.write_all(contents.as_bytes()) {
                     drop(f);
                     let _ = std::fs::remove_file(&p);
                     return Err(e);
