@@ -73,6 +73,7 @@ pub(crate) fn show_beside_caret(
 
 struct Cached {
     key: (u64, u32, u64, u8),
+    text_key: u64,
     lines: paragraphs::LineCache,
     ver: Option<(u64, u64, usize, u32, u64, u8, usize)>,
     big: Option<WindowHighlighter>,
@@ -89,6 +90,7 @@ struct Cached {
 fn empty_entry() -> Cached {
     Cached {
         key: (0, 0, u64::MAX, 0),
+        text_key: 0,
         lines: Default::default(),
         ver: None,
         big: None,
@@ -478,6 +480,7 @@ fn relayout(
     code: Option<&crate::preview::markdown::codehl::SyntectHighlighter>,
     decos: Option<highlight::Decos>,
     hint: Option<EditHint>,
+    same_text: bool,
 ) -> Option<f32> {
     let path = if highlight::is_big(text.len()) {
         if highlight::big_highlighted(kind) {
@@ -489,10 +492,12 @@ fn relayout(
         3
     };
     let code = code.filter(|_| path != 1);
-    let text_key = hint.map_or_else(
-        || hash_str(text),
-        |h| h.version.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
-    );
+    let text_key = match hint {
+        Some(h) => h.version.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+        None if same_text => entry.text_key,
+        None => hash_str(text),
+    };
+    entry.text_key = text_key;
     let key = (
         text_key
             ^ (highlight::limit() as u64).rotate_left(40)
@@ -966,6 +971,35 @@ mod boundary_tests {
             src.pending(),
             "pending code colours must reach the paragraph cache"
         );
+    }
+
+    #[test]
+    fn a_changed_highlight_does_not_lay_out_an_unchanged_note_again() {
+        let style = EditorStyle::from_model(&iron_sheets_app_core::theme_model::editor_colors(
+            false, 14.0,
+        ));
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let mut entry = empty_entry();
+            let mut lay = |text: &str, hint, same_text| {
+                let (kind, view) = (FileKind::Markdown, paragraphs::View::all());
+                relayout(
+                    &mut entry, ui, text, 300.0, kind, &style, 1, &view, None, None, hint,
+                    same_text,
+                )
+                .is_some()
+            };
+            assert!(lay("one\ntwo\n", None, false));
+            let typed = EditHint {
+                prefix: 3,
+                suffix: 5,
+                version: 7,
+            };
+            assert!(lay("onex\ntwo\n", Some(typed), false));
+            assert!(!lay("onex\ntwo\n", None, true), "only colours changed");
+            assert!(lay("other\n", None, false));
+        });
+        out.textures_delta.clear();
     }
 
     #[test]
