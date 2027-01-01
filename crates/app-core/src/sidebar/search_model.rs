@@ -74,6 +74,7 @@ pub struct SearchModel {
     after_scan: bool,
     again: bool,
     seen: Option<Seen>,
+    searched: SearchQuery,
     changed: Option<(Seen, Instant)>,
     pending_handle: Option<(IndexHandle, Arc<dyn Fn() + Send + Sync>)>,
     pending_open: OpenTexts,
@@ -161,10 +162,30 @@ impl SearchModel {
         self.start_parts(&state.waker, &state.indexer, &state.docs);
     }
 
+    fn files_to_narrow(&self, seen: Option<Seen>) -> Option<Arc<[PathBuf]>> {
+        let (old, new) = (&self.searched, self.search_query());
+        let plain = |q: &SearchQuery| !q.regex && !q.whole_word;
+        let narrower = plain(old)
+            && plain(&new)
+            && old.case_sensitive == new.case_sensitive
+            && !old.text.is_empty()
+            && new.text.contains(&old.text);
+        let complete = self.finished
+            && !self.after_scan
+            && self.error.is_none()
+            && self.total < self.limit()
+            && seen.is_some()
+            && self.seen == seen;
+        (narrower && complete).then(|| self.groups.iter().map(|g| g.path.to_path_buf()).collect())
+    }
+
     fn start_parts(&mut self, waker: &Arc<dyn Waker>, indexer: &Indexer, docs: &DocStore) {
         let w = waker.clone();
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || w.wake());
-        self.seen = seen_now(indexer, docs);
+        let seen = seen_now(indexer, docs);
+        let typed = self.pending_since.is_some();
+        let narrowed = self.files_to_narrow(seen).filter(|_| typed);
+        self.seen = seen;
         let ix_arc = indexer.index();
         let scanning = indexer.status().scanning;
         let open: OpenTexts = docs
@@ -172,7 +193,9 @@ impl SearchModel {
             .filter(|d| d.is_dirty())
             .map(|d| (d.path.clone(), d.shared_text()))
             .collect();
-        if let Some(ix) = ix_arc.try_read() {
+        if let Some(paths) = narrowed.filter(|_| !scanning) {
+            self.start_with(paths, open, notify);
+        } else if let Some(ix) = ix_arc.try_read() {
             let paths = ix.searchable_paths();
             drop(ix);
             if (paths.is_empty() || indexer.partial()) && scanning {
@@ -218,10 +241,11 @@ impl SearchModel {
         if self.query.is_empty() {
             return;
         }
+        self.searched = self.search_query();
         self.job = Some(SearchJob::start(
             paths,
             open,
-            self.search_query(),
+            self.searched.clone(),
             self.limit(),
             notify,
         ));
@@ -626,6 +650,110 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert!(m.open_row(99, false).is_none());
+    }
+
+    #[test]
+    fn typing_on_searches_only_the_files_that_had_hits() {
+        let d = vault();
+        let done = || {
+            let mut m = SearchModel {
+                query: "alp".into(),
+                ..Default::default()
+            };
+            run(&mut m, &d);
+            m.seen = Some((1, 1));
+            m.query = "alpha o".into();
+            m
+        };
+        let now = Some((1, 1));
+        let files = done().files_to_narrow(now).expect("narrowed");
+        assert_eq!(files.len(), 2, "none.md is left out");
+        let full = |what: &str, change: fn(&mut SearchModel)| {
+            let mut m = done();
+            change(&mut m);
+            assert!(m.files_to_narrow(now).is_none(), "{what}");
+        };
+        full("another text", |m| m.query = "beta".into());
+        full("a shorter text", |m| m.query = "al".into());
+        full("a pattern", |m| m.regex = true);
+        full("after a pattern", |m| m.searched.regex = true);
+        full("whole words", |m| m.whole_word = true);
+        full("after whole words", |m| m.searched.whole_word = true);
+        full("case", |m| m.case_sensitive = true);
+        full("not finished", |m| m.finished = false);
+        full("not all hits", |m| m.max_hits = Some(m.total));
+        full("a scan ran", |m| m.after_scan = true);
+        full("failed", |m| m.error = Some("x".into()));
+        full("a file changed", |m| m.seen = Some((2, 1)));
+        full("a note was typed in", |m| m.seen = Some((1, 2)));
+        assert!(done().files_to_narrow(None).is_none(), "index is busy");
+    }
+
+    #[test]
+    fn typing_on_finds_the_same_as_a_new_search() {
+        let (_d, state) = crate::test_support::state_with(&[
+            ("a.md", "Note ONE\nnote two"),
+            ("b.md", "a noTe one"),
+            ("c.md", "one only"),
+        ]);
+        let search = |m: &mut SearchModel, q: &str| {
+            m.query = q.into();
+            let t = Instant::now();
+            m.query_edited(t);
+            m.schedule(&state, false, t + DEBOUNCE);
+            while !m.status_finished() {
+                m.poll(&state.workspace.roots);
+                std::thread::sleep(Duration::from_millis(1));
+                assert!(t.elapsed() < Duration::from_secs(20));
+            }
+            let hits = m.groups.iter().map(|g| (g.name.clone(), g.hits.len()));
+            hits.collect::<Vec<_>>()
+        };
+        let mut typed = SearchModel::default();
+        assert_eq!(search(&mut typed, "note").len(), 2);
+        let narrowed = search(&mut typed, "note one");
+        assert_eq!(narrowed, search(&mut SearchModel::default(), "note one"));
+        assert_eq!(narrowed.len(), 2);
+        assert_eq!(search(&mut typed, "one").len(), 3, "less text: all files");
+    }
+
+    #[test]
+    #[ignore = "perf measurement"]
+    fn typing_on_in_5000_notes() {
+        let body = "Some words of an ordinary note about topics.\n".repeat(40);
+        let files: Vec<_> = (0..5000)
+            .map(|i| {
+                let found = if i % 100 == 0 { "a needle here\n" } else { "" };
+                (format!("d{:02}/S{i}.md", i % 50), format!("{body}{found}"))
+            })
+            .collect();
+        let files: Vec<_> = files.iter().map(|(a, b)| (&**a, &**b)).collect();
+        let (_d, state) = crate::test_support::state_with(&files);
+        let step = |m: &mut SearchModel, q: &str| {
+            let t = Instant::now();
+            m.query = q.into();
+            m.query_edited(t);
+            m.schedule(&state, false, t + DEBOUNCE);
+            while !m.status_finished() {
+                m.poll(&state.workspace.roots);
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            t.elapsed().as_secs_f64() * 1e3
+        };
+        let mut best = [f64::MAX; 3];
+        for _ in 0..10 {
+            let mut m = SearchModel::default();
+            let first = step(&mut m, "needle");
+            let on = step(&mut m, "needle h");
+            let new = step(&mut SearchModel::default(), "needle h");
+            for (b, t) in best.iter_mut().zip([first, on, new]) {
+                *b = b.min(t);
+            }
+        }
+        println!(
+            "PERF search 5000 notes ms: first {:.1}, typed on {:.1}, same text from scratch {:.1}",
+            best[0], best[1], best[2]
+        );
     }
 
     #[test]
