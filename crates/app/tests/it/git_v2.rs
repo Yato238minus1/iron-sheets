@@ -143,11 +143,13 @@ fn git_init_failure_shows_git_line_and_keeps_the_button() {
         }),
         "init failed"
     );
-    wait_background_idle(&mut h);
     assert!(
-        h.query_by_label("Initialize repository in notes").is_some(),
+        wait(&mut h, 30, |h| {
+            h.query_by_label("Initialize repository in notes").is_some()
+        }),
         "retry stays possible"
     );
+    settle(&mut h);
     shot(&mut h, "git_panel_init_failed");
 }
 

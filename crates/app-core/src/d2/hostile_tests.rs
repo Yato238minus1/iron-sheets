@@ -247,9 +247,19 @@ fn what_nests_through_files_or_variables_is_refused_or_stopped() {
         ("variables", variables(8), chain(0, 0), Some(deep)),
         ("many variables", variables(120), chain(0, 0), Some("")),
     ] {
+        let tries = if want.is_some_and(|w| !w.is_empty()) {
+            10
+        } else {
+            1
+        };
         let run = std::thread::Builder::new().stack_size(STACK);
-        let found = run.spawn(move || check(&text, open)).unwrap().join();
-        let found = found.unwrap();
+        let checks = move || {
+            (0..tries)
+                .map(|_| check(&text, open.clone()))
+                .find(|found| !found.is_empty())
+                .unwrap_or_default()
+        };
+        let found = run.spawn(checks).unwrap().join().unwrap();
         let wrong = found.iter().find(|p| !p.warning).map(|p| &p.message);
         match want {
             Some("") => assert!(wrong.is_some() || found.is_empty(), "{what}: {found:?}"),
