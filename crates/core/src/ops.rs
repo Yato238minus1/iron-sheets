@@ -293,6 +293,16 @@ fn move_back(from: &Path, to: &Path, rename: Rename<'_>) -> io::Result<()> {
 }
 
 #[cfg(unix)]
+fn flush_dir(path: &Path) -> io::Result<()> {
+    flush(path)
+}
+
+#[cfg(not(unix))]
+fn flush_dir(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
 fn flush(path: &Path) -> io::Result<()> {
     match std::fs::File::open(path)?.sync_all() {
         Err(e) if !crate::textio::cannot_flush(&e) => Err(e),
@@ -317,7 +327,6 @@ fn take_name(from: &Path, to: &Path, rename: Rename<'_>) -> io::Result<()> {
     })
 }
 
-#[cfg(unix)]
 fn remove_whole(path: &Path) {
     let _ = match std::fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
@@ -325,11 +334,13 @@ fn remove_whole(path: &Path) {
     };
 }
 
-#[cfg(unix)]
 fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(from)?;
     if meta.is_symlink() {
+        #[cfg(unix)]
         return std::os::unix::fs::symlink(std::fs::read_link(from)?, to);
+        #[cfg(not(unix))]
+        return Err(invalid("a link to another place cannot change the drive"));
     }
     if meta.is_dir() {
         std::fs::create_dir(to)?;
@@ -337,7 +348,7 @@ fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
             let e = e?;
             copy_whole(&e.path(), &to.join(e.file_name()))?;
         }
-        flush(to)?;
+        flush_dir(to)?;
     } else if meta.is_file() {
         copy_file(from, to, &mut |_| {})?;
         let copy = std::fs::File::options().write(true).open(to)?;
@@ -351,6 +362,62 @@ fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
     }
     let _ = std::fs::set_permissions(to, meta.permissions());
     Ok(())
+}
+
+type Stamp = (PathBuf, bool, u64, Option<SystemTime>);
+
+fn stamps(path: &Path) -> io::Result<Vec<Stamp>> {
+    let mut left = vec![(path.to_path_buf(), std::fs::symlink_metadata(path)?)];
+    let mut found = Vec::new();
+    while let Some((p, m)) = left.pop() {
+        if m.is_dir() {
+            for e in std::fs::read_dir(&p)? {
+                let e = e?;
+                left.push((e.path(), e.metadata()?));
+            }
+            found.push((p, true, 0, None));
+        } else {
+            found.push((p, false, m.len(), m.modified().ok()));
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+pub struct CopyForMove {
+    from: PathBuf,
+    to: PathBuf,
+    tmp: PathBuf,
+    before: Vec<Stamp>,
+}
+
+impl CopyForMove {
+    pub fn new(from: &Path, to: &Path) -> io::Result<CopyForMove> {
+        if to.starts_with(from) {
+            return Err(invalid("cannot move a folder into itself"));
+        }
+        let copy = CopyForMove {
+            from: from.to_path_buf(),
+            to: to.to_path_buf(),
+            tmp: temp_path(to),
+            before: stamps(from)?,
+        };
+        copy_whole(from, &copy.tmp)?;
+        Ok(copy)
+    }
+
+    pub fn take_place(self) -> io::Result<()> {
+        if stamps(&self.from)? != self.before {
+            return Err(io::Error::other("it changed while it was copied"));
+        }
+        rename(&self.tmp, &self.to)
+    }
+}
+
+impl Drop for CopyForMove {
+    fn drop(&mut self) {
+        remove_whole(&self.tmp);
+    }
 }
 
 fn numbered(name: &str, is_dir: bool, n: u32) -> String {
@@ -496,7 +563,7 @@ fn copy_tree(from: &Path, to: &Path, top: &Path, progress: &mut dyn FnMut(u64)) 
             e.metadata()?
         };
         if md.is_dir() {
-            if same_place(&src, top) {
+            if same_place(&src, top) || Some(&*e.file_name()) == top.file_name() {
                 continue;
             }
             std::fs::create_dir(&dst)?;
@@ -689,6 +756,70 @@ mod tests {
         assert_eq!(std::fs::read_to_string(a.join("y.md")).unwrap(), "2");
         rename(&a.join("y.md"), &a.join("y.md")).unwrap();
         assert!(a.join("y.md").exists());
+    }
+
+    #[test]
+    fn a_copy_for_a_move_takes_its_place_only_when_the_original_is_unchanged() {
+        let t = tempfile::tempdir().unwrap();
+        let (src, dst) = (
+            create_dir(t.path(), "src").unwrap(),
+            create_dir(t.path(), "dst").unwrap(),
+        );
+        std::fs::create_dir(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub/n.md"), "one").unwrap();
+        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let f = std::fs::File::options()
+            .write(true)
+            .open(src.join("sub/n.md"))
+            .unwrap();
+        f.set_modified(old).unwrap();
+        drop(f);
+        let to = dst.join("new");
+        let none_left = || std::fs::read_dir(&dst).unwrap().count() == 0;
+
+        let copy = CopyForMove::new(&src, &to).unwrap();
+        assert!(!to.exists() && !none_left());
+        std::fs::write(src.join("sub/late.md"), "late").unwrap();
+        assert!(copy.take_place().is_err() && none_left());
+        drop(CopyForMove::new(&src, &to).unwrap());
+        assert!(none_left(), "a move that is given up leaves nothing");
+
+        CopyForMove::new(&src, &to).unwrap().take_place().unwrap();
+        let moved = to.join("sub/n.md");
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "one");
+        assert_eq!(std::fs::metadata(&moved).unwrap().modified().unwrap(), old);
+        assert!(src.join("sub/n.md").exists(), "the caller removes it");
+        assert!(CopyForMove::new(&src, &to).unwrap().take_place().is_err());
+        assert_eq!(
+            std::fs::read_dir(&dst).unwrap().count(),
+            1,
+            "never replaced"
+        );
+        assert!(CopyForMove::new(&src, &src.join("sub/in")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_through_a_junction_into_the_same_folder_does_not_copy_itself() {
+        let t = tempfile::tempdir().unwrap();
+        let a = create_dir(t.path(), "A").unwrap();
+        std::fs::write(a.join("n.md"), "x").unwrap();
+        let sub = create_dir(&a, "sub").unwrap();
+        let link = t.path().join("J");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &sub])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let to = copy_as(&a, &link, "A", &mut |_| {}).unwrap();
+        let mut names: Vec<_> = stamps(&to)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.0.strip_prefix(&to).unwrap().to_path_buf())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["", "n.md", "sub"].map(PathBuf::from));
     }
 
     #[test]
