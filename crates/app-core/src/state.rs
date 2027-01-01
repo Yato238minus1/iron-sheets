@@ -1870,6 +1870,11 @@ impl<U> AppState<U> {
         self.pending_trash > 0
     }
 
+    pub fn writes_running(&self) -> bool {
+        let jobs = &self.copies;
+        jobs.busy() || jobs.relinking() || jobs.moving > 0 || self.pending_trash > 0
+    }
+
     pub fn has_pending_copies(&self) -> bool {
         self.copies.busy()
     }

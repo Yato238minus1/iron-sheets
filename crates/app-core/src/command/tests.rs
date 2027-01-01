@@ -1680,6 +1680,26 @@ fn a_locked_file_on_windows_leads_to_retry_and_a_read_only_one_to_save_as() {
     assert_eq!((on(true), on(false)), ([true, false], [true, true]));
 }
 
+#[cfg(windows)]
+#[test]
+fn a_note_another_program_holds_for_a_moment_is_not_in_conflict() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one")], "a.md", "mine ");
+    let hold = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&p)
+        .unwrap();
+    assert!(state.docs.save(&p).is_err());
+    state.docs.verify(&p);
+    wait_reloads(&mut state);
+    let d = state.docs.get(&p).unwrap();
+    assert!(!d.external_change && d.is_dirty(), "only busy");
+    drop(hold);
+    state.docs.save(&p).unwrap();
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "mine one");
+}
+
 #[test]
 fn a_note_in_conflict_saved_under_a_new_name_is_an_ordinary_note() {
     let (_d, mut state, p) = dirty_doc(&[("a.md", "one")], "a.md", "mine ");
@@ -4433,6 +4453,7 @@ fn quitting_waits_for_the_links_of_a_renamed_note_and_a_switch_does_not() {
     for cmd in [Command::Quit, Command::QuitNow] {
         let (_d, mut state, notes) = linking_notes(400);
         rename_old(&mut state);
+        assert!(state.writes_running(), "signing out has to wait");
         let _ = execute(&mut state, &mut TestPlatform, cmd.clone());
         frames(&mut state, |s| s.quit_ok);
         assert_eq!(dead_links(&notes), 0, "{cmd:?} leaves dead links");

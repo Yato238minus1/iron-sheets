@@ -38,13 +38,22 @@ pub(crate) struct Style {
 #[derive(Clone, Copy)]
 pub(crate) enum OnDisk {
     Changed,
+    Locked,
     Same(Option<Style>),
+}
+
+const SHARING_VIOLATION: i32 = 32;
+const LOCK_VIOLATION: i32 = 33;
+
+fn is_locked(e: &io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(SHARING_VIOLATION | LOCK_VIOLATION))
 }
 
 impl Expect {
     fn compare(self, path: &Path) -> OnDisk {
         let gone = |e: io::Error| match e.kind() {
             io::ErrorKind::NotFound => OnDisk::Same(None),
+            _ if is_locked(&e) => OnDisk::Locked,
             _ => OnDisk::Changed,
         };
         match std::fs::metadata(path).and_then(|m| m.modified()) {
@@ -95,15 +104,13 @@ fn write(
     conflict: &Cell<bool>,
     style: &Cell<(LineEnding, bool)>,
 ) -> io::Result<Option<SystemTime>> {
-    let check = |file: &Path| {
-        conflict.set(matches!(
-            job.expect.map(|e| e.compare(file)),
-            Some(OnDisk::Changed)
-        ));
-        if conflict.get() {
-            return Err(changed_elsewhere());
+    let check = |file: &Path| match job.expect.map(|e| e.compare(file)) {
+        Some(OnDisk::Changed) => {
+            conflict.set(true);
+            Err(changed_elsewhere())
         }
-        Ok(())
+        Some(OnDisk::Locked) => Err(io::Error::from_raw_os_error(SHARING_VIOLATION)),
+        _ => Ok(()),
     };
     if job.remove {
         if !remove_empty(&job.path)? {
@@ -126,6 +133,7 @@ fn write(
                     conflict.set(true);
                     Err(changed_elsewhere())
                 }
+                Some(OnDisk::Locked) => Err(io::Error::from_raw_os_error(SHARING_VIOLATION)),
                 Some(OnDisk::Same(Some(disk))) if !restyled.get() => {
                     let theirs = (disk.ending.unwrap_or(ending), disk.bom);
                     if theirs == (ending, bom) {

@@ -1181,7 +1181,11 @@ impl DocStore {
             }
         };
         doc.deleted = false;
-        let changed = matches!(found, OnDisk::Changed);
+        let locked = matches!(found, OnDisk::Locked);
+        if locked && (doc.is_dirty() || doc.disk_mtime == Some(m)) {
+            return;
+        }
+        let changed = locked || matches!(found, OnDisk::Changed);
         if let OnDisk::Same(Some(style)) = found {
             doc.line_ending = style.ending.unwrap_or(doc.line_ending);
             doc.bom = style.bom;
