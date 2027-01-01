@@ -1198,7 +1198,7 @@ fn git_discard_of_a_deleted_file_says_it_brings_the_file_back() {
             .is_some()
     );
     assert!(h.query_by_label_contains("A copy is kept").is_none());
-    h.get_by_label("Discard").click();
+    h.get_by_label("Bring back").click();
     assert!(wait(&mut h, 10, |_| notes.join("Ideas.md").is_file()));
 }
 

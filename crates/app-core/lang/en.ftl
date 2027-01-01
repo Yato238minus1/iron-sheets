@@ -769,6 +769,7 @@ task = Task
 
 could-not-back-up-path-error = could not back up { $path }: { $error }; nothing was discarded
 could-not-delete-path-error = could not delete { $path }: { $error }
+could-not-delete-path-error-files = could not delete { $path }: { $error }. Files already deleted could not be put back; their copies are in { $backup }
 could-not-make-the-backup-folder = could not make the backup folder: { $error }
 could-not-restore-path-error = could not restore { $path }: { $error }
 discarded-path = Discarded { $path }
@@ -2984,6 +2985,8 @@ ahead-of-behind-upstream = Ahead of / behind { $upstream }
 amend-last-commit = Amend last commit
 another-git-operation-is-running = Another Git operation is running
 branches-2 = Branches...
+bring-back = Bring back
+bring-back-deleted-file = Bring back deleted file
 bring-back-the-deleted-file = Bring back the deleted file
 bring-back-the-deleted-file-name = Bring back the deleted file { $name }? It returns to its last staged or committed version.
 change-the-last-commit-git-commit = Change the last commit (git commit --amend)

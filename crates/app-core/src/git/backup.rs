@@ -178,9 +178,19 @@ fn discard_folder(
                 .iter()
                 .filter(|(r, file)| std::fs::copy(posix_rel_to_path(&saved, r), file).is_err())
                 .count();
-            if back == 0 {
-                let _ = std::fs::remove_dir_all(&stamp_dir);
+            if back > 0 {
+                return Err(fill(
+                    tr(
+                        "could not delete {path}: {error}. Files already deleted could not be put back; their copies are in {backup}",
+                    ),
+                    &[
+                        ("path", r),
+                        ("error", &e.to_string()),
+                        ("backup", &saved.display().to_string()),
+                    ],
+                ));
             }
+            let _ = std::fs::remove_dir_all(&stamp_dir);
             return Err(fill(
                 tr("could not delete {path}: {error}"),
                 &[("path", r), ("error", &e.to_string())],
@@ -325,7 +335,8 @@ pub(super) fn undo_discard(
             .collect::<Vec<_>>()
             .join("/");
         let target = repo_file(repo, &rel)?;
-        if after.as_ref().is_some_and(|a| *a != content_sig(&target)) {
+        let now = content_sig(&target);
+        if after.as_ref().is_some_and(|a| *a != now) && now != content_sig(backup) {
             return Err(fill(
                 tr(
                     "{path} changed since it was discarded; not overwriting it. The copy is {backup}",
@@ -360,6 +371,69 @@ pub(super) fn undo_discard(
         .to_string_lossy()
         .replace('\\', "/");
     Ok(fill(tr("Restored {path}"), &[("path", &shown)]))
+}
+
+#[cfg(all(test, windows))]
+mod folder_tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    fn git(repo: &Path) -> Command {
+        let mut c = Command::new("git");
+        c.current_dir(repo)
+            .env("GIT_CONFIG_GLOBAL", "NUL")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        c
+    }
+
+    #[test]
+    fn a_folder_discard_that_fails_loses_nothing_and_a_half_done_undo_can_be_repeated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, base) = (tmp.path().join("repo"), tmp.path().join("backups"));
+        std::fs::create_dir_all(repo.join("d")).unwrap();
+        if !git(&repo)
+            .args(["init", "-q"])
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            return;
+        }
+        let (a, b) = (repo.join("d/a.md"), repo.join("d/b.md"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        let run = || discard(&repo, "d", &base, &|| git(&repo));
+
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&b)
+            .unwrap();
+        let err = run().unwrap_err();
+        assert!(err.contains("could not delete d/b.md"), "{err}");
+        assert_eq!(std::fs::read(&a).unwrap(), b"a", "put back");
+        assert!(stamps_of(&backup_dir(&base, &repo)).is_empty());
+        drop(held);
+
+        let big = repo.join("d/big.bin");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(MAX_BACKUP_BYTES + 1).unwrap();
+        drop(f);
+        assert!(run().unwrap_err().contains("50 MB"));
+        assert!(a.exists() && b.exists() && big.exists());
+        std::fs::remove_file(&big).unwrap();
+
+        run().unwrap();
+        assert!(!repo.join("d").exists());
+        std::fs::create_dir_all(repo.join("d")).unwrap();
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "new").unwrap();
+        let err = undo_discard(&repo, &base, None).unwrap_err();
+        assert!(err.contains("d/b.md changed since"), "{err}");
+        assert_eq!(std::fs::read(&b).unwrap(), b"new", "newer work stays");
+        std::fs::remove_file(&b).unwrap();
+        undo_discard(&repo, &base, None).unwrap();
+        assert_eq!(std::fs::read(&b).unwrap(), b"b");
+    }
 }
 
 #[cfg(all(test, unix))]

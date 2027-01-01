@@ -589,6 +589,7 @@ bad-regex = ungültiger regulärer Ausdruck
 
 could-not-back-up-path-error = { $path } konnte nicht gesichert werden: { $error }; nichts wurde verworfen
 could-not-delete-path-error = { $path } konnte nicht gelöscht werden: { $error }
+could-not-delete-path-error-files = { $path } konnte nicht gelöscht werden: { $error }. Bereits gelöschte Dateien konnten nicht zurückgelegt werden; ihre Kopien liegen in { $backup }
 could-not-make-the-backup-folder = der Sicherungsordner konnte nicht angelegt werden: { $error }
 could-not-restore-path-error = { $path } konnte nicht wiederhergestellt werden: { $error }
 discarded-path = { $path } verworfen
@@ -2018,6 +2019,8 @@ delete-this-untracked-file-a-copy = Diese unversionierte Datei löschen (eine Ko
 delete-this-untracked-folder-a-copy = Diesen unversionierten Ordner löschen (eine Kopie bleibt)
 bring-back-the-deleted-file = Gelöschte Datei zurückholen
 bring-back-the-deleted-file-name = Die gelöschte Datei { $name } zurückholen? Sie kehrt zur zuletzt vorgemerkten oder committeten Version zurück.
+bring-back = Zurückholen
+bring-back-deleted-file = Gelöschte Datei zurückholen
 discard-changes = Änderungen verwerfen
 discard-name = { $name } verwerfen
 discard-the-changes-a-copy-is = Die Änderungen verwerfen (eine Kopie bleibt)

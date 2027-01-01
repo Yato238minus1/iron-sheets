@@ -238,10 +238,15 @@ fn ask_discard(state: &mut AppState, path: PathBuf, letter: char, is_dir: bool) 
             "The note has unsaved edits in the editor; it will report that the file changed on disk.",
         );
     }
+    let (title, ok) = if letter == 'D' {
+        (tr("Bring back deleted file"), tr("Bring back"))
+    } else {
+        (tr("Discard changes"), tr("Discard"))
+    };
     state.dialogs.confirm_safe(
-        tr("Discard changes"),
+        title,
         msg,
-        tr("Discard"),
+        ok,
         vec![Command::Module {
             id: "git.discard",
             path,
