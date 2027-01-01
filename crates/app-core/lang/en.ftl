@@ -1881,7 +1881,9 @@ unsaved = Unsaved
 
 a-program-is-still-running-in = A program is still running in this terminal. Closing the tab ends it.
 a-program-is-still-running-in-2 = A program is still running in a terminal. Closing these tabs ends it.
+a-program-is-still-running-in-3 = A program is still running in a terminal. Quitting ends it.
 close-terminal = Close terminal?
+quit-iron-sheets = Quit Iron Sheets?
 the-shell-did-not-start = The shell did not start
 
 ## crates/app-core/src/theme_load.rs

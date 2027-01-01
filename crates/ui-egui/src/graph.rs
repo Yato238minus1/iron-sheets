@@ -556,11 +556,18 @@ fn mesh(
     let v = ui.visuals();
     let clip = g.rect().expand(40.0);
     let scr: Vec<Pos2> = pos.iter().map(|p| g.to_screen(*p)).collect();
-    let near = g.hover.and_then(|h| adj.get(h as usize));
-    let lit = |i: u32| {
+    let mut near = vec![g.hover.is_none(); adj.len()];
+    for &i in g.hover.iter().chain(
         g.hover
-            .is_none_or(|h| h == i || near.is_some_and(|n| n.contains(&i)))
-    };
+            .and_then(|h| adj.get(h as usize))
+            .into_iter()
+            .flatten(),
+    ) {
+        if let Some(n) = near.get_mut(i as usize) {
+            *n = true;
+        }
+    }
+    let lit = |i: u32| near[i as usize];
     let mut mesh = egui::Mesh::default();
     let edge = v.weak_text_color().gamma_multiply(0.35);
     let dim = |c: Color32, on: bool| if on { c } else { c.gamma_multiply(0.2) };
@@ -616,7 +623,9 @@ fn labels(ui: &egui::Ui, g: &GraphUi, graph: &Graph, adj: &[Vec<u32>], pos: &[[f
             adj.get(h as usize)
                 .into_iter()
                 .flatten()
-                .map(|&j| j as usize),
+                .map(|&j| j as usize)
+                .filter(|&j| scr.get(j).is_some_and(|p| g.rect().contains(*p)))
+                .take(MAX_LABELS),
         );
     } else {
         let seen: Vec<usize> = (0..scr.len())

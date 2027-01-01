@@ -464,6 +464,7 @@ impl ToMath {
             })
             .unwrap_or([0.0; 4]);
         self.open = true;
+        ctx.memory_mut(egui::Memory::stop_text_input);
         self.pick = None;
         self.hover = None;
         self.run_when_ready = false;
@@ -512,6 +513,7 @@ impl ToMath {
                         self.mode = None;
                         self.input = None;
                         self.open = true;
+                        ctx.memory_mut(egui::Memory::stop_text_input);
                         self.status = Status::Failed(self.parse_error.clone().unwrap_or_default());
                     }
                 }
@@ -706,7 +708,8 @@ pub fn keys(ctx: &egui::Context, state: &mut AppState) {
     if !tm.open {
         return;
     }
-    let focus_ok = ctx.memory(egui::Memory::focused).is_none_or(|id| {
+    let focus = ctx.memory(egui::Memory::focused);
+    let focus_ok = focus.is_none_or(|id| {
         let layer = ctx.viewport(|v| v.prev_pass.widgets.get(id).map(|w| w.layer_id));
         Some(id) != tm.note_field && layer.is_some() && layer == tm.layer
     });
@@ -714,7 +717,8 @@ pub fn keys(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
     tm.key_esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    tm.key_enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    tm.key_enter = focus.is_none()
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
 }
 
 pub fn show(ctx: &egui::Context, state: &mut AppState) {

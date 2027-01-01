@@ -466,3 +466,23 @@ fn a_note_opened_from_the_palette_takes_the_keys_from_a_terminal_beside_it() {
     let tab = st(&mut h).tabs.active_tab().expect("tab");
     assert!(tab.preview_scroll.offset > 100.0, "PageDown scrolls");
 }
+
+#[test]
+fn quitting_asks_while_a_terminal_is_busy() {
+    let fx = Fx::new();
+    let mut h = ready(&fx, "/bin/sh");
+    let tab = open_terminal(&mut h);
+    type_line(&mut h, "sleep 30");
+    wait_for(&mut h, "sleep in the foreground", |h| busy(h, tab));
+    for answer in ["Cancel", "Quit"] {
+        st(&mut h).commands.push(Command::Quit);
+        wait_for(&mut h, "the question", |h| {
+            h.query_all_by_label("Quit Iron Sheets?").count() > 0
+        });
+        assert!(!st(&mut h).quit_ok && busy(&mut h, tab), "{answer}");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, answer)
+            .click_accesskit();
+        settle(&mut h);
+    }
+    wait_for(&mut h, "the app to quit", |h| st(h).quit_ok);
+}

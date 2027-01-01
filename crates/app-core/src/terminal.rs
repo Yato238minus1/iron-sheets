@@ -737,6 +737,8 @@ pub fn palette(i: usize) -> [u8; 3] {
 #[derive(Default)]
 pub struct Terminals {
     sessions: FxHashMap<u64, Session>,
+    pub system_ends: bool,
+    quit_told: bool,
 }
 
 impl Terminals {
@@ -858,6 +860,22 @@ pub(crate) fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> 
         | Command::CloseTabsToRight(_)
         | Command::CloseTabs(_)
         | Command::CloseAllTabs => ask_close_many(st, cmd),
+        Command::Quit => {
+            st.terms.quit_told = std::mem::take(&mut st.terms.system_ends);
+            Some(cmd)
+        }
+        Command::QuitNow
+            if !st.terms.quit_told && st.terms.sessions.values().any(Session::busy) =>
+        {
+            st.terms.quit_told = true;
+            st.dialogs.confirm_safe(
+                tr("Quit Iron Sheets?"),
+                tr("A program is still running in a terminal. Quitting ends it.").into(),
+                tr("Quit"),
+                vec![Command::QuitNow],
+            );
+            None
+        }
         Command::CloseTerminal(id) => {
             st.terms.restart(id);
             st.tabs

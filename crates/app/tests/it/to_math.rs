@@ -400,3 +400,36 @@ fn a_broken_drawing_fails_once_and_retry_reads_it_again() {
     }
     assert_eq!(h.state_mut().app().state.ui.to_math.parses, 2);
 }
+
+#[test]
+fn the_keyboard_presses_the_focused_button_and_escape_closes_at_once() {
+    let fx = Fx::new();
+    let (mut h, p) = open(&fx, "Keys.excalidraw");
+    let before = doc(&mut h, &p);
+    let recognised = |h: &mut H| {
+        convert_rect(h, [80.0, 90.0], [250.0, 180.0]);
+        wait(h, "recognised", |h| {
+            result(h).is_some() && h.query_by_label("Insert into drawing").is_some()
+        });
+    };
+    recognised(&mut h);
+    h.get_by_label("Insert into drawing").focus();
+    settle(&mut h);
+    h.key_press(Key::Enter);
+    wait(&mut h, "inserted by Enter", |h| {
+        doc(h, &p).len() > before.len()
+    });
+
+    h.get_by_label("To math").click();
+    settle(&mut h);
+    h.get_by_label("All").focus();
+    settle(&mut h);
+    h.key_press(Key::Enter);
+    wait(&mut h, "the dialog", |h| {
+        h.state_mut().app().state.ui.to_math.open
+    });
+    settle(&mut h);
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(!h.state_mut().app().state.ui.to_math.open);
+}
