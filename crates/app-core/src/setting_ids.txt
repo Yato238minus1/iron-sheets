@@ -110,6 +110,7 @@ setting:First day of the week=
 setting:First day of the week=monday
 setting:First day of the week=sunday
 setting:Folder notes
+setting:Follow the system's animation setting
 setting:Git integration
 setting:Graph: always animate
 setting:Graph: attachments and missing notes
