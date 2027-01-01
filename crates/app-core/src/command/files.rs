@@ -5,7 +5,7 @@ use std::ops::Range;
 
 pub(super) fn apply_trash_result(state: &mut CoreMut<'_>, path: PathBuf, res: std::io::Result<()>) {
     crate::instances::release_claim(state, &path);
-    state.copies.trashing.remove(&path);
+    let shut = state.copies.trashing.remove(&path).unwrap_or_default();
     match res {
         Ok(()) => {
             crate::change_history::record(
@@ -28,6 +28,11 @@ pub(super) fn apply_trash_result(state: &mut CoreMut<'_>, path: PathBuf, res: st
                 &[("error", &error_text(&e.to_string()))],
             );
             if std::fs::symlink_metadata(&path).is_ok() {
+                let open = |t: &super::copy::ShutTab| state.tabs.is_open(&t.3.path);
+                let back: Vec<_> = shut.into_iter().filter(|t| !open(t)).collect();
+                for (id, at, view, tab) in back.into_iter().rev() {
+                    state.tabs.put_back(id, at, view, tab);
+                }
                 state.status.error_with(
                     msg,
                     crate::tr_noop!("Reveal in file manager"),
@@ -424,8 +429,11 @@ pub(super) fn trash_confirmed(state: &mut CoreMut<'_>, path: PathBuf, discard: b
     {
         return;
     }
+    let mut shut = Vec::new();
     for j in (0..state.tabs.tabs.len()).rev() {
         if state.tabs.tabs[j].path.starts_with(&path) {
+            let (id, view) = (state.tabs.tabs[j].id, state.tabs.tabs[j].view);
+            shut.push((id, j, view, state.tabs.as_closed(j)));
             if state.config.keep_tab_on_delete {
                 state.tabs.blank(j);
             } else {
@@ -439,6 +447,8 @@ pub(super) fn trash_confirmed(state: &mut CoreMut<'_>, path: PathBuf, discard: b
         state.docs.remove(&p);
     }
     state.tabs.forget(|p| p.starts_with(&path));
+    let kept = state.copies.trashing.entry(path.clone()).or_default();
+    kept.extend(shut);
     send_to_trash(state, path);
 }
 
@@ -460,7 +470,7 @@ pub(super) fn finish_trash(state: &mut CoreMut<'_>) {
 
 fn send_to_trash(state: &mut CoreMut<'_>, path: PathBuf) {
     *state.pending_trash += 1;
-    state.copies.trashing.insert(path.clone());
+    state.copies.trashing.entry(path.clone()).or_default();
     if state.copies.trash.is_none() {
         state.copies.trash = start_trash(state);
     }

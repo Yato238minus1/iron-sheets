@@ -444,6 +444,13 @@ impl Tabs {
         }
     }
 
+    pub(crate) fn emptied(&self) -> Tabs {
+        Tabs {
+            next_id: self.next_id,
+            ..Tabs::new(self.untitled_dir.clone())
+        }
+    }
+
     pub fn visits(&self, path: &Path) -> bool {
         self.tabs
             .iter()
@@ -680,19 +687,38 @@ impl Tabs {
         Some((a, old, new))
     }
 
+    pub(crate) fn as_closed(&mut self, i: usize) -> ClosedTab {
+        self.remember(i);
+        let t = &self.tabs[i];
+        ClosedTab {
+            path: t.path.clone(),
+            history: t.history.clone(),
+            spots: t.hist_state.clone(),
+            hist_pos: t.hist_pos,
+        }
+    }
+
+    pub(crate) fn put_back(&mut self, id: u64, at: usize, view: ViewMode, c: ClosedTab) {
+        let only = self.tabs.len() == 1;
+        let free = |t: &Tab| t.is_blank() && (only || t.id == id);
+        let i = self.tabs.iter().position(free).unwrap_or_else(|| {
+            let end = self.push_tab(PathBuf::new(), view, true);
+            self.move_tab(end, at.min(end));
+            at.min(end)
+        });
+        let mut t = Tab::new(self.tabs[i].id, c.path.clone());
+        t.set_history(c.history, c.spots, c.hist_pos);
+        t.restore_history_entry(t.hist_pos, c.path, view);
+        self.tabs[i] = t;
+    }
+
     pub fn close(&mut self, i: usize) -> Option<PathBuf> {
         if i >= self.tabs.len() {
             return None;
         }
-        self.remember(i);
+        let c = self.as_closed(i);
         let t = self.tabs.remove(i);
         if !t.is_empty() && !self.is_untitled(&t.path) {
-            let c = ClosedTab {
-                path: t.path.clone(),
-                history: t.history.clone(),
-                spots: t.hist_state.clone(),
-                hist_pos: t.hist_pos,
-            };
             self.closed.push(c);
             if self.closed.len() > 30 {
                 self.closed.remove(0);

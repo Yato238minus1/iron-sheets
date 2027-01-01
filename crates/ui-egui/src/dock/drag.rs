@@ -181,8 +181,8 @@ impl Frames {
     }
 }
 
-pub fn to_local(p: Pos2, from: Rect, to: Rect) -> Option<Pos2> {
-    let screen = from.min + p.to_vec2();
+pub fn to_local(p: Pos2, (from, scale): (Rect, f32), (to, to_scale): (Rect, f32)) -> Option<Pos2> {
+    let screen = (from.min + p.to_vec2()) * (scale / to_scale);
     to.contains(screen)
         .then(|| pos2(screen.x - to.min.x, screen.y - to.min.y))
 }
@@ -287,7 +287,18 @@ mod tests {
     fn a_pointer_outside_its_window_is_found_in_the_window_under_it() {
         let a = Rect::from_min_size(pos2(100.0, 100.0), vec2(400.0, 300.0));
         let b = Rect::from_min_size(pos2(600.0, 50.0), vec2(400.0, 300.0));
+        let (a, b) = ((a, 1.0), (b, 1.0));
         assert_eq!(to_local(pos2(550.0, 10.0), a, b), Some(pos2(50.0, 60.0)));
         assert_eq!(to_local(pos2(10.0, 10.0), a, b), None);
+        let large = (
+            Rect::from_min_size(pos2(0.0, 0.0), vec2(1700.0, 900.0)),
+            1.5,
+        );
+        let beside = (
+            Rect::from_min_size(pos2(2560.0, 0.0), vec2(800.0, 600.0)),
+            1.0,
+        );
+        let p = to_local(pos2(2000.0, 100.0), large, beside);
+        assert_eq!(p, Some(pos2(440.0, 150.0)), "150 % beside 100 %");
     }
 }

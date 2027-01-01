@@ -870,6 +870,82 @@ fn trashing_an_open_note_keeps_its_tab_as_an_empty_tab_when_set() {
 }
 
 #[test]
+fn a_note_that_cannot_be_trashed_gets_its_tab_back() {
+    for keep in [true, false] {
+        for others in [true, false] {
+            let (_d, mut st) = crate::test_support::state_with(&[("b.md", "x"), ("c.md", "y")]);
+            st.config.keep_tab_on_delete = keep;
+            let [a, b, c] = ["a.md", "b.md", "c.md"].map(|n| st.vault_path(n));
+            let open = if others { vec![&b, &a, &c] } else { vec![&a] };
+            for p in &open {
+                st.tabs.push_tab((*p).clone(), ViewMode::Source, true);
+            }
+            let at = st.tabs.find(&a).unwrap();
+            st.tabs.active = Some(at);
+            let before = st.vault_path("before.md");
+            st.tabs.tabs[at].set_history(vec![before, a.clone()], Vec::new(), 1);
+            st.tabs.tabs[at].cursor = Some(3..3);
+            let _ = execute(
+                &mut st,
+                &mut TestPlatform,
+                Command::TrashConfirmed(a.clone()),
+            );
+            assert!(!st.tabs.is_open(&a), "closes at once");
+            let wait = std::time::Duration::from_secs(30);
+            let (path, res) = st.trash_rx.recv_timeout(wait).unwrap();
+            st.pending_trash -= 1;
+            std::fs::write(&a, "still here").unwrap();
+            files::apply_trash_result(&mut st.core_mut(), path, res);
+            let paths: Vec<_> = st.tabs.tabs.iter().map(|t| &t.path).collect();
+            assert_eq!(paths, open, "keep {keep}, others {others}");
+            let t = &st.tabs.tabs[at];
+            assert!(t.can_back() && t.view == ViewMode::Source);
+            assert_eq!(t.pending_cursor, Some(3..3));
+            assert!(st.status.current().is_some_and(|m| m.error));
+            assert!(st.copies.trashing.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_copied_folder_says_which_links_it_left_out() {
+    let (d, mut st) = crate::test_support::state_with(&[("a.md", "hello")]);
+    let (src, other) = (d.path().join("outside/src"), d.path().join("outside/other"));
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(src.join("n.md"), "n").unwrap();
+    let link = src.join("sub/linked");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    #[cfg(windows)]
+    {
+        let (link, other) = (link.display().to_string(), other.display().to_string());
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link.replace('/', "\\"), other.replace('/', "\\")])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+    }
+    let dir = st.workspace.roots[0].clone();
+    let copy = Command::CopyInto {
+        dir: dir.clone(),
+        paths: vec![src],
+        how: CopyHow::Drop,
+    };
+    let _ = execute(&mut st, &mut TestPlatform, copy);
+    let t0 = std::time::Instant::now();
+    while st.status.current().is_none() {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(30));
+        poll_copies(&mut st);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(dir.join("src/n.md").is_file() && !dir.join("src/sub/linked").exists());
+    let m = st.status.current().unwrap();
+    assert!(m.text.ends_with("left out: linked"), "{}", m.text);
+}
+
+#[test]
 fn copy_into_copies_in_background_and_offers_retry_on_failure() {
     let (d, mut state) = crate::test_support::state_with(&[("a.md", "hello")]);
     let outside = d.path().join("outside");

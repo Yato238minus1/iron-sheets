@@ -200,7 +200,7 @@ fn controls_ui(ui: &mut Ui, rect: Rect, bar: Rect) -> Ui {
     c
 }
 
-pub(super) fn tab_button_id(tab: TabId) -> Id {
+pub(crate) fn tab_button_id(tab: TabId) -> Id {
     Id::NULL.with(("dock_tab_button", tab))
 }
 
@@ -426,7 +426,7 @@ impl Dock {
             self.show_tab_button(&mut tabs_ui, state, (area, group), t, r, is_shown, look);
         }
         if let Some(k) = focused_tab {
-            self.tab_keys(ui, group, k);
+            self.tab_keys(ui, state, group, k);
         }
         let free = strip.with_min_x((x - TAB_GAP).max(strip.left()));
         if free.is_positive() {
@@ -606,7 +606,7 @@ impl Dock {
         state.commands.extend(out);
     }
 
-    fn tab_keys(&mut self, ui: &Ui, group: &Group, at: usize) {
+    fn tab_keys(&mut self, ui: &Ui, state: &mut AppState, group: &Group, at: usize) {
         let id = tab_button_id(group.tabs()[at]);
         let filter = EventFilter {
             horizontal_arrows: true,
@@ -630,6 +630,10 @@ impl Dock {
             ui.memory_mut(|m| m.request_focus(tab_button_id(group.tabs()[to])));
         } else if key(Key::Delete) {
             self.closing.push(group.tabs()[at]);
+            if let Some(next) = group.tabs().get(at + 1).or(group.tabs()[..at].last()) {
+                ui.memory_mut(|m| m.request_focus(tab_button_id(*next)));
+                state.ui.editor.keys_on_tab = Some(*next);
+            }
         }
     }
 

@@ -258,6 +258,11 @@ invalid-attachment-subfolder-name-using-assets = Invalid attachment subfolder na
 link-the-original = Link the original
 moving-files-n-left = Moving files… { $n } left
 moving-to-the-trash-n-left = Moving to the trash… { $n } left
+n-links-to-other-places-were =
+    { $n ->
+        [one] { $n } link to another place was left out: { $name }
+       *[other] { $n } links to other places were left out: { $name }, …
+    }
 name-is-not-moved-yet = { $name } is not moved yet.
 not-everything-could-be-done = Not everything could be done.
 not-finished-yet = Not finished yet
@@ -439,6 +444,8 @@ live-preview-mode = Live preview mode
 make-github-compatible = Make GitHub compatible
 move-file-to-folder = Move file to folder...
 move-file-to-trash = Move file to trash
+move-tab-left = Move tab left
+move-tab-right = Move tab right
 move-tab-to-new-window = Move tab to new window
 move-tab-to-next-pane = Move tab to next pane
 move-tab-to-previous-pane = Move tab to previous pane
@@ -2412,6 +2419,8 @@ leave-share = Leave share
 move-tab-to = Move tab to
 move-to-folder-2 = Move to folder...
 no-folders = No folders
+one-place-to-the-left = One place to the left
+one-place-to-the-right = One place to the right
 other-formats = Other formats...
 outline = Outline
 panes = Panes

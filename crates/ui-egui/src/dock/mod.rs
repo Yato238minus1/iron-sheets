@@ -9,6 +9,7 @@ pub(crate) use area::place_menu;
 
 use crate::command::Command;
 use crate::state::{AppState, SidebarView};
+pub(crate) use area::tab_button_id;
 use drag::{Drag, Frames, Preview, Target, Zone};
 use egui::{Context, Id, Pos2, Rect, ViewportId};
 use iron_sheets_app_core::i18n::{fill, tr, trn};
@@ -237,6 +238,7 @@ impl Dock {
             self.windows.push(Native::new(id, geom, false));
         }
         self.side_ready = l.sidebar.is_some();
+        self.drag = None;
         (self.exported, self.last_active) = (None, None);
     }
 
@@ -447,10 +449,8 @@ impl Dock {
             return;
         };
         let from = group.id;
-        let last = |group| Place::Tab {
-            group,
-            index: usize::MAX,
-        };
+        let at = group.tabs().iter().position(|t| *t == tab).unwrap_or(0);
+        let slot = |group, index| Place::Tab { group, index };
         let place = match op {
             DockOp::Split(side) => Some(Place::Split { group: from, side }),
             DockOp::To(Area::Main) if is_view(tab) => Some(Place::Edge {
@@ -459,7 +459,12 @@ impl Dock {
             }),
             DockOp::To(area) => Some(Place::Area(area)),
             DockOp::NewWindow => Some(Place::NewWindow),
-            DockOp::MoveStep { forward } => self.layout.step(from, forward).map(last),
+            DockOp::MoveStep { forward } => self
+                .layout
+                .step(from, forward)
+                .map(|to| slot(to, usize::MAX)),
+            DockOp::Shift { forward: true } => Some(slot(from, at + 2)),
+            DockOp::Shift { forward: false } => Some(slot(from, at.saturating_sub(1))),
             DockOp::AnotherTree => {
                 self.another_tree(state, Some(tab));
                 None
@@ -791,7 +796,11 @@ impl Dock {
     }
 
     fn in_other_window(&self, ctx: &Context, from: ViewportId, p: Pos2, view: bool) -> Over {
-        let rect = |v| ctx.input_for(v, |i| i.viewport().inner_rect);
+        let rect = |v| {
+            ctx.input_for(v, |i| {
+                Some((i.viewport().inner_rect?, i.pixels_per_point()))
+            })
+        };
         let Some(origin) = rect(from) else {
             return if from == ViewportId::ROOT {
                 Over::Nothing
@@ -948,6 +957,9 @@ impl Dock {
             }
         }
         if let Some(tab) = self.clicked.take() {
+            if state.ui.editor.keys_on_tab.take() == Some(tab) {
+                state.focus_editor = true;
+            }
             self.layout.show(tab);
             self.arrived(state, &[tab]);
         }

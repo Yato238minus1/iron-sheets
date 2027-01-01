@@ -67,6 +67,7 @@ pub enum DockOp {
     To(Area),
     NewWindow,
     MoveStep { forward: bool },
+    Shift { forward: bool },
     FocusStep { forward: bool },
     ToggleRight,
     Reset,
