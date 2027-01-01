@@ -827,6 +827,12 @@ runs.
 |scroll the preview of a 5 MB note|0.4 ms per frame|
 |search in 5000 notes|done after 8-13 ms, no frame above 2.1 ms (files in the disk cache)|
 
+Typing on in the workspace search ("needle", then "needle h") searches only the files that had hits. It searches all files
+when the new text does not contain the old one, with a pattern or whole words, with another case setting, when the hit
+limit was reached, and when a file or an unsaved note changed since. Windows 11, 5000 notes, best of 10, other builds
+running: 107-150 ms for all files -> 2.8-3.1 ms
+(`cargo test -p iron-sheets-app-core --all-features --profile perf --lib typing_on_in_5000 -- --ignored --nocapture`).
+
 Big notes in the preview (2026-12-27): the start of a note over about 560 KB is shown in the frame in which its text
 arrives, the rest follows from the parse thread; the parser shares the block list with the view instead of keeping a copy,
 and the lists inside a block are cut to their size. Perf profile, before and after in turn, medians of five, 5 MB note
