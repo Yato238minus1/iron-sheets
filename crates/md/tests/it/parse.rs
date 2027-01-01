@@ -1675,3 +1675,23 @@ fn footnotes_and_block_ids_are_read_from_the_text() {
     );
     assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
 }
+
+#[test]
+fn hostile_notes_parse_in_time() {
+    let n = 100_000;
+    for (name, text) in [
+        ("tags", format!("<div>\n{}", "<a ".repeat(n))),
+        ("glued tags", format!("<div>\n{}", "<a".repeat(n))),
+        (
+            "entities",
+            format!("<div>\n<b title='{}'>", "&".repeat(4 * n)),
+        ),
+        ("escaped dollars", "\\$x ".repeat(n)),
+        ("display", format!("$ a $\n\n$$\n{}", "5$\n".repeat(n))),
+    ] {
+        assert!(
+            super::highlight::runs_within(5_000, || parse(&text)),
+            "{name}"
+        );
+    }
+}

@@ -294,34 +294,20 @@ fn reference(text: &str, name: &str) -> Option<Link> {
 fn label_at(line: &str, col: usize) -> Option<Range<usize>> {
     let b = line.as_bytes();
     let plain = |i: usize| !iron_sheets_md::math::escaped(b, 0, i);
-    let mut from = col + usize::from(b.get(col) == Some(&b'['));
-    loop {
-        let mut depth = 0;
-        let open = (0..from).rev().find(|&i| match b[i] {
-            b']' if plain(i) => {
-                depth += 1;
-                false
-            }
-            b'[' if plain(i) => {
-                depth -= 1;
-                depth < 0
-            }
-            _ => false,
-        })?;
-        let mut depth = 0;
-        let close = (open..b.len()).find(|&i| {
-            depth += match b[i] {
-                b'[' if plain(i) => 1,
-                b']' if plain(i) => -1,
-                _ => 0,
-            };
-            depth == 0
-        })?;
-        if close >= col && matches!(b.get(close + 1), Some(b'(' | b'[')) {
-            return Some(open + 1..close);
+    let from = col + usize::from(b.get(col) == Some(&b'['));
+    let mut open = Vec::new();
+    for i in (0..b.len()).filter(|&i| matches!(b[i], b'[' | b']') && plain(i)) {
+        if b[i] == b'[' {
+            open.push(i);
+        } else if let Some(o) = open.pop()
+            && o < from
+            && i >= col
+            && matches!(b.get(i + 1), Some(b'(' | b'['))
+        {
+            return Some(o + 1..i);
         }
-        from = open;
     }
+    None
 }
 
 fn dest_at(line: &str, col: usize) -> Option<Link> {
@@ -1058,5 +1044,21 @@ mod tests {
         assert_eq!(note_link_at(t, 72), None, "a web link");
         assert_eq!(note_link_at(t, t.len()), None);
         assert_eq!(note_link_at(t, 0), None);
+    }
+
+    #[test]
+    fn the_label_around_the_caret_is_the_innermost_link() {
+        let t = "x [a [b] [c](d) e](f) [g] (h)";
+        let at = |s: &str| label_at(t, t.find(s).expect("there")).map(|r| &t[r]);
+        assert_eq!(at("c]"), Some("c"));
+        assert_eq!(at("b]"), Some("a [b] [c](d) e"));
+        assert_eq!(at("e]"), Some("a [b] [c](d) e"));
+        assert_eq!(at("[a"), Some("a [b] [c](d) e"));
+        assert_eq!(at("g]"), None);
+        assert_eq!(at("x "), None);
+        let deep = format!("{}{}", "[a".repeat(40_000), "]".repeat(40_000));
+        let t = std::time::Instant::now();
+        assert_eq!(label_at(&deep, 80_000), None);
+        assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
     }
 }

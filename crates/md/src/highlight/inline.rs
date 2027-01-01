@@ -4,7 +4,7 @@ use super::{Hl, SPECIAL, State, Tok, combine, is_alnum_or_high, is_ws};
 struct Memo {
     code: [usize; 64],
     emphasis: [bool; 10],
-    gt: bool,
+    gt: usize,
 }
 
 impl Hl<'_, '_> {
@@ -75,7 +75,9 @@ impl Hl<'_, '_> {
         while let Some(p) = memchr::memchr3(c, b'`', b'$', &b[k..e]) {
             let q = k + p;
             if b[q] == b'$' {
-                k = crate::math::inline_end(b, q, e).map_or(q + 1, |m| m.end);
+                let escaped = crate::math::escaped(b, from, q);
+                let math = (!escaped).then(|| crate::math::inline_end(b, q, e));
+                k = math.flatten().map_or(q + 1, |m| m.end);
                 continue;
             }
             let mut m = 1;
@@ -132,7 +134,7 @@ impl Hl<'_, '_> {
         let mut memo = Memo {
             code: [0; 64],
             emphasis: [false; 10],
-            gt: false,
+            gt: 0,
         };
         while i < e {
             while i < e && !SPECIAL[b[i] as usize] {
@@ -278,7 +280,7 @@ impl Hl<'_, '_> {
         i + 1
     }
 
-    fn angle(&mut self, i: usize, e: usize, base: Tok, gt_fail: &mut bool) -> usize {
+    fn angle(&mut self, i: usize, e: usize, base: Tok, next_gt: &mut usize) -> usize {
         let b = self.b;
         if b[i..e].starts_with(b"<!--") {
             self.emit(i, base);
@@ -297,21 +299,23 @@ impl Hl<'_, '_> {
             };
         }
         let nx = b.get(i + 1).copied().unwrap_or(b' ');
-        if !(nx.is_ascii_alphabetic() || nx == b'/' || nx == b'!') || *gt_fail {
+        if !(nx.is_ascii_alphabetic() || nx == b'/' || nx == b'!') || *next_gt == usize::MAX {
             return i + 1;
         }
         let limit = (i + 1024).min(e);
-        let Some(p) = memchr::memchr(b'>', &b[i..limit]) else {
-            if memchr::memchr(b'>', &b[i..e]).is_none() {
-                *gt_fail = true;
+        if *next_gt <= i {
+            *next_gt = memchr::memchr(b'>', &b[i..e]).map_or(usize::MAX, |p| i + p);
+        }
+        if *next_gt >= limit {
+            if *next_gt == usize::MAX {
                 let opens = base == Tok::Text && e == self.line_end && !self.in_table;
                 if opens && nx.is_ascii_alphabetic() && self.open_html_tag(i, e) {
                     return e;
                 }
             }
             return i + 1;
-        };
-        let end = i + p + 1;
+        }
+        let end = *next_gt + 1;
         self.emit(i, base);
         let url = (b[i..end].starts_with(b"<http") || b[i..end].starts_with(b"<mailto:"))
             && !b[i..end].iter().any(|&c| is_ws(c));
@@ -410,11 +414,12 @@ impl Hl<'_, '_> {
             while j < e && !is_ws(b[j]) && !matches!(b[j], b'<' | b'>' | b'`') {
                 j += 1;
             }
+            let parens = b[i..j].contains(&b'(');
             while j > i + scheme
                 && (matches!(
                     b[j - 1],
                     b'.' | b',' | b';' | b':' | b'!' | b'?' | b'\'' | b'"' | b'*' | b'_' | b'~'
-                ) || (b[j - 1] == b')' && !b[i..j].contains(&b'(')))
+                ) || (b[j - 1] == b')' && !parens))
             {
                 j -= 1;
             }
