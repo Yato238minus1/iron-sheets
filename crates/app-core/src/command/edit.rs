@@ -1,19 +1,21 @@
 use super::*;
 
-pub(super) fn apply_transaction(state: &mut CoreMut<'_>, path: &Path, tx: Transaction) {
+pub(super) fn apply_transaction(state: &mut CoreMut<'_>, path: &Path, tx: Transaction) -> bool {
     let caret = tx.select.as_ref().map(Selections::primary_range);
     let before = state
         .tabs
         .find(path)
         .map(|i| state.tabs.tabs[i].sel.clone());
     let Some(doc) = state.docs.get_mut(path) else {
-        return;
+        return false;
     };
-    if doc.apply_at(tx, before, std::time::Instant::now()).is_ok() {
+    let applied = doc.apply_at(tx, before, std::time::Instant::now()).is_ok();
+    if applied {
         if let (Some(i), Some(sel)) = (state.tabs.find(path), caret) {
             state.tabs.tabs[i].pending_cursor = Some(sel);
         }
     }
+    applied
 }
 
 pub fn nth_line_start(text: &str, line: u32) -> usize {
@@ -64,6 +66,21 @@ pub(super) fn apply_edit(
         origin: Origin::Command,
     };
     apply_transaction(state, path, tx);
+}
+
+pub(super) fn replace(
+    state: &mut CoreMut<'_>,
+    path: &Path,
+    range: Range<usize>,
+    insert: String,
+) -> bool {
+    let end = range.start + insert.len();
+    let tx = Transaction {
+        edits: vec![Edit { range, insert }],
+        select: Some(Selections::caret(end)),
+        origin: Origin::Command,
+    };
+    apply_transaction(state, path, tx)
 }
 
 pub(super) fn table(state: &mut CoreMut<'_>, op: TableOp) {

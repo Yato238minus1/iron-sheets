@@ -194,6 +194,8 @@ mod new_note_focus;
 mod newnote;
 #[path = "it/newtab.rs"]
 mod newtab;
+#[path = "it/note_extract.rs"]
+mod note_extract;
 #[cfg(feature = "office")]
 #[path = "it/office.rs"]
 mod office;

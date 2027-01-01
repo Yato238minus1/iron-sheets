@@ -140,7 +140,7 @@ Without it: no Git code and no `git` processes
 
 ### `calendar`
 
-Calendar sidebar tab and daily notes (Settings toggle)
+Calendar sidebar tab, daily notes (Settings toggle) and "Insert template"
 
 Daily note names use the Moment.js date tokens Obsidian uses: `YYYY YY Y`, `Q Qo`, `M MM Mo MMM MMMM`, `D DD Do`, `DDD DDDo DDDD` (day of year), `d do dd ddd dddd` and `e`/`E` (weekday), `W WW Wo` + `GGGG GG` (ISO week and its year), `w ww wo` + `gggg gg` + `e` (locale week); `[text]` is literal, every other letter stays as typed. A name that does not fix one day (year with month and day, or with day of year, or a week year with week and weekday) falls back to `YYYY-MM-DD`. Like Obsidian (Moment's locale follows the app language), names, ordinals and the locale week follow the app language, with Moment's own locale data: English `Sa`/`Sat`/`Saturday`, `7th`, weeks start Sunday and week 1 holds 1 January; German `Sa`/`Sa.`/`Samstag`, `7.`, `März`/`Okt.`, weeks start Monday and week 1 holds 4 January (ISO). Switching the app language therefore renames future daily notes whose format uses names or ordinals. No time tokens (a daily note has no time). The calendar view itself (month heading, weekday row, and the first day of the week when that follows the language; a day's screen-reader label stays in the app language) uses Settings > Extensions > "Calendar language" (default: the app language; English or German; `calendar::lang`); daily note names stay with the app language.
 

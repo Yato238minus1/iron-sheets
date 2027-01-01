@@ -527,6 +527,7 @@ impl App {
         iron_sheets_app_core::sidebar::moves::poll(st);
         command::poll_trash(st);
         command::poll_copies(st);
+        iron_sheets_app_core::command::poll_note_jobs(st);
         #[cfg(feature = "calendar")]
         iron_sheets_app_core::calendar::poll(st);
         command::poll_saves(st);

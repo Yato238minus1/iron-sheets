@@ -24,6 +24,7 @@ mod copy;
 #[cfg(feature = "d2")]
 mod d2;
 mod edit;
+mod extract;
 mod files;
 mod github;
 mod nav;
@@ -40,6 +41,7 @@ pub(crate) use copy::asks_to_wait;
 pub use copy::{CopyHow, CopyJobs, attachment_dir, finish_jobs, poll_copies};
 pub use edit::nth_line_start;
 use edit::{apply_transaction, put_cursor_on_line};
+pub use extract::{NoteJobs, Source, link_name_problem, poll_note_jobs};
 pub(crate) use files::focus_editor_on;
 pub(crate) use files::trash_untitled;
 pub use files::{clean_ext, name_problem, poll_trash};
@@ -314,6 +316,11 @@ pub enum Command {
     Apply(PathBuf, Transaction),
     Table(iron_sheets_md::table::Op),
     InsertTable,
+    #[cfg(feature = "calendar")]
+    InsertTemplate,
+    #[cfg(feature = "calendar")]
+    InsertTemplateFile(PathBuf),
+    ExtractSelection,
     ConvertVirtualLink,
     MakeGithubCompatible,
     #[cfg(feature = "d2")]
@@ -1155,6 +1162,27 @@ static COMMANDS: &[CommandInfo] = &[
             .filter(|p| FileKind::from_path(p) == FileKind::Markdown)
             .map(|_| Command::InsertTable)
     ),
+    #[cfg(feature = "calendar")]
+    cmd!(
+        "note.insert_template",
+        crate::tr_noop!("Insert template..."),
+        None,
+        None,
+        |s| s
+            .active_path()
+            .filter(|p| FileKind::from_path(p) == FileKind::Markdown)
+            .map(|_| Command::InsertTemplate)
+    ),
+    cmd!(
+        "note.extract",
+        crate::tr_noop!("Extract selection into a new note..."),
+        None,
+        None,
+        |s| s
+            .active_path()
+            .filter(|p| FileKind::from_path(p) == FileKind::Markdown)
+            .map(|_| Command::ExtractSelection)
+    ),
     cmd!(
         "note.github",
         crate::tr_noop!("Make GitHub compatible"),
@@ -1917,6 +1945,7 @@ fn prompt_submit(state: &mut CoreMut<'_>, action: PromptAction, value: String) {
         }
         PromptAction::NewNote { dir } => files::create_note(state, &dir, &value),
         PromptAction::NewFolder { parent } => files::create_folder(state, &parent, &value),
+        PromptAction::Extract { dir, source } => extract::extract(state, dir, source, &value),
         PromptAction::Rename { path } => files::rename(state, path, value),
         PromptAction::GoToLine { path } => {
             if let Some(line) = crate::dialogs::line_number(&value) {
@@ -2311,9 +2340,16 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
             insert,
             select,
         } => edit::apply_edit(state, &path, range, insert, select),
-        Apply(path, tx) => apply_transaction(state, &path, tx),
+        Apply(path, tx) => {
+            apply_transaction(state, &path, tx);
+        }
         Table(op) => edit::table(state, op),
         InsertTable => edit::insert_table(state),
+        #[cfg(feature = "calendar")]
+        InsertTemplate => extract::pick_template(state),
+        #[cfg(feature = "calendar")]
+        InsertTemplateFile(path) => extract::insert_template(state, path),
+        ExtractSelection => extract::extract_prompt(state),
         ConvertVirtualLink => crate::vlinks::convert(state),
         MakeGithubCompatible => github::make_github_compatible(state),
         #[cfg(feature = "d2")]

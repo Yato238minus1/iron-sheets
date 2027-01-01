@@ -667,7 +667,7 @@ pub(super) fn create_note(state: &mut CoreMut<'_>, dir: &Path, value: &str) {
     }
 }
 
-fn tell_name_taken(state: &mut CoreMut<'_>, wanted: &Path, made: &Path) {
+pub(super) fn tell_name_taken(state: &mut CoreMut<'_>, wanted: &Path, made: &Path) {
     if wanted == made || wanted.file_stem().is_some_and(|s| s == tr("Untitled")) {
         return;
     }

@@ -303,6 +303,7 @@ pub struct AppState<U = ()> {
     pub pending_trash: usize,
     pub copies: crate::command::CopyJobs,
     pub journal: crate::change_history::Journal,
+    pub note_jobs: crate::command::NoteJobs,
     #[cfg(feature = "calendar")]
     pub daily: crate::calendar::DailyJobs,
     pub pending_move: Option<crate::sidebar::moves::Pending>,
@@ -732,6 +733,7 @@ pub(crate) struct CoreMut<'a> {
     pub(crate) pending_trash: &'a mut usize,
     pub(crate) copies: &'a mut crate::command::CopyJobs,
     pub(crate) journal: &'a mut crate::change_history::Journal,
+    pub(crate) note_jobs: &'a mut crate::command::NoteJobs,
     #[cfg(feature = "calendar")]
     pub(crate) daily: &'a mut crate::calendar::DailyJobs,
     pub(crate) pending_move: &'a mut Option<crate::sidebar::moves::Pending>,
@@ -883,6 +885,7 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         pending_trash: 0,
         copies: Default::default(),
         journal: crate::change_history::Journal::new(dirs_cache_history),
+        note_jobs: Default::default(),
         #[cfg(feature = "calendar")]
         daily: Default::default(),
         pending_move: None,
@@ -1016,6 +1019,7 @@ impl AppState<()> {
             pending_trash: self.pending_trash,
             copies: self.copies,
             journal: self.journal,
+            note_jobs: self.note_jobs,
             #[cfg(feature = "calendar")]
             daily: self.daily,
             pending_move: self.pending_move,
@@ -1759,6 +1763,7 @@ impl<U> AppState<U> {
             pending_trash: &mut self.pending_trash,
             copies: &mut self.copies,
             journal: &mut self.journal,
+            note_jobs: &mut self.note_jobs,
             #[cfg(feature = "calendar")]
             daily: &mut self.daily,
             pending_move: &mut self.pending_move,

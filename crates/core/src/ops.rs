@@ -23,7 +23,11 @@ pub fn create_note(dir: &Path, stem: &str, ext: &str, contents: &str) -> io::Res
             .open(&p)
         {
             Ok(mut f) => {
-                f.write_all(contents.as_bytes())?;
+                if let Err(e) = f.write_all(contents.as_bytes()) {
+                    drop(f);
+                    let _ = std::fs::remove_file(&p);
+                    return Err(e);
+                }
                 return Ok(p);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,

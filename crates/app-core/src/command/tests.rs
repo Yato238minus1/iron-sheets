@@ -5064,3 +5064,4 @@ fn block_links_go_to_the_blocks_line() {
     let said = state.status.current().map(|m| m.text.clone());
     assert_eq!(said.as_deref(), Some("Block \"^nope\" not found in b"));
 }
+mod notes;

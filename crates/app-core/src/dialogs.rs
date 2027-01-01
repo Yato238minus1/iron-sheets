@@ -25,6 +25,10 @@ pub enum PromptAction {
     NewFolder {
         parent: PathBuf,
     },
+    Extract {
+        dir: PathBuf,
+        source: crate::command::Source,
+    },
     Rename {
         path: PathBuf,
     },

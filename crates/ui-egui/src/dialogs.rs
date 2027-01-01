@@ -1,4 +1,4 @@
-use iron_sheets_app_core::command::{Command, name_problem};
+use iron_sheets_app_core::command::{Command, link_name_problem, name_problem};
 pub use iron_sheets_app_core::dialogs::*;
 use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_app_core::platform::Waker;
@@ -535,6 +535,7 @@ fn prompt(
     let nested = match action {
         PromptAction::SaveUntitled { .. } => Some(true),
         PromptAction::NewNote { .. }
+        | PromptAction::Extract { .. }
         | PromptAction::NewFolder { .. }
         | PromptAction::Rename { .. }
         | PromptAction::Clash(_) => Some(false),
@@ -545,7 +546,12 @@ fn prompt(
         | PromptAction::MoveTo { .. } => None,
     };
     let moving = matches!(action, PromptAction::MoveTo { .. });
-    let problem = nested.and_then(|n| name_problem(value, n));
+    let extracting = matches!(action, PromptAction::Extract { .. });
+    let check = |text: &str| match nested {
+        _ if extracting => link_name_problem(text),
+        n => n.and_then(|n| name_problem(text, n)),
+    };
+    let problem = check(value);
     let heading = ui.label(label);
     let err = ui.visuals().error_fg_color;
     let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
@@ -556,7 +562,7 @@ fn prompt(
         marked.background = err.gamma_multiply(0.45);
         let mut job = egui::text::LayoutJob::default();
         let mut at = 0;
-        let bad = nested.and_then(|n| name_problem(text, n)).map(|p| p.1);
+        let bad = check(text).map(|p| p.1);
         for r in bad.unwrap_or_default() {
             job.append(&text[at..r.start], 0.0, plain.clone());
             job.append(&text[r.clone()], 0.0, marked.clone());
@@ -655,7 +661,10 @@ fn prompt(
         let open_id = egui::Id::NULL.with("iron_sheets_prompt_dirs_open");
         let mut open = ui
             .data(|d| d.get_temp::<bool>(open_id))
-            .unwrap_or(!matches!(action, PromptAction::NewNote { .. }));
+            .unwrap_or(!matches!(
+                action,
+                PromptAction::NewNote { .. } | PromptAction::Extract { .. }
+            ));
         let cur = dirs.get(*dir_sel).map_or("", |d| d.0.as_str());
         let color = ui.visuals().weak_text_color();
         let t = if open { 1.0 } else { 0.0 };
@@ -747,7 +756,7 @@ fn prompt(
     enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let ok_label = match action {
         PromptAction::SaveUntitled { .. } => tr("Save"),
-        PromptAction::NewNote { .. } => tr("Create note"),
+        PromptAction::NewNote { .. } | PromptAction::Extract { .. } => tr("Create note"),
         PromptAction::NewFolder { .. } => tr("Create folder"),
         PromptAction::NewWorkspace => tr("Create workspace"),
         PromptAction::MoveTo { .. } => tr("Move"),
@@ -782,6 +791,7 @@ fn prompt(
                 if let (
                     PromptAction::SaveUntitled { dir, .. }
                     | PromptAction::NewNote { dir }
+                    | PromptAction::Extract { dir, .. }
                     | PromptAction::MoveTo { dir, .. },
                     Some((_, chosen)),
                 ) = (&mut *action, dirs.get(*dir_sel))

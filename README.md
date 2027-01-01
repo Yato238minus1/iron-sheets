@@ -85,7 +85,7 @@ On by default unless marked off. Build a subset with `--no-default-features --fe
 | `font-lilex` | the Lilex font, default in the editor and preview (else Hack and Ubuntu) |
 | `kanban` | Kanban boards |
 | `git` | Git status, diff gutter, Git panel |
-| `calendar` | calendar and daily notes |
+| `calendar` | calendar, daily notes and "Insert template" |
 | `quotes` | a random quote on the empty tab (off) |
 | `spell` | spell check |
 | `spell-download` | download dictionaries in Settings |
