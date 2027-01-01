@@ -282,6 +282,8 @@ fn swap_in(
         return Err(io::Error::other("not a regular file"));
     }
     let old = old.map(|m| m.permissions());
+    #[cfg(windows)]
+    let existed = old.is_some();
     if old.as_ref().is_some_and(std::fs::Permissions::readonly) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -296,6 +298,12 @@ fn swap_in(
     if let Some(p) = old {
         let _ = std::fs::set_permissions(&tmp, p);
     }
+    #[cfg(windows)]
+    let mtime = if existed && crate::carry::carry_over(path, &tmp) {
+        std::fs::metadata(&tmp).and_then(|m| m.modified()).ok()
+    } else {
+        mtime
+    };
     check(path)
         .and_then(|()| std::fs::rename(&tmp, path))
         .inspect_err(|_| {
@@ -684,5 +692,128 @@ mod tests {
         assert!(
             matches!(err, BoundedLoadError::Io(ref e) if e.kind() == io::ErrorKind::IsADirectory)
         );
+    }
+
+    #[cfg(windows)]
+    fn stream(p: &Path, name: &str) -> PathBuf {
+        let mut s = p.as_os_str().to_owned();
+        s.push(":");
+        s.push(name);
+        PathBuf::from(s)
+    }
+
+    #[cfg(windows)]
+    fn icacls(p: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("icacls")
+            .arg(p)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "icacls {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_save_keeps_named_streams() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        std::fs::write(&p, "old").unwrap();
+        std::fs::write(
+            stream(&p, "Zone.Identifier"),
+            "[ZoneTransfer]\r\nZoneId=3\r\n",
+        )
+        .unwrap();
+        std::fs::write(stream(&p, "second"), vec![7u8; 100_000]).unwrap();
+        for save in [atomic_write, atomic_write_unflushed] {
+            save(&p, b"new").unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), b"new");
+            assert_eq!(
+                std::fs::read_to_string(stream(&p, "Zone.Identifier")).unwrap(),
+                "[ZoneTransfer]\r\nZoneId=3\r\n"
+            );
+            assert_eq!(
+                std::fs::read(stream(&p, "second")).unwrap(),
+                vec![7u8; 100_000]
+            );
+        }
+        let m = save_text(&p, "newer", LineEnding::Lf, false).unwrap();
+        assert_eq!(m, std::fs::metadata(&p).unwrap().modified().ok());
+        assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_save_keeps_streams_and_rules_of_a_hidden_file() {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        let mut hidden = std::fs::OpenOptions::new();
+        drop(hidden.write(true).create_new(true).attributes(2).open(&p));
+        std::fs::write(stream(&p, "mark"), "kept").unwrap();
+        icacls(&p, &["/grant", "*S-1-1-0:(R)"]);
+        let rules = icacls(&p, &[]);
+        atomic_write(&p, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(stream(&p, "mark")).unwrap(), "kept");
+        assert_eq!(icacls(&p, &[]), rules);
+        assert_ne!(std::fs::metadata(&p).unwrap().file_attributes() & 2, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_save_keeps_explicit_access_rules() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        std::fs::write(&p, "old").unwrap();
+        icacls(&p, &["/grant", "*S-1-1-0:(R)"]);
+        let added = icacls(&p, &[]);
+        atomic_write(&p, b"new").unwrap();
+        assert_eq!(icacls(&p, &[]), added, "a rule added to the inherited ones");
+        let builtin = [
+            545, 546, 547, 551, 555, 556, 558, 559, 562, 568, 569, 573, 578, 580,
+        ];
+        let well_known = [1, 2, 3, 4, 6, 7, 9, 11, 13, 14, 15, 19, 20];
+        let sids: Vec<String> = ["1-0", "2-0", "2-1"]
+            .iter()
+            .map(|s| format!("*S-1-{s}"))
+            .chain(well_known.iter().map(|n| format!("*S-1-5-{n}")))
+            .chain(builtin.iter().map(|n| format!("*S-1-5-32-{n}")))
+            .collect();
+        let allow: Vec<String> = sids.iter().map(|s| format!("{s}:(R)")).collect();
+        let deny: Vec<String> = sids.iter().map(|s| format!("{s}:(DC)")).collect();
+        let mut args = vec!["/grant"];
+        args.extend(allow.iter().map(String::as_str));
+        args.push("/deny");
+        args.extend(deny.iter().map(String::as_str));
+        icacls(&p, &args);
+        let long = icacls(&p, &[]);
+        atomic_write(&p, b"new").unwrap();
+        assert_eq!(
+            icacls(&p, &[]),
+            long,
+            "more rules than the first buffer holds"
+        );
+        icacls(&p, &["/inheritance:d"]);
+        let own = icacls(&p, &[]);
+        assert_ne!(own, added);
+        atomic_write(&p, b"newer").unwrap();
+        assert_eq!(icacls(&p, &[]), own, "inheritance switched off");
+        assert_eq!(std::fs::read(&p).unwrap(), b"newer");
+        assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_save_keeps_streams_rules_and_attributes_of_a_path_over_260_characters() {
+        use std::os::windows::fs::MetadataExt;
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("d".repeat(120)).join("e".repeat(120));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(format!("{}.md", "n".repeat(60)));
+        std::fs::write(&p, "old").unwrap();
+        std::fs::write(stream(&p, "mark"), "kept").unwrap();
+        atomic_write(&p, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(stream(&p, "mark")).unwrap(), "kept");
+        assert_eq!(std::fs::metadata(&p).unwrap().file_attributes() & 2, 0);
     }
 }

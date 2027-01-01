@@ -1758,7 +1758,7 @@ Measured headless with `crates/app/tests/perf/pdf_perf.rs` (`--profile perf`, fi
   longest frame 7.8 ms (zoom in Split). A Typst note is compiled anew about 63 ms after a key, of which 60 ms are the
   pause the preview waits for by design (`DEBOUNCE`).
 
-## Online-only files (Windows, 2026-12-31)
+## Online-only files and file metadata (Windows, 2026-12-31)
 
 - A file with `FILE_ATTRIBUTE_OFFLINE`, `RECALL_ON_OPEN` or `RECALL_ON_DATA_ACCESS` is not read by the index, the
   workspace search, the prefetcher, the backlink context, the rename preview or the search for a Typst main file
@@ -1768,6 +1768,13 @@ Measured headless with `crates/app/tests/perf/pdf_perf.rs` (`--profile perf`, fi
   (`GetFileInformationByHandleEx`, one call per file). 2000 notes on a loaded machine, best of 9 alternating runs:
   search 79 ms before, 73 ms after; warm index 19.5 ms before, 18.1 ms after. 20,000 notes, warm index done, 3 runs:
   66-187 ms before, 71-140 ms after.
+- Saving stays a write to a temporary file and one rename. Before it, named streams are copied to the temporary file
+  and, if the old file has access rules of its own (or does not inherit), its access rules (`crates/core/src/carry.rs`).
+  `ReplaceFileW` was not used: it can fail with the old file already renamed away (errors 1176 and 1177). Not carried
+  over, as before: owner, audit rules, creation time, object id, NTFS compression and EFS encryption.
+- Time per save of 4 KB, median of 300, 7 alternating runs: without streams 2.4-2.5 ms before and 2.6-2.9 ms after
+  (flushed), 1.9-2.1 and 2.3-2.4 ms (unflushed); with one named stream 2.4-2.6 and 4.3-4.6 ms (flushed), the stream
+  being written and flushed on its own.
 
 ### Start-up on Windows: where the time goes, and why the OpenGL driver is not loaded ahead (2026-12-31)
 

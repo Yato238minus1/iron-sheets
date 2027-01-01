@@ -423,6 +423,8 @@ them again. "Save all" and autosave do not. A tab that goes on to another note a
 one, and quitting asks for it. When the file comes back, nothing is asked. A save into a folder that is gone offers
 "Save as...". For the active note the status bar and the palette have
 the way out: "Reload from disk", "Keep my version" and "Save again" (no default keys; bind them in Settings > Keyboard).
+A save replaces the file as a whole. On Windows the new file keeps the hidden attribute, the named data streams (such
+as the "downloaded from the internet" mark) and the access rules set on the file itself.
 An error stays in the status bar until its time is over or you close it; "Show recent messages" (palette
 `view.messages`) lists the last 20 messages with their buttons, for example all notes whose links could not be updated.
 An untitled note is open in one window only. A workspace shown in another window cannot be renamed or deleted. A link or
