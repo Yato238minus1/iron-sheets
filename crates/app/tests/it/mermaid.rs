@@ -347,6 +347,7 @@ struct Watch {
     last: Vec<(usize, egui::Rect)>,
     strict: bool,
     pace: Duration,
+    finish_work: bool,
 }
 
 fn check_frame(h: &mut H, p: &std::path::Path, w: &mut Watch, what: &str) {
@@ -453,6 +454,15 @@ fn scroll_through(h: &mut H, p: &std::path::Path, w: &mut Watch, dy: f32, what: 
         h.step();
         std::thread::sleep(w.pace);
         check_frame(h, p, w, &format!("{what}-{f}"));
+        let finish = w.finish_work;
+        for _ in wait_frames().take_while(|_| finish) {
+            if background_work(h).is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            h.step();
+            check_frame(h, p, w, &format!("{what}-{f}-work"));
+        }
         if !w.strict {
             wait_quiet_frames(h, 2);
             check_frame(h, p, w, what);
@@ -507,7 +517,7 @@ fn diagrams_unloaded_off_screen_are_back_before_they_scroll_in() {
     let (_fx, mut h, p) = open_many(false, ViewMode::Preview, 0);
     let mut w = warm(&mut h, &p);
     h.state_mut().app().state.ui.md_preview.keep_textures(1);
-    w.pace = Duration::from_millis(16);
+    w.finish_work = true;
     scroll_through(&mut h, &p, &mut w, -60.0, "unloaded-down");
 }
 
