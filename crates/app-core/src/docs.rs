@@ -856,7 +856,7 @@ struct InFlight {
 
 #[derive(Default)]
 struct Next {
-    force: bool,
+    wanted: Option<Arc<str>>,
     announce: bool,
 }
 
@@ -1118,15 +1118,13 @@ impl DocStore {
             hist_error,
         });
         if let (false, Some(next), Some(w)) = (failed, flight.next, self.waker.clone()) {
-            if next.force || !self.docs.get(&path).is_some_and(Doc::autosave_blocked) {
-                self.save_async(&path, next.force, next.announce, &w);
+            let force = next.wanted.is_some();
+            if force || !self.docs.get(&path).is_some_and(Doc::autosave_blocked) {
+                self.start_save(&path, force, next.announce, &w);
             }
         }
-        if closing && !self.saving.contains_key(&path) {
-            self.closing.remove(&path);
-            if !failed {
-                self.drop_doc(&path);
-            }
+        if !self.saving.contains_key(&path) && self.closing.remove(&path) && !failed {
+            self.drop_doc(&path);
         }
         if flight.check && self.docs.contains_key(&path) {
             self.verify(&path);
@@ -1247,9 +1245,12 @@ impl DocStore {
     }
 
     pub fn save_async(&mut self, path: &Path, force: bool, announce: bool, waker: &Arc<dyn Waker>) {
-        if self.closing.contains(path) {
-            return;
+        if !self.closing.contains(path) {
+            self.start_save(path, force, announce, waker);
         }
+    }
+
+    fn start_save(&mut self, path: &Path, force: bool, announce: bool, waker: &Arc<dyn Waker>) {
         if self.waits_for_keep(path, force) {
             return;
         }
@@ -1264,7 +1265,9 @@ impl DocStore {
         }
         if let Some(flight) = self.saving.get_mut(path) {
             let next = flight.next.get_or_insert(Next::default());
-            next.force |= force;
+            if force {
+                next.wanted = self.docs.get(path).map(Doc::shared_text);
+            }
             next.announce |= announce;
             return;
         }
@@ -1367,9 +1370,7 @@ impl DocStore {
         let mut any = false;
         for (p, flight) in &mut self.saving {
             if p.starts_with(path) {
-                if flight.next.as_ref().is_some_and(|n| !n.force) {
-                    flight.next = None;
-                }
+                flight.next.take_if(|n| n.wanted.is_none());
                 any = true;
             }
         }
@@ -1410,7 +1411,7 @@ impl DocStore {
                 return Ok(false);
             }
             let next = flight.next.get_or_insert(Next::default());
-            next.force = true;
+            next.wanted = self.docs.get(path).map(Doc::shared_text);
             return Ok(true);
         }
         let Some(job) = self.snapshot(path) else {
@@ -1587,13 +1588,10 @@ impl DocStore {
 
     pub fn remove(&mut self, path: &Path) {
         if let Some(flight) = self.saving.get_mut(path) {
-            if flight.next.as_ref().is_some_and(|n| !n.force) {
-                flight.next = None;
-            }
-            if flight.next.is_none()
-                && let Some(doc) = self.docs.get_mut(path)
-            {
-                doc.rewind(&flight.text);
+            flight.next.take_if(|n| n.wanted.is_none());
+            let wanted = flight.next.as_ref().and_then(|n| n.wanted.as_ref());
+            if let Some(doc) = self.docs.get_mut(path) {
+                doc.rewind(wanted.unwrap_or(&flight.text));
             }
             self.closing.insert(path.to_path_buf());
         } else {
@@ -2547,14 +2545,23 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let p = t.path().join("a.md");
         std::fs::write(&p, "base").unwrap();
-        let mut s = DocStore::default();
-        assert!(s.open(&p).unwrap().apply_edit(0..0, "first "));
-        s.save_async(&p, true, false, &waker);
-        assert!(s.get_mut(&p).unwrap().apply_edit(0..0, "second "));
-        s.save_async(&p, true, false, &waker);
-        s.remove(&p);
-        s.flush();
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "second first base");
+        for (discard, want) in [(false, "second first base"), (true, "first base")] {
+            std::fs::write(&p, "base").unwrap();
+            let mut s = DocStore::default();
+            assert!(s.open(&p).unwrap().apply_edit(0..0, "first "));
+            s.save_async(&p, true, false, &waker);
+            assert!(s.get_mut(&p).unwrap().apply_edit(0..0, "second "));
+            s.save_async(&p, true, false, &waker);
+            assert!(s.get_mut(&p).unwrap().apply_edit(0..0, "discarded "));
+            if discard {
+                s.discard(&p);
+            } else {
+                s.remove(&p);
+            }
+            s.flush();
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), want);
+            assert!(s.get(&p).is_none(), "closed after the last save");
+        }
     }
 
     #[test]

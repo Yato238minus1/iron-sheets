@@ -641,7 +641,7 @@ fn leave<U>(st: &mut AppState<U>, mut s: Session) {
     s.take_written(written, &mut st.status);
     let images = s.blobs.list.iter().map(|b| &b.path).chain(&s.blobs.past);
     for f in s.files.iter().chain(images) {
-        st.docs.remove(f);
+        st.docs.discard(f);
         for _ in st.tabs.tabs.iter().filter(|t| t.path == *f) {
             st.commands.push(Command::CloseTabByPath {
                 path: f.clone(),
