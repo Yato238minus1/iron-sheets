@@ -36,6 +36,7 @@ pub use fed::{Limits, find, run};
 mod fed {
     #[cfg(unix)]
     use super::kill_group;
+    #[cfg(windows)]
     use super::kill_tree;
     use crate::i18n::{fill, tr};
     use std::io::{self, Read, Write};
@@ -208,7 +209,10 @@ mod fed {
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
             };
-            kill_tree(&mut family.child);
+            #[cfg(windows)]
+            if family.job.is_none() {
+                kill_tree(&mut family.child);
+            }
             return Err(why);
         };
         if let Ok(Err(e)) = fed.recv_timeout(GRACE)
