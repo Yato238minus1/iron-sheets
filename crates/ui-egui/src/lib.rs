@@ -45,6 +45,8 @@ pub mod os_drag;
 pub mod os_motion;
 #[cfg(windows)]
 mod os_session;
+#[cfg(target_os = "linux")]
+mod os_signal;
 pub mod palette;
 #[cfg(feature = "pdf-view")]
 pub mod pdf;
