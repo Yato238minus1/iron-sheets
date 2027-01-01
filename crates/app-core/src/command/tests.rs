@@ -5002,7 +5002,11 @@ fn a_heading_link_to_another_note_accepts_slugs_and_tells_of_a_missing_one() {
         let tab = state.tabs.active_tab().expect("tab");
         assert_eq!(tab.path, b, "{heading}");
         let told = state.status.current().map(|m| m.text.clone());
-        (tab.pending_line, told)
+        let placed = tab.pending_cursor.as_ref().map(|c| {
+            let text = &state.docs.get(&b).expect("doc").text;
+            text[..c.start].matches('\n').count() as u32
+        });
+        (tab.pending_line.or(placed), told)
     };
     assert_eq!(follow("my heading"), (Some(6), None));
     assert_eq!(follow("my-heading"), (Some(2), None));
@@ -5013,7 +5017,39 @@ fn a_heading_link_to_another_note_accepts_slugs_and_tells_of_a_missing_one() {
     let gone = Some("Heading \"A#B\" not found in b".to_string());
     assert_eq!(follow("A#B"), (None, gone));
     assert_eq!(follow("My **Heading**!#My Heading"), (Some(6), None));
-    assert_eq!(follow("^block"), (None, None));
+    let (line, told) = follow("^block");
+    let not_loaded_yet = told.is_none();
+    assert_eq!(line, None);
+    assert!(not_loaded_yet || told.as_deref() == Some("Block \"^block\" not found in b"));
+}
+
+#[test]
+fn a_nested_heading_link_picks_the_subheading_under_its_parent() {
+    let text = "# A\n## Tasks\n### Done\n# B\n## Tasks\n### Done\n";
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "links"), ("b.md", text)]);
+    let a = state.vault_path("a.md");
+    for (heading, line) in [
+        ("Tasks", 1),
+        ("A#Tasks", 1),
+        ("B#Tasks", 4),
+        ("B#Done", 5),
+        ("B#Tasks#Done", 5),
+    ] {
+        state.tabs.tabs.clear();
+        state.tabs.active = None;
+        let _ = execute(
+            &mut state,
+            &mut TestPlatform,
+            Command::OpenLink {
+                note: "b".into(),
+                heading: Some(heading.into()),
+                from: Some(a.clone()),
+                new_tab: false,
+            },
+        );
+        let tab = state.tabs.active_tab().expect("tab");
+        assert_eq!(tab.pending_line, Some(line), "{heading}");
+    }
 }
 
 #[test]

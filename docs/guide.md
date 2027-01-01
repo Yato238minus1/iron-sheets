@@ -70,7 +70,7 @@ Instead of the usual `()[]`, `[[]]` is also supported. Hovering with CTRL also s
 
 `[[Note#Heading]]` and `[text](Note.md#heading)` open the note at that heading, written as its text (case ignored) or as its GitHub slug (`my-heading`, `my-heading-1` for the second of the same name). When the note has no such heading it opens at the top and a notice says so.
 
-`[[#Heading]]` stays in the note, also in one that is not saved yet, and `[[Note#Heading#Subheading]]` goes to the subheading below that heading. While you type, `[[#` offers the headings of the note as it stands in the editor, `[[#^` its block ids and `[^` its footnotes.
+`[[#Heading]]` stays in the note, also in one that is not saved yet, and `[[Note#Heading#Subheading]]` goes to the subheading below that heading. While you type, `[[#` offers the headings of the note as it stands in the editor, `[[#^` its block ids and `[^` its footnotes. `[[Note#` offers the headings of that note, and a further `#` (`[[Note#Heading#`, `[[#Heading#`) only the subheadings below the heading before it. A heading whose text an earlier one of the same list already has is inserted with as much of its parents as it needs (`B#Tasks`). `[[##text` searches the headings of all notes in the workspace and inserts the full `[[Note#Heading]]`.
 
 `[[Note#^id]]`, `[[#^id]]` and `[text](Note.md#^id)` go to the block that ends with `^id`, from the editor and the preview; a missing id gives a notice in the same way.
 

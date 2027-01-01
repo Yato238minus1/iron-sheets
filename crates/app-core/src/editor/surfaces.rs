@@ -2,6 +2,7 @@ use super::wiki_model::Item;
 use crate::i18n::tr;
 use crate::tr_noop;
 use iron_sheets_core::fuzzy::fuzzy_rank_scores;
+use iron_sheets_core::links::Heading;
 use iron_sheets_md::edit::line_start;
 
 pub(super) const CALLOUT: &str = "#callout";
@@ -211,6 +212,7 @@ fn footnote(text: &str, ls: usize, cursor: usize) -> Option<Found<'_>> {
 
 pub(super) fn in_note(
     list: &str,
+    above: &str,
     text: &str,
     query: &str,
     md: bool,
@@ -222,24 +224,78 @@ pub(super) fn in_note(
             .into_iter()
             .map(|d| Item::fixed(d.label.into(), short(d.body), d.label.into()))
             .collect(),
-        HERE if query.starts_with('^') => iron_sheets_md::model::block_ids(text)
-            .into_iter()
-            .map(|(id, body)| Item::fixed(format!("^{id}"), short(body), format!("^{id}")))
-            .collect(),
-        HERE => crate::fold::titles(text)
-            .into_iter()
-            .map(|h| {
-                let insert = match md {
-                    true => iron_sheets_md::github::heading_anchor(&h.text),
-                    false => h.text.clone(),
-                };
-                Item::fixed(h.text, format!("H{}", h.level), insert)
-            })
-            .collect(),
+        HERE if above.is_empty() && query.starts_with('^') => {
+            iron_sheets_md::model::block_ids(text)
+                .into_iter()
+                .map(|(id, body)| Item::fixed(format!("^{id}"), short(body), format!("^{id}")))
+                .collect()
+        }
+        HERE => {
+            return Some(headings(
+                &crate::fold::titles(text),
+                above,
+                query,
+                md,
+                limit,
+            ));
+        }
         _ => return None,
     };
     let ranked = fuzzy_rank_scores(query, all.iter().map(|i| (i, i.label.as_str())), limit);
     Some(ranked.into_iter().map(|(i, _)| i.clone()).collect())
+}
+
+pub(super) fn headings(
+    all: &[Heading],
+    above: &str,
+    query: &str,
+    md: bool,
+    limit: usize,
+) -> Vec<Item> {
+    let mut section = all;
+    if !above.is_empty() {
+        let titles: Vec<&str> = all.iter().map(|h| h.text.as_str()).collect();
+        let Some(i) = iron_sheets_md::model::heading_index(&titles, above) else {
+            return Vec::new();
+        };
+        let below = &all[i + 1..];
+        let end = below.iter().position(|h| h.level <= all[i].level);
+        section = &below[..end.unwrap_or(below.len())];
+    }
+    let ranked = section.iter().enumerate().map(|h| (h, h.1.text.as_str()));
+    fuzzy_rank_scores(query, ranked, limit)
+        .into_iter()
+        .map(|((i, h), _)| {
+            let insert = match md {
+                true => iron_sheets_md::github::heading_anchor(&h.text),
+                false => heading_link(section, i),
+            };
+            Item::fixed(h.text.clone(), format!("H{}", h.level), insert)
+        })
+        .collect()
+}
+
+pub(super) fn heading_link(section: &[Heading], i: usize) -> String {
+    let lands = |parts: &[&str]| {
+        let end = parts.iter().try_fold(0, |from, part| {
+            let part = part.to_lowercase();
+            let at = section[from..]
+                .iter()
+                .position(|h| h.text.to_lowercase() == part)?;
+            Some(from + at + 1)
+        });
+        end == Some(i + 1)
+    };
+    let mut parts = vec![section[i].text.as_str()];
+    let (mut at, mut level) = (i, section[i].level);
+    while !lands(&parts) {
+        let Some(up) = section[..at].iter().rposition(|h| h.level < level) else {
+            break;
+        };
+        (at, level) = (up, section[up].level);
+        parts.insert(0, &section[up].text);
+    }
+    parts.join("#")
 }
 
 fn snippet(text: &str, ls: usize, cursor: usize) -> Option<Found<'_>> {

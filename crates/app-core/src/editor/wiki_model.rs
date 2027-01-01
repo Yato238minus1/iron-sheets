@@ -32,6 +32,8 @@ const FLAG_DIR: u8 = 8;
 const FLAG_TWIN: u8 = 16;
 const FLAG_ALIAS: u8 = 32;
 
+const ALL_HEADINGS: &str = "##";
+
 struct Cand {
     label: String,
     label_folded: String,
@@ -637,6 +639,7 @@ struct Request {
     pool: Arc<Pool>,
     folder: Option<Folder>,
     query: String,
+    headings_from: Option<PathBuf>,
 }
 
 type TagList = Arc<[(String, u32)]>;
@@ -652,6 +655,7 @@ struct Done {
     query: String,
     items: Vec<Item>,
     pool: Arc<Pool>,
+    headings: bool,
 }
 
 type Worker = Latest<Request, Done>;
@@ -664,6 +668,22 @@ fn spawn_worker() -> Option<Worker> {
     let mut cached_tags_gen: Option<u64> = None;
     let mut cached_tags: TagList = Arc::default();
     Latest::spawn("wiki-complete", move |req: Request| {
+        if let Some(from) = &req.headings_from {
+            let items = all_headings(&req.idx.read(), &req.query, from);
+            return Done {
+                seq: req.seq,
+                prefetch: false,
+                cands: req.cands,
+                top_items: None,
+                tags: None,
+                key: None,
+                folder: None,
+                query: req.query,
+                items,
+                pool: req.pool,
+                headings: true,
+            };
+        }
         let mut tags_out: Option<(u64, TagList)> = None;
         let (cands, top_out, key, req_pool, from_cache) =
             if req.rebuild && cached_key != Some(req.want_key) {
@@ -756,8 +776,34 @@ fn spawn_worker() -> Option<Worker> {
             query: req.query,
             items,
             pool,
+            headings: false,
         }
     })
+}
+
+fn all_headings(ix: &Index, query: &str, from: &Path) -> Vec<Item> {
+    const BAD: [char; 4] = ['|', '^', '[', ']'];
+    let heads = ix
+        .notes()
+        .flat_map(|m| (m.headings.iter().enumerate()).map(move |(i, h)| ((m, i), h.text.as_str())))
+        .filter(|(_, t)| !t.is_empty() && !t.contains(BAD));
+    fuzzy_rank_scores(query, heads, LIMIT)
+        .into_iter()
+        .filter_map(|((m, i), _)| {
+            let target = ix.wiki_target(&m.path);
+            let target = way_around(ix, &target, &m.path, from).unwrap_or(target);
+            if target.contains(BAD) || target.contains('#') {
+                return None;
+            }
+            let text = &m.headings[i].text;
+            let link = surfaces::heading_link(&m.headings, i);
+            let mut dim = strip_rel_note_ext(&m.rel);
+            if let Some(up) = link.strip_suffix(text.as_str()).filter(|up| !up.is_empty()) {
+                dim = format!("{dim}#{}", up.trim_end_matches('#'));
+            }
+            Some(Item::fixed(text.clone(), dim, format!("{target}#{link}")))
+        })
+        .collect()
 }
 
 pub fn dropped_link(ix: &Index, path: &Path, from: &Path) -> Option<String> {
@@ -908,6 +954,7 @@ struct Pending {
     folder: Option<Folder>,
     query: String,
     rebuild: bool,
+    headings: bool,
 }
 
 #[derive(Default)]
@@ -951,12 +998,11 @@ pub fn heading_ctx(text: &str, cursor: usize) -> Option<(usize, &str, &str)> {
     if inner.contains(['|', ']', '[']) {
         return None;
     }
-    let h = inner.find('#')?;
-    let q = &inner[h + 1..];
-    if q.contains('#') {
-        return None;
+    if let Some(q) = inner.strip_prefix(ALL_HEADINGS) {
+        return Some((ls + idx + 2, ALL_HEADINGS, q));
     }
-    Some((ls + idx + 2 + h + 1, &inner[..h], q))
+    let h = inner.rfind('#')?;
+    Some((ls + idx + 2 + h + 1, &inner[..h], &inner[h + 1..]))
 }
 
 impl WikiModel {
@@ -1110,6 +1156,7 @@ impl WikiModel {
             pool: Arc::default(),
             folder: None,
             query: String::new(),
+            headings_from: None,
         };
         w.request(req, None);
         self.prefetch_pending = Some((seq, key));
@@ -1183,13 +1230,66 @@ impl WikiModel {
         self.note_md_roots(&g);
         let (folder, query) = self.split_folder(note, query);
         let key = (g.generation(), g.file_count());
-        if note.is_some() || key.1 <= SYNC_MAX {
+        let all = note == Some(ALL_HEADINGS);
+        if (note.is_some() && !all) || key.1 <= SYNC_MAX {
             self.pending = None;
             self.rank(&g, note, folder, &query, from);
             return;
         }
         drop(g);
-        self.rank_bg(idx, key, folder, &query, waker);
+        if all {
+            self.rank_headings_bg(idx, key, &query, waker);
+        } else {
+            self.rank_bg(idx, key, folder, &query, waker);
+        }
+    }
+
+    fn rank_headings_bg(
+        &mut self,
+        idx: Arc<RwLock<Index>>,
+        key: RankKey,
+        query: &str,
+        waker: &Arc<dyn Waker>,
+    ) {
+        let note = Some(ALL_HEADINGS);
+        if self.ranked_for == Some(key) && self.same_note(note, None) && self.ranked_query == query
+        {
+            self.pending = None;
+            return;
+        }
+        let sent =
+            (self.pending.as_ref()).is_some_and(|p| p.headings && p.key == key && p.query == query);
+        if !sent {
+            if self.worker.is_none() {
+                self.worker = spawn_worker();
+            }
+            if let Some(w) = &self.worker {
+                self.next_seq += 1;
+                let req = Request {
+                    seq: self.next_seq,
+                    idx,
+                    want_key: key,
+                    rebuild: false,
+                    want_tags: false,
+                    prefetch: false,
+                    cands: self.cands.clone(),
+                    pool: Arc::default(),
+                    folder: None,
+                    query: query.to_string(),
+                    headings_from: Some(self.md_from.clone()),
+                };
+                w.request(req, Some(waker.clone()));
+                self.pending = Some(Pending {
+                    seq: self.next_seq,
+                    key,
+                    folder: None,
+                    query: query.to_string(),
+                    rebuild: false,
+                    headings: true,
+                });
+            }
+        }
+        self.keep_matching(note, None, query);
     }
 
     fn split_folder<'a>(
@@ -1232,6 +1332,10 @@ impl WikiModel {
 
     pub fn listing(&self) -> bool {
         self.ctx.is_some_and(|c| !c.tag) && self.items.is_empty() && self.pending.is_some()
+    }
+
+    pub fn listing_headings(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.headings)
     }
 
     fn poll(&mut self) {
@@ -1280,9 +1384,14 @@ impl WikiModel {
             return;
         };
         let is_current = self.pending.as_ref().is_some_and(|p| done.seq == p.seq);
+        let headings_key = self.pending.as_ref().filter(|p| p.headings).map(|p| p.key);
         if is_current {
             self.pending = None;
-        } else if self.pending.is_none() || !self.items.is_empty() {
+        } else if done.headings
+            || headings_key.is_some()
+            || self.pending.is_none()
+            || !self.items.is_empty()
+        {
             return;
         }
         if let (Some(key), Some(have)) = (done.key, self.gen_key)
@@ -1297,6 +1406,12 @@ impl WikiModel {
             .filter(|_| self.chosen)
             .map(|i| i.insert.clone());
         let key = (self.gen_key.map_or(0, |k| k.0), self.cands.len());
+        if let Some(key) = headings_key {
+            self.apply_items(key, None, &done.query, done.items, picked);
+            self.ranked_note = Some(ALL_HEADINGS.to_string());
+            self.ranked_md = false;
+            return;
+        }
         self.apply_items(key, done.folder, &done.query, done.items, picked);
         if Arc::ptr_eq(&self.cands, &done.cands) {
             push_pool(&mut self.pool_stack, done.pool);
@@ -1425,7 +1540,11 @@ impl WikiModel {
             || !self.same_note(None, folder.as_ref())
             || self.ranked_query != query;
         let already_dispatched = self.pending.as_ref().is_some_and(|p| {
-            p.key == key && p.query == query && p.folder == folder && (!rebuild || p.rebuild)
+            !p.headings
+                && p.key == key
+                && p.query == query
+                && p.folder == folder
+                && (!rebuild || p.rebuild)
         });
         if (rebuild || stale) && !already_dispatched {
             if rebuild {
@@ -1448,6 +1567,7 @@ impl WikiModel {
                     pool: base.cloned().unwrap_or_default(),
                     folder: folder.clone(),
                     query: query.to_string(),
+                    headings_from: None,
                 };
                 w.request(req, Some(waker.clone()));
                 self.pending = Some(Pending {
@@ -1456,6 +1576,7 @@ impl WikiModel {
                     folder: folder.clone(),
                     query: query.to_string(),
                     rebuild,
+                    headings: false,
                 });
             }
         }
@@ -1636,24 +1757,30 @@ impl WikiModel {
     }
 
     fn rank_fixed(&mut self, list: Option<&str>, query: &str, text: &str, from: &Path) -> bool {
-        let Some(list) =
-            list.filter(|n| *n == surfaces::HERE || n.starts_with('#') && *n != TAG_KEY)
-        else {
+        let Some(list) = list else {
             return false;
         };
+        let tag = self.ctx.is_some_and(|c| c.tag);
+        let (name, above) = match list.split_once('#') {
+            Some(parts) if !tag && list != ALL_HEADINGS => parts,
+            _ => (list, ""),
+        };
+        if !(name == surfaces::HERE || tag && name.starts_with('#') && name != TAG_KEY) {
+            return false;
+        }
         self.pending = None;
         let at = self.ctx.map_or(0, |c| c.start);
         let md = self.ctx.is_some_and(|c| c.md.is_some());
-        let here = matches!(list, surfaces::HERE | surfaces::FOOTNOTE)
+        let here = matches!(name, surfaces::HERE | surfaces::FOOTNOTE)
             .then(|| (from.to_path_buf(), at, text.len()));
         if self.ranked_note.as_deref() != Some(list)
             || self.ranked_query != query
             || self.ranked_here != here
         {
             self.ranked_here = here;
-            self.items = surfaces::in_note(list, text, query, md, LIMIT)
-                .unwrap_or_else(|| surfaces::items(list, query, at, LIMIT));
-            self.inner_hits = list == surfaces::EMOJI
+            self.items = surfaces::in_note(name, above, text, query, md, LIMIT)
+                .unwrap_or_else(|| surfaces::items(name, query, at, LIMIT));
+            self.inner_hits = name == surfaces::EMOJI
                 && (self.items.first()).is_some_and(|i| {
                     let name = i.insert.trim_start_matches(':');
                     !name.starts_with(&query.to_ascii_lowercase())
@@ -1740,7 +1867,9 @@ impl WikiModel {
                     rank_items(self.cands.cands.iter(), query)
                 };
             }
+            Some(ALL_HEADINGS) => self.items = all_headings(ix, query, from),
             Some(n) => {
+                let (n, above) = n.split_once('#').unwrap_or((n, ""));
                 let md = self.ctx.is_some_and(|c| c.md.is_some());
                 let target = if n.is_empty() {
                     None
@@ -1756,26 +1885,7 @@ impl WikiModel {
                     target.or_else(|| ix.by_path(from))
                 };
                 if let Some(meta) = id.and_then(|i| ix.get(i)) {
-                    let ranked = fuzzy_rank_scores(
-                        query,
-                        meta.headings.iter().map(|h| (h, h.text.as_str())),
-                        LIMIT,
-                    );
-                    for (h, _) in ranked {
-                        self.items.push(Item {
-                            label: h.text.clone(),
-                            dim: format!("H{}", h.level),
-                            insert: if md {
-                                iron_sheets_md::github::heading_anchor(&h.text)
-                            } else {
-                                h.text.clone()
-                            },
-                            rel: None,
-                            dir: false,
-                            twin: false,
-                            alias: false,
-                        });
-                    }
+                    self.items = surfaces::headings(&meta.headings, above, query, md, LIMIT);
                 }
             }
         }
@@ -2782,6 +2892,140 @@ mod tests {
         }
     }
 
+    const NESTED: &[(&str, &str)] = &[
+        ("Welcome.md", "# Welcome\n"),
+        (
+            "N.md",
+            "# A\n## Tasks\n### Done\n# B\n## Tasks\n### Open\n# C\n",
+        ),
+    ];
+
+    fn inserts(m: &WikiModel) -> Vec<&str> {
+        m.items().iter().map(|i| i.insert.as_str()).collect()
+    }
+
+    #[test]
+    fn a_second_hash_offers_only_the_subheadings_below() {
+        let (_d, state) = state_with(NESTED);
+        let mut m = WikiModel::default();
+        for (text, want) in [
+            ("[[N#A#", vec!["Tasks", "Done"]),
+            ("[[N#B#", vec!["Tasks", "Open"]),
+            ("[[N#B#Tasks#", vec!["Open"]),
+            ("[[N#B#op", vec!["Open"]),
+            ("[[N#C#", vec![]),
+            ("[[N#Nope#", vec![]),
+        ] {
+            update(&mut m, &state, text, text.len());
+            assert_eq!(labels(&m), want, "{text}");
+        }
+        let text = "[[N#B#ta";
+        update(&mut m, &state, text, text.len());
+        let op = m.accept(0).expect("accept");
+        assert_eq!((op.range, op.insert.as_str()), (6..8, "Tasks]]"));
+    }
+
+    #[test]
+    fn a_repeated_heading_is_inserted_with_its_parent() {
+        let (_d, state) = state_with(NESTED);
+        let mut m = WikiModel::default();
+        update(&mut m, &state, "[[N#tasks", 9);
+        assert_eq!(inserts(&m), ["Tasks", "B#Tasks"]);
+    }
+
+    #[test]
+    fn subheadings_of_this_note_follow_the_text() {
+        let (_d, state) = state_with(NESTED);
+        let mut m = WikiModel::default();
+        let text = "[[#B#\n\n# A\n## One\n# B\n## Two\n";
+        m.update(&state, text, 5, std::path::Path::new("nowhere/New.md"));
+        assert_eq!(labels(&m), ["Two"]);
+    }
+
+    #[test]
+    fn two_hashes_search_the_headings_of_all_notes() {
+        let (_d, state) = state_with(VAULT);
+        let mut m = WikiModel::default();
+        let text = "see [[## pod";
+        update(&mut m, &state, text, text.len());
+        assert_eq!(labels(&m), ["Podcasts"]);
+        assert_eq!(m.items()[0].dim, "Reading");
+        let op = m.accept(0).expect("accept");
+        assert_eq!(
+            (op.range, op.insert.as_str()),
+            (6..12, "Reading#Podcasts]]")
+        );
+        update(&mut m, &state, "[[##old", 7);
+        assert_eq!(inserts(&m), ["Archive/Plan#Old"]);
+        update(&mut m, &state, "[[##", 4);
+        assert_eq!(m.items().len(), 8);
+        let (_d, state) = state_with(NESTED);
+        update(&mut m, &state, "[[##tasks", 9);
+        let dims: Vec<&str> = m.items().iter().map(|i| i.dim.as_str()).collect();
+        assert_eq!(dims, ["N", "N#B"]);
+        assert_eq!(inserts(&m), ["N#Tasks", "N#B#Tasks"]);
+    }
+
+    #[test]
+    fn heading_search_in_a_big_workspace_runs_off_the_ui_thread() {
+        let (_d, state) = state_with_many(SYNC_MAX + 1);
+        let mut m = WikiModel::default();
+        let text = "[[##N7";
+        update(&mut m, &state, text, text.len());
+        assert!(
+            m.listing() && m.listing_headings(),
+            "answered by the worker"
+        );
+        let t = Instant::now();
+        while m.listing() && t.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(2));
+            update(&mut m, &state, text, text.len());
+        }
+        assert!(!m.items().is_empty());
+        assert!(m.items()[0].insert.contains('#'));
+        update(&mut m, &state, "[[note", 6);
+        let t = Instant::now();
+        while m.items().iter().any(|i| i.insert.contains('#')) || m.items().is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(30), "files again");
+            std::thread::sleep(Duration::from_millis(2));
+            update(&mut m, &state, "[[note", 6);
+        }
+    }
+
+    #[test]
+    #[ignore = "timing probe: cargo test -p iron-sheets-app-core --profile perf --features pdf-view --lib heading_search_time -- --ignored --nocapture"]
+    fn heading_search_time_at_50k_notes() {
+        let (_d, state) = state_with(&[]);
+        for i in 0..50_000 {
+            let dir = state.vault_path(&format!("f{:03}", i % 500));
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            let text = format!("# N{i}\n## Tasks\n# More {i}\n## Chores\n");
+            std::fs::write(dir.join(format!("Note {i:05}.md")), text).expect("write note");
+        }
+        state.indexer.rescan();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(state.indexer.wait_idle(Duration::from_secs(600)), "indexed");
+        assert!(state.indexer.index().read().file_count() >= 50_000);
+        let mut m = WikiModel::default();
+        for text in ["[[##N4999", "[[##N49999", "[[##zzz", "[[##"] {
+            let t = Instant::now();
+            update(&mut m, &state, text, text.len());
+            let first = t.elapsed();
+            let mut worst = first;
+            while m.listing_headings() && t.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(1));
+                let f = Instant::now();
+                update(&mut m, &state, text, text.len());
+                worst = worst.max(f.elapsed());
+            }
+            println!(
+                "PERF wiki headings 50k {text:?}: ready {:?}, key update {first:?}, worst UI call {worst:?}, {} items",
+                t.elapsed(),
+                m.items().len()
+            );
+        }
+    }
+
     #[test]
     fn dismiss_hides_until_the_cursor_leaves_the_link() {
         let (_d, state) = state_with(VAULT);
@@ -2804,7 +3048,9 @@ mod tests {
         update(&mut m, &state, "[[\u{e9}", 3);
         assert!(!m.active(), "cursor inside a char");
         assert_eq!(heading_ctx("a [[Note#he", 11), Some((9, "Note", "he")));
-        assert_eq!(heading_ctx("a [[Note#he#x", 13), None);
+        assert_eq!(heading_ctx("a [[Note#he#x", 13), Some((12, "Note#he", "x")));
+        assert_eq!(heading_ctx("a [[##he", 8), Some((4, "##", "he")));
+        assert_eq!(heading_ctx("[[##C# x", 8), Some((2, "##", "C# x")));
         assert_eq!(heading_ctx("[[Note]]#x", 10), None);
         assert_eq!(heading_ctx("no link", 7), None);
     }

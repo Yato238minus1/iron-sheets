@@ -208,7 +208,11 @@ impl Wiki {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_min_width(260.0);
                 if self.model.listing() {
-                    ui.weak(tr("Listing files..."));
+                    ui.weak(if self.model.listing_headings() {
+                        tr("Listing headings...")
+                    } else {
+                        tr("Listing files...")
+                    });
                 }
                 let items = self.model.items();
                 let sel = self.model.selected();

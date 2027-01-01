@@ -1069,3 +1069,79 @@ fn math_note_typing_in_a_formula() {
         }
     }
 }
+
+#[test]
+fn heading_completion_key_to_list_50k() {
+    use egui_kittest::kittest::Queryable;
+    let fx = Fx::new();
+    let big = fx.notes().join("z_notes");
+    for d in 0..50 {
+        let dir = big.join(format!("d{d:02}"));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        for i in 0..1000 {
+            std::fs::write(
+                dir.join(format!("Note_{d}_{i}.md")),
+                format!("# Alpha {d} {i}\n\n## Tasks\n\n# Beta {d} {i}\n\n## Chores {d} {i}\n"),
+            )
+            .expect("write note");
+        }
+    }
+    let p = fx.notes().join("T.md");
+    std::fs::write(&p, "").expect("write note");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    assert!(
+        h.state_mut()
+            .app()
+            .state
+            .indexer
+            .wait_idle(Duration::from_secs(300)),
+        "indexed"
+    );
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: false,
+        line: None,
+    });
+    settle(&mut h);
+    h.get_by_role(egui::Role::MultilineTextInput).click();
+    settle(&mut h);
+    for (typed, last, want) in [
+        ("[[Note_7_777", "#", "Chores 7 777"),
+        ("[[Note_7_777#Beta 7 777", "#", "Chores 7 777"),
+        ("[[#", "#Chores 7 777", "Chores 7 777"),
+        ("[[#", "# Alpha 9 999", "Alpha 9 999"),
+    ] {
+        let mut ms_all = Vec::new();
+        for _ in 0..5 {
+            h.get_by_role(egui::Role::MultilineTextInput)
+                .type_text(typed);
+            for _ in 0..30 {
+                h.step();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            h.get_by_role(egui::Role::MultilineTextInput)
+                .type_text(last);
+            let t = Instant::now();
+            let mut worst = Duration::ZERO;
+            let mut found = false;
+            while !found && t.elapsed() < Duration::from_secs(5) {
+                let f = Instant::now();
+                h.step();
+                worst = worst.max(f.elapsed());
+                found = h.query_all_by_label_contains(want).next().is_some()
+                    && h.query_all_by_label_contains("Listing ").next().is_none();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            ms_all.push(found.then(|| (ms(t.elapsed()), ms(worst))));
+            h.key_press(egui::Key::Escape);
+            h.step();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.step();
+            h.key_press(egui::Key::Backspace);
+            settle(&mut h);
+        }
+        eprintln!(
+            "PERF heading completion 50k {typed:?}+{last:?} (key to list ms, worst frame ms): {ms_all:?}"
+        );
+    }
+}

@@ -1609,6 +1609,7 @@ that-undo-step-is-outside-this = Dieser Rückgängig-Schritt liegt außerhalb di
 ## crates/ui-egui/src/editor/wiki.rs
 
 listing-files = Dateien werden aufgelistet …
+listing-headings = Überschriften werden aufgelistet …
 
 ## crates/ui-egui/src/git_dialogs.rs
 

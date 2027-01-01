@@ -190,6 +190,34 @@ fn wikilink_autocomplete_offers_files_and_replaces_the_whole_target() {
 }
 
 #[test]
+fn heading_completion_offers_subheadings_and_searches_all_notes() {
+    let (fx, mut h, p) = setup("T.md", "");
+    std::fs::write(
+        fx.notes().join("Guide.md"),
+        "# Setup\n## Install\n### Windows\n# Use\n## Install\n",
+    )
+    .expect("write note");
+    let st = &h.state_mut().app().state;
+    st.indexer.rescan();
+    assert!(st.indexer.wait_idle(Duration::from_secs(30)), "indexed");
+    h.get_by_role(Role::MultilineTextInput)
+        .type_text("[[Guide#Setup#");
+    settle(&mut h);
+    assert!(h.query_by_label_contains("Windows").is_some());
+    shot(&mut h, "heading-subheadings");
+    key(&mut h, Key::Enter);
+    assert_eq!(text(&mut h, &p), "[[Guide#Setup#Install]]");
+    select(&mut h, 0..23);
+    h.get_by_role(Role::MultilineTextInput)
+        .type_text("[[##inst");
+    settle(&mut h);
+    shot(&mut h, "heading-search");
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Enter);
+    assert_eq!(text(&mut h, &p), "[[Guide#Use#Install]]");
+}
+
+#[test]
 fn wikilink_autocomplete_stays_fast_over_50k_files() {
     let fx = Fx::new();
     let big = fx.notes().join("build");
