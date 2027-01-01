@@ -636,6 +636,8 @@ HEAD vs this change, two interleaved runs, medians: 100 KB Source keystroke 0.88
 (`general::perf_typing_100k_source_only`, `general::perf_typing_100k_split_view`): within noise; the default sidebar
 draws its one view directly, without a dock area.
 
+The outline of a Markdown note reads headings only (`links::scan_markdown_headings`, the line loop of the index scan without links and tags) on the UI thread, at most every 150 ms. One `OutlineModel::update` on a generated note dense in links, perf profile, 2027-01-01, median of 21, before -> after: 1 MB 4.1 -> 1.8 ms, 5 MB 20.3 -> 8.7 ms; finding the line starts with `memchr` is part of that (that step alone, 5 MB: 3.9 -> 2.1 ms).
+
 ### Live preview
 
 Cost, 100 KB note, test profile, medians of two runs, Source -> Live: keystroke frame 0.61 / 0.66 -> 0.69 / 0.64 ms, caret down a line 0.41 / 0.47 -> 0.43 / 0.46 ms (p90 0.47 / 0.66 -> 0.72 / 0.61 ms), idle frame 0.35 / 0.34 -> 0.35 / 0.35 ms (`cargo test -p iron-sheets --test perf -- general::perf_typing_100k_source_only general::perf_typing_100k_live --nocapture --test-threads 1`). Blocks (release build, two runs, before -> after): 100 KB note of 700 sections each with a formula, a fence and a task (10 000 lines): keystroke frame 0.28 / 0.28 -> 0.66 / 0.43 ms (the blocks are found anew per edit, about 90 µs for these 10 000 lines), caret down through the blocks 0.23 / 0.23 -> 0.27 / 0.26 ms, idle frame 0.13 / 0.13 -> 0.14 / 0.14 ms; the usual 100 KB note in Live 0.33 / 0.33 -> 0.39 / 0.36 ms per keystroke; Source 0.32 / 0.32 -> 0.37 / 0.33 ms and Split 0.38 / 0.38 -> 0.41 / 0.43 ms per keystroke (run-to-run noise of this size), idle frames unchanged (`cargo test --profile perf -p iron-sheets --test perf -- general::perf_typing_100k_blocks_live general::perf_typing_100k_live general::perf_typing_100k_source_only general::perf_typing_100k_split_view --nocapture --test-threads 1`). Tables, task clicks and callouts (release build, the two test binaries run in turn three times on the same machine, medians of the three runs' medians, before -> after): 100 KB note of 569 sections each with a 4-row table (typing lands in a table, which then shows its source): keystroke frame 0.44 -> 0.54 ms (p90 0.52 -> 0.65 ms; `live::blocks` finds the tables per edit, 59 -> 92 µs for these 9 700 lines, and hashes each table's text as the key of its grid), caret down through the tables 0.32 -> 0.35 ms (p90 0.42 -> 0.53 ms; each table it leaves gets its grid back), idle frame 0.14 -> 0.16 ms (grid lines and cell galleys instead of text rows), no repaints while idle; the usual 100 KB note 0.45 -> 0.47 ms per keystroke, idle 0.16 -> 0.16 ms; the blocks note 0.52 -> 0.53 ms, idle 0.14 -> 0.14 ms (`cargo test --profile perf -p iron-sheets --test perf -- general::perf_typing_100k_tables_live general::perf_typing_100k_live general::perf_typing_100k_blocks_live --nocapture --test-threads 1`). Editing in cells (release build, one run each, before = the table turned to source on entry -> after = the grid stays, a grid made anew per keystroke for the edited table): caret in a cell of a table in the middle of that tables note: keystroke frame 0.75 -> 0.77 ms (p90 1.06 -> 0.90 ms), Tab between cells 0.75 -> 0.38 ms (p90 0.93 -> 0.93 ms; before, Tab typed spaces), caret down 0.50 -> 0.36 ms, idle frame 0.16 -> 0.16 ms, no repaints while idle; the tables note with the caret at its middle 0.78 -> 0.85 ms (p90 0.93 -> 0.94 ms) (`cargo test --profile perf -p iron-sheets --test perf -- general::perf_typing_100k_in_a_table_cell_live general::perf_typing_100k_tables_live --nocapture --test-threads 1`).
@@ -823,6 +825,11 @@ cold_and_warm_index_20k -- --ignored --nocapture`, 9 runs each, old and new in t
 name, so a note edited through another name while the app was closed keeps its old index entry until it is opened or
 changed.
 
+A start or rescan with the same folders applies only changed, new and missing files to the index (`Worker::full_scan`);
+one changed note used to rebuild it whole and with it every list made from it. 20 000 notes, one changed since the last
+start, until the scan is done: 88-110 -> 58-74 ms (same test, old and new in turn, 6 runs each, 2027-01-01). A note whose
+text crashes the scanner is indexed by its name only and does not stop the indexer.
+
 Reconciling non-notes when every note is unchanged (an offline bulk add of 20 000 images to a 200-note workspace, warm start) now writes in sections of 1024 instead of one write: longest stretch a reader could not get the index lock 7.9 / 8.8 / 8.0 -> 2.6 / 3.1 / 2.0 ms, which is the level of plain hydration of the same index (the next, unchanged start: 1.5-6.0 ms with this box's noise); the scan finishes later because of the gaps between sections, 14-16 -> 26-55 ms, off the UI thread (`cargo test -p iron-sheets-core --profile perf --test it -- offline_bulk --ignored --nocapture --test-threads 1`).
 
 Folder notes of folders that are not loaded come from the index (`Index::folder_note`, a `by_stem` lookup) instead of a background read of the hovered folder, so no folder is read just to find its note. The tree caches the answer per folder row and asks again only when the index generation changes. A folder that has a folder note shows its name underlined, so it can be told apart from a plain folder.
@@ -935,6 +942,10 @@ times: 390 000 hits 99.1 / 100.6 / 101.0 -> 73.2 / 77.5 / 76.5 ms, no hits 33.9 
 200 hits 0.2 -> 0.2 ms (`cargo test -p iron-sheets-core --test it bench_search_20k -- --ignored --nocapture`).
 Without the 64 KiB reserve the no-stat read was slower than before (37 -> 41 ms): `read_to_end` without a size hint
 starts an empty buffer with 32-byte probe reads.
+A note with any non-ASCII letter used to be folded character by character. A plain ASCII needle now takes the byte path
+there too (only a needle with `k` in a text with the Kelvin sign does not): 32 notes of 1 MB with one umlaut 17.3 / 17.1
+-> 9.7 / 10.0 ms, plain notes 10 ms (`bench_search_large_notes_with_an_umlaut`, `perf` profile, 2027-01-01). With
+20 000 small notes opening the files dominates and the gain is about 2%.
 
 Opening a daily note (check, template read, folder and file creation) runs on a worker; the tab opens through the
 prefetch once it reports back. A save worker that cannot start is reported as a failed save (the note stays dirty and
@@ -1096,6 +1107,11 @@ and aliases are the same as before now only has its mtime and size refreshed. Wh
 The cases are asserted in `iron-sheets-core` (`indexer_keeps_the_generation_when_nothing_linkable_changed`): prose
 typing, saving the indexed text, an identical rewrite and a repeated event for a known plain file do not bump; a new
 link, an outside change and a new file do, and a later rescan does not read the saved note again.
+
+A text whose links and headings only moved to other lines (Enter near the top of a note) keeps the generation too; the
+link generation rises when links moved, so the links view and backlinks show the new lines. First quick-open results
+after such a pause, 10 000 notes: 29.9 / 17.3 / 16.6 -> 26.1 / 5.0 / 3.3 ms (the same test with
+`state_with_many(10_000)`, test profile, 2027-01-01).
 
 The tag list is built once per generation and shared (`Index::all_tags`); quick-open's `#` mode used to rebuild it on
 every keystroke and the editor's tag completion after every edit pause (one hash-map pass over all notes plus a

@@ -1054,7 +1054,7 @@ impl DocStore {
         Some(SaveJob {
             hist,
             path: path.to_path_buf(),
-            text: doc.text.clone(),
+            text: doc.shared_text(),
             ending: doc.line_ending,
             bom: doc.bom,
             version: doc.version,
@@ -1274,11 +1274,7 @@ impl DocStore {
         let Some(job) = self.snapshot(path) else {
             return;
         };
-        let text = self
-            .docs
-            .get(path)
-            .map(Doc::shared_text)
-            .unwrap_or_default();
+        let text = job.text.clone();
         self.waker = Some(waker.clone());
         match self.saver.send(job, waker) {
             Ok(()) => {
@@ -2106,6 +2102,20 @@ mod tests {
         let d = s.get_mut(&p).unwrap();
         assert!(d.apply_edit(0..1, "") && d.is_dirty());
         assert!(d.apply_edit(0..0, "x") && !d.is_dirty());
+    }
+
+    #[test]
+    fn a_save_job_shares_the_text_instead_of_copying_it() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        std::fs::write(&p, "a").unwrap();
+        let mut s = DocStore::default();
+        assert!(s.open(&p).unwrap().apply_edit(0..0, "b"));
+        let job = s.snapshot(&p).expect("job");
+        assert!(std::ptr::eq(
+            job.text.as_ptr(),
+            s.get(&p).unwrap().shared_text().as_ptr()
+        ));
     }
 
     #[test]

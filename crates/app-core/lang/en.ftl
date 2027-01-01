@@ -1064,6 +1064,7 @@ uninstalled-plugin-name-its-folder-is = Uninstalled plugin { $name }; its folder
 
 cannot-start-background-reader = cannot start background reader
 is-a-folder = is a folder
+the-file-could-not-be-loaded = the file could not be loaded
 
 ## crates/app-core/src/remote_images.rs
 

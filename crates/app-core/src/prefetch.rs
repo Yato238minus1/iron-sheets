@@ -6,6 +6,7 @@ use iron_sheets_md::Document;
 use parking_lot::{Condvar, Mutex};
 use std::hash::BuildHasher;
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -59,6 +60,8 @@ struct Shared {
     cache: Mutex<Cache>,
     closed: std::sync::atomic::AtomicBool,
     busy: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    panic_next: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -482,7 +485,27 @@ fn maybe_parse_markdown(path: &Path, text: &str, cancel: bool) -> Option<(u64, A
     }
 }
 
+impl Shared {
+    #[cfg(test)]
+    fn test_panic(&self) {
+        let armed = self
+            .panic_next
+            .swap(false, std::sync::atomic::Ordering::AcqRel);
+        assert!(!armed, "test panic");
+    }
+}
+
 fn load_for_open(sh: &Shared, path: &Path, stop: &Stop, base: Base) -> io::Result<OpenEntry> {
+    catch_unwind(AssertUnwindSafe(|| read_for_open(sh, path, stop, base))).unwrap_or_else(|_| {
+        Err(io::Error::other(crate::i18n::tr(
+            "the file could not be loaded",
+        )))
+    })
+}
+
+fn read_for_open(sh: &Shared, path: &Path, stop: &Stop, base: Base) -> io::Result<OpenEntry> {
+    #[cfg(test)]
+    sh.test_panic();
     if std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
         return Err(io::Error::other(crate::i18n::tr("is a folder")));
     }
@@ -596,7 +619,9 @@ fn worker(sh: Arc<Shared>) {
                     let q = sh.queue.lock();
                     q.pending_prefetch.is_some() || (!q.open_paused && q.pending_open.is_some())
                 };
-                let result = (|| {
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    sh.test_panic();
                     let file = std::fs::File::open(&path).ok()?;
                     let meta = file.metadata().ok()?;
                     if !meta.is_file()
@@ -629,7 +654,8 @@ fn worker(sh: Arc<Shared>) {
                         parse,
                         bytes,
                     })
-                })();
+                }))
+                .unwrap_or_default();
                 {
                     let mut q = sh.queue.lock();
                     let invalidated = q.in_flight_prefetch_invalidated;
@@ -656,6 +682,32 @@ fn worker(sh: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panic_while_loading_is_reported_and_loading_goes_on() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        std::fs::write(&p, "a").unwrap();
+        let pf = Prefetch::default();
+        let w: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        let arm = || {
+            pf.shared
+                .panic_next
+                .store(true, std::sync::atomic::Ordering::Release);
+        };
+        let wait = std::time::Duration::from_secs(5);
+        arm();
+        pf.request_open(&p, w.clone());
+        pf.wait_idle(wait);
+        assert!(pf.take_open(&p).expect("a result").is_err());
+        arm();
+        pf.request(&p);
+        pf.wait_idle(wait);
+        assert!(!pf.has(&p));
+        pf.request_open(&p, w);
+        pf.wait_idle(wait);
+        assert_eq!(pf.take_open(&p).expect("still serving").unwrap().text, "a");
+    }
 
     #[test]
     fn only_notes_whose_parse_fits_the_cache_are_parsed() {

@@ -221,6 +221,34 @@ fn bench_search_20k_notes() {
 
 #[test]
 #[ignore]
+fn bench_search_large_notes_with_an_umlaut() {
+    let t = tempfile::tempdir().unwrap();
+    for (label, last) in [("ascii", "uber"), ("umlaut", "\u{fc}ber")] {
+        let paths: Vec<PathBuf> = (0..32)
+            .map(|i| {
+                let p = t.path().join(format!("{label}{i}.md"));
+                std::fs::write(&p, "Some Plain markdown text\n".repeat(40_000) + last).unwrap();
+                p
+            })
+            .collect();
+        let q = SearchQuery {
+            text: "zzzz".into(),
+            case_sensitive: false,
+            whole_word: false,
+            regex: false,
+        };
+        let mut best = f64::MAX;
+        for _ in 0..10 {
+            let t0 = Instant::now();
+            search_files(&paths, &q, &AtomicBool::new(false), 100);
+            best = best.min(t0.elapsed().as_secs_f64() * 1e3);
+        }
+        println!("PERF search 32 notes of 1 MB, {label}: {best:.1} ms best of 10");
+    }
+}
+
+#[test]
+#[ignore]
 fn bench_save() {
     let t = tempfile::tempdir().unwrap();
     let plain = t.path().join("plain.md");

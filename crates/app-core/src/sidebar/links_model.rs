@@ -139,7 +139,7 @@ impl LinksModel {
             return;
         };
 
-        let gen_ = ix.generation();
+        let gen_ = ix.generation() + ix.link_generation();
         let id = path.and_then(|p| ix.by_path(p));
         self.waiting_for_index = scanning && path.is_some() && id.is_none();
 
@@ -555,6 +555,25 @@ mod tests {
         assert!(t0.elapsed() >= DEBOUNCE);
         assert_eq!(texts(&m)[0], "Backlinks (2)");
         assert_eq!(m.epoch - resolved, 3);
+    }
+
+    #[test]
+    fn links_moved_to_other_lines_show_the_new_line() {
+        let (_d, state) = state_with(VAULT);
+        let mut m = LinksModel::default();
+        let plan = state.vault_path("Plan.md");
+        let welcome = state.vault_path("Welcome.md");
+        settle(&mut m, &state, &plan);
+        let has = |m: &LinksModel, t: &str| texts(m).iter().any(|r| r == t);
+        assert!(has(&m, "Welcome \u{2014} line 3"), "{:?}", texts(&m));
+        let generation = state.indexer.index().read().generation();
+        (state.indexer).update_from_text(&plan, "\n\n# Plan\n\nBack to [[Welcome]].\n");
+        assert!(state.indexer.wait_idle(Duration::from_secs(10)));
+        assert_eq!(state.indexer.index().read().generation(), generation);
+        settle(&mut m, &state, &plan);
+        assert!(has(&m, "Welcome \u{2014} line 5"), "{:?}", texts(&m));
+        settle(&mut m, &state, &welcome);
+        assert!(has(&m, "Plan \u{2014} line 5"), "{:?}", texts(&m));
     }
 
     #[test]

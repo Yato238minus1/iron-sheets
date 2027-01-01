@@ -617,14 +617,18 @@ fn md_link(line: &str, open: usize, ln: u32, embed: bool, out: &mut NoteScan) ->
 }
 
 pub fn scan_markdown(text: &str) -> NoteScan {
-    scan_markdown_with(text, false)
+    scan_markdown_with(text, false, true)
+}
+
+pub fn scan_markdown_headings(text: &str) -> Vec<Heading> {
+    scan_markdown_with(text, false, false).headings
 }
 
 pub fn scan_markdown_spans(text: &str) -> NoteScan {
-    scan_markdown_with(text, true)
+    scan_markdown_with(text, true, true)
 }
 
-fn scan_markdown_with(text: &str, want_spans: bool) -> NoteScan {
+fn scan_markdown_with(text: &str, want_spans: bool, want_links: bool) -> NoteScan {
     let mut scan = NoteScan {
         want_spans,
         ..Default::default()
@@ -675,7 +679,9 @@ fn scan_markdown_with(text: &str, want_spans: bool) -> NoteScan {
                 line: ln,
             });
             let from = scan.spans.len();
-            scan_inline(&line[skip..], ln, &mut scan);
+            if want_links {
+                scan_inline(&line[skip..], ln, &mut scan);
+            }
             for sp in &mut scan.spans[from..] {
                 sp.start += skip;
                 sp.end += skip;
@@ -717,7 +723,9 @@ fn scan_markdown_with(text: &str, want_spans: bool) -> NoteScan {
             (None, true) => para = Some((idx, idx, ln)),
             (_, false) => para = None,
         }
-        scan_inline(line, ln, &mut scan);
+        if want_links {
+            scan_inline(line, ln, &mut scan);
+        }
     }
     drop_references(text, &mut scan);
     scan.title = fm_title.or_else(|| {
@@ -786,6 +794,16 @@ pub fn scan_typst(text: &str) -> NoteScan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headings_only_scan_finds_what_the_full_scan_finds() {
+        let text = "---\ntitle: T\ntags: [a]\n---\n# One [[w]] #tag\n\n```\n# no\n```\n\n    # indented\n\nSetext [l](a.md)\n===\n\ntwo\nlines\n---\n\n- item\n---\n> # quoted\n> text\n---\n## Two ##\n<div>\n---\n~~~\n## no\n~~~\n### Three\n";
+        for t in [text.to_string(), text.replace('\n', "\r\n")] {
+            let full = scan_markdown(&t).headings;
+            assert!(full.len() >= 4, "{full:?}");
+            assert_eq!(scan_markdown_headings(&t), full);
+        }
+    }
 
     #[test]
     fn wikilink_parsing() {

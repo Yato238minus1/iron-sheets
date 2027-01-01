@@ -149,9 +149,15 @@ type BacklinkMap = FxHashMap<NoteId, Vec<Backlink>>;
 type TagList = Arc<[(String, u32)]>;
 
 fn same_scan(m: &NoteMeta, s: &NoteScan) -> bool {
+    m.headings == s.headings && m.links == s.links && same_but_lines(m, s)
+}
+
+fn same_but_lines(m: &NoteMeta, s: &NoteScan) -> bool {
     m.title == s.title
-        && m.headings == s.headings
-        && m.links == s.links
+        && (m.headings.iter().map(|h| (h.level, &h.text)))
+            .eq(s.headings.iter().map(|h| (h.level, &h.text)))
+        && (m.links.iter().map(|l| (l.embed, &l.target)))
+            .eq(s.links.iter().map(|l| (l.embed, &l.target)))
         && m.tags == s.tags
         && m.aliases == s.aliases
         && m.file_args == s.file_args
@@ -445,6 +451,17 @@ impl Index {
             slot.meta.mtime_ms = mtime_ms;
             slot.meta.size = size;
             self.changes += 1;
+        }
+    }
+
+    fn move_lines(&mut self, path: &Path, scan: NoteScan, mtime_ms: u64, size: u64) {
+        if let Some(id) = self.by_path(path)
+            && let Some(Some(slot)) = self.slots.get_mut(id as usize)
+        {
+            self.link_generation += u64::from(slot.meta.links != scan.links);
+            slot.meta.headings = scan.headings;
+            slot.meta.links = scan.links;
+            self.restamp(path, mtime_ms, size);
         }
     }
 
@@ -1648,13 +1665,21 @@ fn walk(
     items
 }
 
+#[cfg(test)]
+const PANIC_MARK: &str = "%%scanner panics here%%";
+
 fn scan_text(kind: FileKind, path: &Path, text: &str) -> NoteScan {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    match kind {
-        FileKind::Typst => scan_typst(text),
-        FileKind::Excalidraw if !FileKind::is_excalidraw_md(path) => NoteScan::default(),
-        _ => scan_markdown(text),
-    }
+    std::panic::catch_unwind(|| {
+        #[cfg(test)]
+        assert!(!text.contains(PANIC_MARK));
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        match kind {
+            FileKind::Typst => scan_typst(text),
+            FileKind::Excalidraw if !FileKind::is_excalidraw_md(path) => NoteScan::default(),
+            _ => scan_markdown(text),
+        }
+    })
+    .unwrap_or_default()
 }
 
 fn data_from_meta(m: &NoteMeta) -> NoteData {
@@ -1678,6 +1703,7 @@ enum Op {
     Remove(Arc<Path>),
     Insert(Prepared),
     Restamp(PathBuf, u64, u64),
+    MoveLines(PathBuf, NoteData),
 }
 
 enum Found {
@@ -2177,9 +2203,10 @@ impl Worker {
         let check_skip = !materialize_reused && !read_any && !missed_or_new;
         if reused_notes > 0 || check_skip {
             let index = self.shared.index.read();
-            if check_skip && reused_notes == index.len() && index.roots() == self.roots.as_slice() {
+            let same_roots = index.roots() == self.roots.as_slice();
+            if check_skip && reused_notes == index.len() && same_roots {
                 all_notes_unchanged = true;
-            } else if reused_notes > 0 {
+            } else if reused_notes > 0 && (materialize_reused || !same_roots) {
                 entries.retain_mut(|e| {
                     if e.item.kind.is_note() && e.note.is_none() {
                         if let Some(m) = index.by_path(&e.item.path).and_then(|id| index.get(id)) {
@@ -2264,7 +2291,7 @@ impl Worker {
     fn changes(&self, entries: Vec<Entry>) -> Vec<Op> {
         let guard = self.shared.index.read();
         let ix: &Index = &guard;
-        let change = |Entry { item, note }: Entry| {
+        let change = |Entry { item, mut note }: Entry| {
             let known = ix
                 .files
                 .get(item.path.as_path())
@@ -2278,6 +2305,11 @@ impl Worker {
                 {
                     return ((m.mtime_ms, m.size) != (nd.mtime_ms, nd.size))
                         .then_some(Op::Restamp(item.path, nd.mtime_ms, nd.size));
+                }
+                if let Some(m) = f.note.and_then(|id| ix.get(id))
+                    && let Some(nd) = note.take_if(|nd| same_but_lines(m, &nd.scan))
+                {
+                    return Some(Op::MoveLines(item.path, nd));
                 }
             }
             Some(Op::Insert(Prepared::new(
@@ -2304,6 +2336,11 @@ impl Worker {
                     }
                     Op::Restamp(p, mtime_ms, size) => {
                         g.restamp(&p, mtime_ms, size);
+                        false
+                    }
+                    Op::MoveLines(p, nd) => {
+                        g.move_lines(&p, nd.scan, nd.mtime_ms, nd.size);
+                        changed = true;
                         false
                     }
                 };
@@ -2374,6 +2411,27 @@ impl Worker {
                 let (len, changed) = self.sync_non_notes(entries);
                 files_changed = changed;
                 (stats, false, len)
+            } else if self.shared.index.read().roots() == self.roots.as_slice() {
+                let changed = stats.read_any || stats.missed_or_new;
+                let mut ops: Vec<Op> = {
+                    let keep: FxHashSet<&Path> =
+                        entries.iter().map(|e| e.item.path.as_path()).collect();
+                    let ix = self.shared.index.read();
+                    ix.files
+                        .keys()
+                        .filter(|p| !keep.contains(&***p))
+                        .map(|p| Op::Remove(p.clone()))
+                        .collect()
+                };
+                ops.extend(self.changes(entries));
+                files_changed = self.apply(ops);
+                if stats.read_any && !files_changed {
+                    self.shared.index.write().bump();
+                }
+                let ix = self.shared.index.read();
+                self.overrides
+                    .retain(|p| ix.files.contains_key(p.as_path()));
+                (stats, changed, ix.len())
             } else {
                 let mut fresh = Index::with_capacity(self.roots.clone(), entries.len());
                 pipeline(
@@ -2587,11 +2645,13 @@ impl Worker {
             return false;
         };
         let scan = scan_text(kind, path, text);
-        let same = {
+        let (same, moved) = {
             let ix = self.shared.index.read();
             ix.by_path(path)
                 .and_then(|id| ix.get(id))
-                .is_some_and(|m| same_scan(m, &scan))
+                .map_or((false, false), |m| {
+                    (same_scan(m, &scan), same_but_lines(m, &scan))
+                })
         };
         if same {
             return false;
@@ -2601,6 +2661,12 @@ impl Worker {
             .by_path(path)
             .and_then(|id| ix.get(id))
             .map_or(0, |m| m.mtime_ms);
+        if moved {
+            ix.move_lines(path, scan, mtime_ms, text.len() as u64);
+            drop(ix);
+            self.overrides.insert(path.to_path_buf());
+            return true;
+        }
         ix.insert(
             path.to_path_buf(),
             root,
@@ -3021,6 +3087,19 @@ mod tests {
             g0,
             "prose typing must not invalidate the index caches"
         );
+
+        let links = || index.read().link_generation();
+        let line = || {
+            let g = index.read();
+            let m = g.get(g.by_path(&a).unwrap()).unwrap();
+            (m.headings[0].line, m.links[0].line)
+        };
+        let l0 = links();
+        ix.update_from_text(&a, "\n\n# Title\n\n\n[[b]] prose one\n");
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        assert_eq!(generation(), g0, "a shift of lines must not either");
+        assert_eq!(line(), (2, 5));
+        assert!(links() > l0, "backlinks show the new line");
 
         ix.update_from_text(&a, "# Title\n\n[[b]] [[c]]\n");
         assert!(ix.wait_idle(Duration::from_secs(10)));
@@ -4161,6 +4240,29 @@ mod tests {
         assert_eq!(cached.len(), 4);
         assert!(!cached.contains_key(&root.join("n3.md")));
         assert!(cached.contains_key(&root.join("n4.md")));
+    }
+
+    #[test]
+    fn a_note_that_breaks_the_scanner_leaves_the_others_indexed() {
+        let t = tempfile::tempdir().unwrap();
+        let bad = t.path().join("bad.md");
+        let good = t.path().join("good.md");
+        std::fs::write(&bad, format!("# Bad\n{PANIC_MARK}\n")).unwrap();
+        std::fs::write(&good, "# Good\n").unwrap();
+        let ix = Indexer::spawn(vec![t.path().to_path_buf()], None, noop());
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        ix.update_from_text(&bad, format!("# Worse\n{PANIC_MARK}\n"));
+        ix.update_from_text(&good, "# Better\n");
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        let index = ix.index();
+        let g = index.read();
+        let title = |p: &Path| {
+            g.by_path(p)
+                .and_then(|id| g.get(id))
+                .map(|m| m.title.clone())
+        };
+        assert_eq!(title(&bad), Some(None));
+        assert_eq!(title(&good), Some(Some("Better".into())));
     }
 
     #[test]

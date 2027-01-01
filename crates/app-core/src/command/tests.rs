@@ -2262,6 +2262,26 @@ fn typing_pause_at_50k_notes_keeps_the_index_generation_and_the_palette_cache() 
         "PERF typing pause at 50k notes: generation bumps after the re-index {after_typing}, after the save {after_save}; quick-open keystrokes after it {:.1} / {:.1} / {:.1} ms",
         samples[0], samples[1], samples[2]
     );
+    for i in 1..=3 {
+        let g = generation();
+        let text = "\n".repeat(i) + &text;
+        state.indexer.update_from_text(&path, text.as_str());
+        assert!(state.indexer.wait_idle(std::time::Duration::from_secs(30)));
+        m.query = format!("note 12{i}");
+        let t = std::time::Instant::now();
+        m.refresh(&state);
+        while m.pending.is_some() {
+            assert!(t.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_micros(200));
+            m.refresh(&state);
+        }
+        println!(
+            "PERF lines moved at 50k notes: generation bumps {}, quick-open results after {:.1} ms",
+            generation() - g,
+            t.elapsed().as_secs_f64() * 1000.0
+        );
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 #[test]
