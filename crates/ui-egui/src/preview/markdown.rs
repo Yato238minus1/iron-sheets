@@ -2500,7 +2500,11 @@ fn paint_containers(
                             vec2(14.0, 14.0) * m,
                         );
                         let id = ui.scope_id().with(("md-task", pc.tab_id, i, k));
-                        paint_task_box(ui, pc, r, id, *t);
+                        let text = match &l.body {
+                            Body::Text { tb, .. } => tb.galley.text(),
+                            _ => "",
+                        };
+                        paint_task_box(ui, pc, r, id, *t, text);
                     } else if let Some(n) = ordered {
                         let font = |size| egui::FontId::new(size, crate::theme::families().preview);
                         let (label, room) = (format!("{n}."), ind - 6.0 * e);
@@ -2567,9 +2571,12 @@ fn paint_bullet(ui: &egui::Ui, c: Pos2, m: f32, bullet: u8, filled: bool, color:
     }
 }
 
-fn paint_task_box(ui: &mut egui::Ui, pc: &mut Pc, r: Rect, id: Id, t: Task) {
+fn paint_task_box(ui: &mut egui::Ui, pc: &mut Pc, r: Rect, id: Id, t: Task, text: &str) {
     let st = pc.style;
     let rs = ui.interact(r, id, Sense::click());
+    rs.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, pc.text_ok, t.checked, text.trim())
+    });
     let m = r.height() / 14.0;
     let fill = if t.checked {
         st.link
@@ -2591,6 +2598,7 @@ fn paint_task_box(ui: &mut egui::Ui, pc: &mut Pc, r: Rect, id: Id, t: Task) {
         ui.painter()
             .line_segment([c0 + vec2(-1.0, 3.0) * m, c0 + vec2(4.0, -3.5) * m], s);
     }
+    crate::theme::focus_ring(ui, r.expand(3.0), &rs);
     pc.hits.push((r, format!("task:{}", t.offset)));
     if rs.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

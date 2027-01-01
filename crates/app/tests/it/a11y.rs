@@ -1,10 +1,12 @@
 use crate::common::*;
 use egui::accesskit::{
-    Action, ActionData, ActionRequest, Live, Role, TextPosition, TextSelection, TreeId,
+    Action, ActionData, ActionRequest, Live, Role, TextPosition, TextSelection, Toggled, TreeId,
 };
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use iron_sheets::command::Command;
+use iron_sheets_core::config::ViewMode;
 use std::time::Duration;
 
 type H = Harness<'static, Slot>;
@@ -227,4 +229,25 @@ fn messages_are_live_regions_and_progress_is_not() {
     h.state_mut().app().state.journal.restoring = 1;
     h.step();
     assert_eq!(live(&h, "Restoring from the trash…"), Live::Off);
+}
+
+fn open_preview(fx: &Fx, name: &str, text: &str) -> H {
+    let mut h = open(fx, name, text);
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
+    settle(&mut h);
+    wait_background_idle(&mut h);
+    h
+}
+
+fn preview_task_boxes_have_a_name_and_a_state() {
+    let fx = Fx::new();
+    let h = open_preview(&fx, "K.md", "- [ ] buy milk\n- [x] pay rent\n");
+    for (name, want) in [("buy milk", Toggled::False), ("pay rent", Toggled::True)] {
+        let n = h.get_by_role_and_label(Role::CheckBox, name);
+        assert_eq!(n.accesskit_node().toggled(), Some(want), "{name}");
+    }
 }
