@@ -197,30 +197,34 @@ fn no_repo(
     state.commands.extend(out);
 }
 
-fn ask_discard(state: &mut AppState, path: PathBuf, untracked: bool) {
+fn ask_discard(state: &mut AppState, path: PathBuf, letter: char) {
     let name = path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let mut msg = fill(
-        if untracked {
-            tr("Delete the untracked file {name}?")
-        } else {
-            tr(
+        match letter {
+            '?' => tr("Delete the untracked file {name}?"),
+            'D' => tr(
+                "Bring back the deleted file {name}? It returns to its last staged or committed version.",
+            ),
+            _ => tr(
                 "Discard the changes in {name}? The file goes back to its last staged or committed version.",
-            )
+            ),
         },
         &[("name", &name)],
     );
-    msg.push('\n');
-    msg += &fill(
-        tr("A copy is kept first in {folder} (Undo is offered afterwards)."),
-        &[(
-            "folder",
-            &iron_sheets_app_core::git::discard_backup_folder()
-                .display()
-                .to_string(),
-        )],
-    );
+    if letter != 'D' {
+        msg.push('\n');
+        msg += &fill(
+            tr("A copy is kept first in {folder} (Undo is offered afterwards)."),
+            &[(
+                "folder",
+                &iron_sheets_app_core::git::discard_backup_folder()
+                    .display()
+                    .to_string(),
+            )],
+        );
+    }
     if state
         .docs
         .get(&path)
@@ -399,8 +403,8 @@ impl GitPanel {
                 &mut out,
             )
             .or(ask);
-        if let Some((path, untracked)) = ask {
-            ask_discard(state, path, untracked);
+        if let Some((path, letter)) = ask {
+            ask_discard(state, path, letter);
         }
         state.commands.extend(out);
     }
@@ -588,7 +592,7 @@ impl GitPanel {
         snap: &GitSnapshot,
         pid: Id,
         out: &mut Vec<Command>,
-    ) -> (bool, Option<(PathBuf, bool)>) {
+    ) -> (bool, Option<(PathBuf, char)>) {
         let nav = panel_keys(ui, pid);
         let pid_focused = ui.memory(|m| m.has_focus(pid));
         let space = pid_focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space));
@@ -631,7 +635,7 @@ impl GitPanel {
             if del && can_discard(snap, repo, entry, staged) {
                 ask = Some((
                     file_path(snap, repo, entry).0,
-                    snap.repos[repo].changes[entry].y == b'?',
+                    snap.repos[repo].changes[entry].letter(staged),
                 ));
             }
             if nav.enter {
@@ -659,7 +663,7 @@ impl GitPanel {
         pid: Id,
         pid_focused: bool,
         out: &mut Vec<Command>,
-    ) -> Option<(PathBuf, bool)> {
+    ) -> Option<(PathBuf, char)> {
         let mut area = egui::ScrollArea::vertical()
             .id_salt("git_rows")
             .auto_shrink(false);
@@ -746,7 +750,7 @@ impl GitPanel {
                             continue;
                         };
                         match click {
-                            FileClick::Discard(path, untracked) => ask = Some((path, untracked)),
+                            FileClick::Discard(path, letter) => ask = Some((path, letter)),
                             FileClick::Toggle => out.push(toggle_cmd(snap, repo, entry, staged)),
                             FileClick::Open(path) => {
                                 out.extend(path.map(|path| Command::OpenPath {
@@ -983,7 +987,7 @@ fn can_discard(snap: &GitSnapshot, repo: usize, entry: usize, staged: bool) -> b
 }
 
 enum FileClick {
-    Discard(PathBuf, bool),
+    Discard(PathBuf, char),
     Toggle,
     Open(Option<PathBuf>),
 }
@@ -1143,7 +1147,7 @@ fn file_row(
         );
     }
     let click = if dresp.as_ref().is_some_and(egui::Response::clicked) {
-        Some(FileClick::Discard(path, letter == '?'))
+        Some(FileClick::Discard(path, letter))
     } else if bresp.clicked() {
         Some(FileClick::Toggle)
     } else if resp.clicked() {
@@ -1155,10 +1159,10 @@ fn file_row(
         bresp.on_hover_text(verb);
     }
     if let Some(d) = dresp.filter(egui::Response::hovered) {
-        d.on_hover_text(if letter == '?' {
-            tr("Delete this untracked file (a copy is kept)")
-        } else {
-            tr("Discard the changes (a copy is kept)")
+        d.on_hover_text(match letter {
+            '?' => tr("Delete this untracked file (a copy is kept)"),
+            'D' => tr("Bring back the deleted file"),
+            _ => tr("Discard the changes (a copy is kept)"),
         });
     }
     click

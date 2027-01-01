@@ -1164,6 +1164,44 @@ fn the_end_key_shows_the_last_of_many_changes() {
     assert!(last.any(|n| screen.contains_rect(n.rect())));
 }
 
+fn open_changes(fx: &Fx, notes: &Path, at_least: usize) -> H {
+    let mut h = harness(fx.opts(vec![notes.to_path_buf()]));
+    assert!(wait(&mut h, 10, |h| GitModule::of(st(h)).is_some_and(
+        |g| g
+            .snapshot()
+            .repos
+            .first()
+            .is_some_and(|r| r.changes.len() >= at_least)
+    )));
+    open_git_panel(&mut h);
+    h
+}
+
+#[test]
+fn git_discard_of_a_deleted_file_says_it_brings_the_file_back() {
+    if !has_git() {
+        return;
+    }
+    let fx = Fx::new();
+    let notes = fx.notes();
+    init_repo(&notes);
+    git(&notes, &["add", "Welcome.md", "Ideas.md"]);
+    git(&notes, &["commit", "-m", "first"]);
+    std::fs::remove_file(notes.join("Ideas.md")).unwrap();
+    let mut h = open_changes(&fx, &notes, 1);
+
+    h.get_by_label("Discard Ideas.md").click();
+    settle(&mut h);
+    shot(&mut h, "git_discard_deleted_confirm");
+    assert!(
+        h.query_by_label_contains("Bring back the deleted file Ideas.md")
+            .is_some()
+    );
+    assert!(h.query_by_label_contains("A copy is kept").is_none());
+    h.get_by_label("Discard").click();
+    assert!(wait(&mut h, 10, |_| notes.join("Ideas.md").is_file()));
+}
+
 #[test]
 fn git_file_history_in_a_repo_without_commits_is_empty_not_an_error() {
     if !has_git() {
