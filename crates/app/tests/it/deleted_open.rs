@@ -298,6 +298,12 @@ fn a_background_tab_shows_that_its_note_is_not_saved_any_more() {
             .is_some_and(|d| d.external_change)),
         "the conflict is noticed"
     );
+    wait_until(&mut h, "the message with Show", |h| {
+        h.query_by_label("Show").is_some()
+    });
+    for m in &mut h.state_mut().app().state.status.msgs {
+        m.until += std::time::Duration::from_secs(120);
+    }
     wait_background_idle(&mut h);
     assert_eq!(titles(&h), [false, false, true]);
     let s = shot(&mut h, "not_saved_any_more");
