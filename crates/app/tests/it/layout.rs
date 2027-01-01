@@ -253,12 +253,18 @@ fn sidebar_is_clamped_when_the_window_shrinks() {
 }
 
 fn busy_status(h: &mut H, fx: &Fx) {
-    open(h, fx.notes().join("Welcome.md"));
+    let note = fx.notes().join("Welcome.md");
+    open(h, note.clone());
     let name = "A rather long workspace name for a tiny window".to_string();
     st(h).workspace.name = name;
-    if let Some(d) = st(h).docs.get_mut(&fx.notes().join("Welcome.md")) {
-        d.external_change = true;
-    }
+    let doc = st(h).docs.get_mut(&note).expect("doc");
+    doc.apply_edit(0..0, "mine ");
+    std::fs::write(&note, "theirs").expect("write");
+    st(h).docs.verify(&note);
+    wait_until(h, "the conflict", |h| {
+        st(h).docs.get(&note).is_some_and(|d| d.external_change)
+    });
+    wait_background_idle(h);
     st(h)
         .status
         .error("Cannot save: something went wrong with a long explanation of why");
@@ -576,12 +582,11 @@ fn disk_conflict_controls_survive_the_narrowest_status_bar() {
             );
         }
         h.get_by_role_and_label(Role::Button, "Reload").click();
-        settle(&mut h);
         let p = fx.notes().join("Welcome.md");
-        assert!(
-            !st(&mut h).docs.get(&p).is_some_and(|d| d.external_change),
-            "{w}: Reload did not resolve the conflict"
-        );
+        wait_until(&mut h, "Reload to resolve the conflict", |h| {
+            !st(h).docs.get(&p).is_some_and(|d| d.external_change)
+        });
+        settle(&mut h);
         if w == 300.0 {
             if let Some(d) = st(&mut h).docs.get_mut(&p) {
                 d.external_change = true;

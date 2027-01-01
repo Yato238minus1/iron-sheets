@@ -143,23 +143,5 @@ fn idle_app_asks_for_no_repaint() {
         }
     }
     settle(&mut h);
-    wait_background_idle(&mut h);
-    let (mut immediate, mut min_delay) = (0, Duration::MAX);
-    for _ in 0..20 {
-        h.step();
-        if wants_immediate_repaint(&h) {
-            immediate += 1;
-            eprintln!(
-                "immediate repaint, in flight: {:?}",
-                background_work(&mut h)
-            );
-        }
-        for v in h.output().viewport_output.values() {
-            min_delay = min_delay.min(v.repaint_delay);
-        }
-    }
-    eprintln!(
-        "IDLE 20 frames: immediate repaint requests {immediate}, smallest repaint_after {min_delay:?}"
-    );
-    assert_eq!(immediate, 0, "no immediate repaint while idle");
+    wait_quiet_frames(&mut h, 20);
 }

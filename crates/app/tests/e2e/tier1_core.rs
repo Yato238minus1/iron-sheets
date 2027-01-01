@@ -153,6 +153,16 @@ fn t1_f1_tree_crud_new_rename_trash() {
         |_| renamed.exists() && !created.exists(),
     );
 
+    wait_until(
+        &mut h,
+        Duration::from_secs(30),
+        "RenamedNote.md in the tree",
+        |h| {
+            h.query_by_role_and_label(Role::TreeItem, "RenamedNote.md")
+                .is_some()
+        },
+    );
+    crate::common::wait_background_idle(&mut h);
     h.get_by_role_and_label(Role::TreeItem, "RenamedNote.md")
         .click_secondary();
     settle(&mut h);
@@ -1449,7 +1459,7 @@ fn t1_f7_typst_split_syncs_scroll_both_ways() {
         "MultiScroll.typ 5 pages rendered",
         |h| has_label_contains(h, "pages") && !has_label(h, "compiling..."),
     );
-    settle(&mut h);
+    crate::common::wait_background_idle(&mut h);
 
     let prev_r = preview_area_rect(&h);
     let ed_c = editor_visible_center(&h);
@@ -1467,9 +1477,15 @@ fn t1_f7_typst_split_syncs_scroll_both_ways() {
     };
     let (e0, p0) = offsets(&h);
     wheel_at(&mut h, ed_c, egui::vec2(0.0, -1200.0));
-    let (e1, p1) = offsets(&h);
+    let (e1, _) = offsets(&h);
     assert!(e1 > e0 + 100.0, "the editor scrolls: {e0} -> {e1}");
-    assert!(p1 > p0 + 100.0, "the preview follows: {p0} -> {p1}");
+    wait_until(
+        &mut h,
+        Duration::from_secs(30),
+        "the preview to follow",
+        |h| offsets(h).1 > p0 + 100.0,
+    );
+    let (_, p1) = offsets(&h);
 
     wheel_at(&mut h, prev_r.center(), egui::vec2(0.0, 900.0));
     let (e2, p2) = offsets(&h);

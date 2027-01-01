@@ -914,7 +914,10 @@ impl PaletteModel {
             && self.rows.is_empty()
             && !self.content.query.is_empty()
             && !self.content.status_finished();
-        if settled && !hits_due {
+        let notes_due = eff == Effective::Files
+            && self.rows.is_empty()
+            && (self.indexing.is_some() || self.throttled);
+        if settled && !hits_due && !notes_due {
             self.enter.take()
         } else {
             None
@@ -1862,6 +1865,27 @@ mod tests {
             state.commands.pop(),
             Some(Command::OpenPath { .. })
         ));
+    }
+
+    #[test]
+    fn enter_waits_for_the_index_while_nothing_matches_yet() {
+        let (_d, state) = state_with(&[("Ideas.md", "")]);
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        m.query = "not there yet".into();
+        settle(&mut m, &state, Some(0));
+        assert!(m.rows().is_empty());
+        m.press_enter(false);
+        assert_eq!(m.take_enter(), None, "nothing to open yet");
+        m.query = "Ideas".into();
+        m.query_changed();
+        settle(&mut m, &state, Some(0));
+        m.press_enter(false);
+        (m.indexing, m.throttled) = (None, true);
+        assert_eq!(m.take_enter(), None, "the list is not rebuilt yet");
+        settle(&mut m, &state, None);
+        assert_eq!(names(&m)[0], "Ideas.md");
+        assert_eq!(m.take_enter(), Some(false), "opened when it is found");
     }
 
     #[test]

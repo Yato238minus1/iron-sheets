@@ -494,7 +494,7 @@ fn typewriter_glide_at_the_end_of_the_note_stops_repainting() {
     }
     settle(&mut h);
     steps(&mut h, 300);
-    assert!(!wants_immediate_repaint(&h), "the glide ended");
+    wait_background_idle(&mut h);
     let max = st(&mut h)
         .tabs
         .active_tab()

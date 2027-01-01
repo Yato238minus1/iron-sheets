@@ -1903,6 +1903,9 @@ fn a_pdf_opened_from_the_palette_gets_the_keys_and_not_the_tree_row() {
     h.event(egui::Event::Text("Big".into()));
     settle(&mut h);
     h.key_press(egui::Key::Enter);
+    wait_until(&mut h, "the palette to close", |h| {
+        !h.state_mut().app().state.palette.open
+    });
     settle(&mut h);
     let top = |h: &mut H| {
         let p = &h.state_mut().app().state.ui.pdf_preview;

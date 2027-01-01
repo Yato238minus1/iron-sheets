@@ -298,7 +298,7 @@ fn a_background_tab_shows_that_its_note_is_not_saved_any_more() {
             .is_some_and(|d| d.external_change)),
         "the conflict is noticed"
     );
-    h.step();
+    wait_background_idle(&mut h);
     assert_eq!(titles(&h), [false, false, true]);
     let s = shot(&mut h, "not_saved_any_more");
     eprintln!("screenshot {}", s.display());
