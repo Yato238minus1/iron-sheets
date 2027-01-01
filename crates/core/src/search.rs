@@ -152,10 +152,11 @@ impl<'q> Matcher<'q> {
             }
             return;
         }
-        if text.is_ascii() {
-            if !self.needle_ascii {
-                return;
-            }
+        let ascii = text.is_ascii();
+        if ascii && !self.needle_ascii {
+            return;
+        }
+        if ascii || self.needle_ascii && !(self.needle.contains('k') && text.contains('\u{212A}')) {
             fold.buf.clear();
             fold.buf.extend_from_slice(text.as_bytes());
             fold.buf.make_ascii_lowercase();
@@ -700,6 +701,29 @@ mod tests {
         assert!(
             search_files(&v, &q("äpfel", false, false), &AtomicBool::new(true), 100).is_empty()
         );
+    }
+
+    #[test]
+    fn ascii_needle_in_text_with_other_letters() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.md");
+        std::fs::write(&p, "\u{fc}ber MARK \u{130}mark\n5 \u{212A}elvin kelvin\n").unwrap();
+        let count = |needle: &str| {
+            let q = SearchQuery {
+                text: needle.into(),
+                case_sensitive: false,
+                whole_word: false,
+                regex: false,
+            };
+            search_files(std::slice::from_ref(&p), &q, &AtomicBool::new(false), 100)
+                .iter()
+                .map(|h| h.matched().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(count("mark"), ["MARK", "mark"]);
+        assert_eq!(count("ber"), ["ber"]);
+        assert_eq!(count("KELVIN"), ["\u{212A}elvin", "kelvin"]);
+        assert_eq!(count("elvin"), ["elvin", "elvin"]);
     }
 
     #[test]
