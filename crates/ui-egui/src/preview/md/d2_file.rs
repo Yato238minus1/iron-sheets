@@ -47,7 +47,7 @@ impl MarkdownPreview {
         };
         let (path, tab_id) = (tab.path.clone(), tab.id);
         let Some(doc) = state.docs.get(&path) else {
-            super::loading_skeleton(ui, state.config.animations);
+            super::loading_skeleton(ui, state.config.animations_on(state.system_animations));
             return;
         };
         let version = doc.version;

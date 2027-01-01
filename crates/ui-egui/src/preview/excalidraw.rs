@@ -993,7 +993,8 @@ fn show_drawing(
         #[cfg(not(all(feature = "excalidraw", feature = "typst")))]
         let _ = r;
     } else {
-        let pulse = ui.style().animation_time > 0.0 && state.config.animations;
+        let pulse =
+            ui.style().animation_time > 0.0 && state.config.animations_on(state.system_animations);
         let fill = crate::skeleton::fill(ui, pulse);
         crate::skeleton::image_box(
             ui,

@@ -847,7 +847,8 @@ fn loading_skeleton(ui: &mut egui::Ui, state: &AppState, i: usize) {
     } else {
         rect
     };
-    let pulse = ui.style().animation_time > 0.0 && state.config.animations;
+    let pulse =
+        ui.style().animation_time > 0.0 && state.config.animations_on(state.system_animations);
     let fill = crate::skeleton::fill(ui, pulse);
     let max_w = (editor_rect.width() - 32.0).clamp(24.0, 680.0);
     crate::skeleton::text_rows(

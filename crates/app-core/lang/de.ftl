@@ -3,6 +3,7 @@
 
 ## crates/app-core/src/docs.rs
 
+follow-the-system-s-animation-setting = Der Animationseinstellung des Systems folgen
 the-save-thread-is-not-running = der Speicher-Thread läuft nicht
 the-file-is-not-valid-utf = die Datei ist kein gültiger UTF-8-Text, deine Version bleibt
 
@@ -150,6 +151,7 @@ reload = Neu laden
 slow-ms-ms-per-call = langsam: { $ms } ms pro Aufruf
 turn-plugins-on-to-load-them = Schalte Plugins ein, um sie zu laden.
 wants-permissions = möchte: { $permissions }
+with-animation-effects-turned-off-in = Sind in Windows die Animationseffekte ausgeschaltet, gibt es auch hier keine Animationen
 write = schreiben
 write-notes = Notizen schreiben
 

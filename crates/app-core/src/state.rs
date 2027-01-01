@@ -259,6 +259,7 @@ pub struct AppOptions {
     pub config_error: Option<String>,
     pub config_base: ConfigBase,
     pub counts: bool,
+    pub system_animations: fn() -> bool,
 }
 
 impl AppOptions {
@@ -275,6 +276,7 @@ impl AppOptions {
             config_error,
             config_base,
             counts: true,
+            system_animations: || true,
         }
     }
 }
@@ -334,6 +336,8 @@ pub struct AppState<U = ()> {
     pub session_dirty_at: Option<Instant>,
     pub config_dirty_at: Option<Instant>,
     pub had_focus: bool,
+    pub system_animations: bool,
+    pub read_system_animations: fn() -> bool,
     pub rename_restart: bool,
     pub settings_gen: u64,
     pub config_gen: u64,
@@ -789,6 +793,7 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         config_error,
         config_base,
         counts,
+        system_animations,
     } = opts;
     let store = WorkspaceStore::new(&dirs);
     let (mut dirs_arg, mut files_arg, mut links_arg) = (Vec::new(), Vec::new(), Vec::new());
@@ -919,6 +924,8 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         session_dirty_at: None,
         config_dirty_at: None,
         had_focus: true,
+        system_animations: system_animations(),
+        read_system_animations: system_animations,
         rename_restart: false,
         settings_gen: 0,
         config_gen: 0,
@@ -1050,6 +1057,8 @@ impl AppState<()> {
             session_dirty_at: self.session_dirty_at,
             config_dirty_at: self.config_dirty_at,
             had_focus: self.had_focus,
+            system_animations: self.system_animations,
+            read_system_animations: self.read_system_animations,
             rename_restart: self.rename_restart,
             settings_gen: self.settings_gen,
             config_gen: self.config_gen,

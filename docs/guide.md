@@ -269,6 +269,12 @@ and Keyboard pages always apply to all workspaces ("Applies to all workspaces").
 in a later version reaches everyone who left it alone; an older file with every setting loads as before and is
 rewritten as a diff on the next save.
 
+Animations: Settings > Appearance > Animations is the master switch. On Windows, "Animation effects" turned off
+(Settings > Accessibility > Visual effects) also stops every animation here; the change is picked up when the window gets
+the focus again. "Follow the system's animation setting" (on by default) switched off keeps the animations here
+whatever Windows says. Your saved settings are never changed by the system setting. Linux: the desktop's setting is not
+read yet.
+
 Export and import: Settings > General > Import & export, or the palette commands "Export settings..." and
 "Import settings...". Export writes a JSON file with your settings (shortcuts included) and this workspace's own
 settings, without window places, sidebar sizes and recent lists. Import replaces your settings with the file's (a plain

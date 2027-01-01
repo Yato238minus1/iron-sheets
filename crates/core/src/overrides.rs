@@ -50,6 +50,7 @@ pub const WORKSPACE_KEYS: &[&str] = &[
     "newtab_recent",
     "newtab_buttons",
     "animations",
+    "follow_system_animations",
     "anim_speed",
     "anim_menus",
     "anim_slide",

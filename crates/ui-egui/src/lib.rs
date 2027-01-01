@@ -42,6 +42,7 @@ pub mod newtab;
 pub mod office_exact;
 pub mod os_clip;
 pub mod os_drag;
+pub mod os_motion;
 #[cfg(windows)]
 mod os_session;
 pub mod palette;

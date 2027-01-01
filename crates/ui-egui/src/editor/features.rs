@@ -428,7 +428,7 @@ impl EditorFeatures {
         self.find.preview_paint(
             preview_only,
             state.docs.get(&path).map(|d| d.version),
-            state.config.animations && state.config.anim_search_hit,
+            state.config.animations_on(state.system_animations) && state.config.anim_search_hit,
         )
     }
 
@@ -779,7 +779,8 @@ impl EditorFeatures {
             self.find
                 .paint_units(ui, canvas, visible.clone(), out.viewport);
         }
-        let on = state.config.animations && state.config.anim_search_hit;
+        let on =
+            state.config.animations_on(state.system_animations) && state.config.anim_search_hit;
         if let Some(tab) = state.tabs.tabs.get_mut(ti)
             && let Some(v) = state.docs.get(&tab.path).map(|d| d.version)
             && let Some(hit) = tab.live_hit(v)

@@ -534,6 +534,13 @@ syntax tree instead of one tree whose UTF-16 line table was recomputed to the en
 errors; while the note has a diagnostic every keystroke parses the whole note again, as before. Two dock leaves on one note keep their own
 code-block scroll, copy target and drag auto-scroll (kittest `md_preview::two_leaves_on_one_note_keep_their_own_code_scroll`).
 
+### The system's animation setting
+
+`config.animations` is combined with the system's setting in `AppConfig::animations_on` (`follow_system_animations`, default
+on); the saved value is never changed. Windows: `SPI_GETCLIENTAREAANIMATION`, the flag behind "Animation effects" (the one
+Chromium maps to `prefers-reduced-motion`), read at start and when the window gets the focus again, never polled
+(`os_motion.rs`). Linux: not read (zbus is only in the tree through AccessKit, which the minimal build leaves out).
+
 ### Frames with nothing going on
 
 With the focus in an editor only the caret blink paints: 2 frames for each change, 1 with the caret animation off; without
