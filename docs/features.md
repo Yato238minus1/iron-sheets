@@ -1566,7 +1566,7 @@ page out of view gets no answer to its last frame, so it sends none and causes n
 messages are dropped. The process ends with the tab, the address in the note's text, the "Browser tabs" switch, or
 the app; a crashed or missing helper shows the reason (tooltip), Retry and "Open in system browser". Before this change a
 helper outlived its closed browser tab until the app ended (its input pipe stayed open); fixed for both.
-Tests: `crates/app/tests/webview.rs` with a fake helper. Not yet run: real pages in WebKitGTK, YouTube.
+Tests: `crates/app/tests/webview.rs` with a fake helper. With the real engine (WebKitGTK 2.54, Wayland and X11): `IRON_SHEETS_WEBVIEW_LIVE_EMBED=<address> cargo test -p iron-sheets --features webview --test webview`, with `IRON_SHEETS_WEBVIEW` naming a script that starts `iron-sheets --webview-helper`; it saves pictures and prints the state. A local page draws, takes clicks, opens a new window as a browser tab; sound and windows without a click are refused. YouTube's player loads without error 153 but stayed black on a system without GStreamer codecs; playing is not checked.
 
 Measured 2026-12-31 on WSL (Arch), test profile, fake helper, a 560 x 315 box above 200 paragraphs, CPU time of a frame
 (median of 400, range of three runs): no page 0.73-0.75 ms, still page 0.72-0.73 ms, a page that changes completely in every
