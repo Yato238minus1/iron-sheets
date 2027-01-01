@@ -676,6 +676,15 @@ impl Doc {
         self.kept_over_unreadable = None;
     }
 
+    fn rewind(&mut self, text: &str) {
+        if self.text != text {
+            self.text = text.into();
+            self.history.clear();
+            self.folds.unfold_all();
+            self.touch();
+        }
+    }
+
     fn record_replace(&mut self, from: u64, back: Transaction) {
         let forward = Transaction {
             edits: Vec::new(),
@@ -842,6 +851,7 @@ struct InFlight {
     next: Option<Next>,
     started: Option<Instant>,
     check: bool,
+    text: Arc<str>,
 }
 
 #[derive(Default)]
@@ -1254,6 +1264,11 @@ impl DocStore {
         let Some(job) = self.snapshot(path) else {
             return;
         };
+        let text = self
+            .docs
+            .get(path)
+            .map(Doc::shared_text)
+            .unwrap_or_default();
         self.waker = Some(waker.clone());
         match self.saver.send(job, waker) {
             Ok(()) => {
@@ -1264,6 +1279,7 @@ impl DocStore {
                         next: None,
                         started: Some(Instant::now()),
                         check: false,
+                        text,
                     },
                 );
             }
@@ -1564,6 +1580,9 @@ impl DocStore {
         if let Some(flight) = self.saving.get_mut(path) {
             if flight.next.as_ref().is_some_and(|n| !n.force) {
                 flight.next = None;
+            }
+            if let Some(doc) = self.docs.get_mut(path) {
+                doc.rewind(&flight.text);
             }
             self.closing.insert(path.to_path_buf());
         } else {
@@ -2408,6 +2427,31 @@ mod tests {
             let doc = s.get(&note).expect("doc");
             assert!(doc.external_change && doc.is_dirty());
             assert_eq!(doc.text, "mine old");
+        }
+    }
+
+    #[test]
+    fn discarded_edits_stay_discarded_when_reopened_during_a_save() {
+        let waker: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        for discard in [false, true] {
+            std::fs::write(&p, "base").unwrap();
+            let mut s = DocStore::default();
+            assert!(s.open(&p).unwrap().apply_edit(0..0, "saved "));
+            s.save_async(&p, false, false, &waker);
+            assert!(s.get_mut(&p).unwrap().apply_edit(0..0, "discarded "));
+            if discard {
+                s.discard(&p);
+            } else {
+                s.remove(&p);
+            }
+            assert_eq!(s.take_open(&p).unwrap().unwrap().text, "saved base");
+            assert_eq!(s.open(&p).unwrap().text, "saved base");
+            s.flush();
+            assert!(!s.get(&p).unwrap().is_dirty());
+            assert!(s.get_mut(&p).unwrap().undo().is_none());
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), "saved base");
         }
     }
 
