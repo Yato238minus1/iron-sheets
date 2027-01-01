@@ -235,6 +235,11 @@ pub fn harness_dt(opts: AppOptions, step_dt: f32) -> Harness<'static, Slot> {
     h
 }
 
+pub fn leave_clicks_queued(h: &mut Harness<'static, Slot>) {
+    h.ctx
+        .options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
+}
+
 pub fn settle(h: &mut Harness<'static, Slot>) {
     let start = std::time::Instant::now();
     let mut settled = 0usize;

@@ -595,6 +595,7 @@ fn edges_are_hoverable_clickable_and_carry_the_preview_caret() {
 #[test]
 fn a_click_on_a_linked_node_label_follows_the_link_once() {
     let (_fx, mut h, _) = open(false);
+    leave_clicks_queued(&mut h);
     let t = text_rect(&mut h, 2);
     hover(&mut h, t.center());
     for pressed in [true, false] {
