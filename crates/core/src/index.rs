@@ -2425,6 +2425,9 @@ impl Worker {
                 };
                 ops.extend(self.changes(entries));
                 files_changed = self.apply(ops);
+                if stats.read_any && !files_changed {
+                    self.shared.index.write().bump();
+                }
                 let ix = self.shared.index.read();
                 self.overrides
                     .retain(|p| ix.files.contains_key(p.as_path()));

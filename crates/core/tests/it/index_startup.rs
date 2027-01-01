@@ -191,6 +191,13 @@ fn a_rescan_with_one_changed_note_keeps_the_names_and_ids_of_the_others() {
     assert_eq!(title(&notes[3]).as_deref(), Some("Another title"));
     assert!(title(&notes[4]).is_some_and(|t| t.starts_with("Note ")));
 
+    let generation = || h.index().read().generation();
+    let before = generation();
+    std::fs::write(&notes[3], "# Another title\n\n[[note-00001]] and more\n").expect("write");
+    ix.rescan();
+    assert!(ix.wait_idle(Duration::from_secs(60)));
+    assert!(generation() > before, "embeds look at their files again");
+
     std::fs::remove_file(&notes[5]).expect("remove");
     std::fs::write(root.join("new.md"), "# New\n").expect("write");
     ix.rescan();
