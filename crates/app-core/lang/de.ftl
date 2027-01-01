@@ -3,7 +3,6 @@
 
 ## crates/app-core/src/docs.rs
 
-follow-the-system-s-animation-setting = Der Animationseinstellung des Systems folgen
 the-save-thread-is-not-running = der Speicher-Thread läuft nicht
 the-file-is-not-valid-utf = die Datei ist kein gültiger UTF-8-Text, deine Version bleibt
 
@@ -1244,6 +1243,7 @@ professional-mode = Profimodus
 professional-theme = {"    "}Farbschema im Profimodus
 dark-mode-while-professional-mode-is = Dunkelmodus, solange der Profimodus an ist
 follow-the-system = Wie das System
+follow-the-system-s-animation-setting = Der Animationseinstellung des Systems folgen
 unchanged = Unverändert
 professional-mode-uses-the-default-fonts = Der Profimodus nutzt die Standardschriften und -schriftgrößen
 professional-mode-ignores-your-colours-theme = Der Profimodus ignoriert deine Farben, die Farbschema-Datei und Snippets
