@@ -277,7 +277,8 @@ impl ExactViews {
             state.ui.pdf_preview = viewer;
         } else if file.job.is_some() {
             let area = ui.available_rect_before_wrap();
-            let pulse = ui.style().animation_time > 0.0 && state.config.animations;
+            let pulse = ui.style().animation_time > 0.0
+                && state.config.animations_on(state.system_animations);
             let color = crate::skeleton::fill(ui, pulse);
             let (left, width) = (area.left() + 16.0, area.width() * 0.8);
             crate::skeleton::text_rows(ui, area, left, width, 16.0, color);

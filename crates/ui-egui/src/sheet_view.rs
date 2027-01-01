@@ -204,7 +204,8 @@ impl Sheets {
         }
         let Some(book) = &file.book else {
             let area = ui.available_rect_before_wrap();
-            let pulse = ui.style().animation_time > 0.0 && state.config.animations;
+            let pulse = ui.style().animation_time > 0.0
+                && state.config.animations_on(state.system_animations);
             let color = crate::skeleton::fill(ui, pulse);
             crate::skeleton::text_rows(
                 ui,

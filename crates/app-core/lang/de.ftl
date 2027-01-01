@@ -150,6 +150,7 @@ reload = Neu laden
 slow-ms-ms-per-call = langsam: { $ms } ms pro Aufruf
 turn-plugins-on-to-load-them = Schalte Plugins ein, um sie zu laden.
 wants-permissions = möchte: { $permissions }
+with-animation-effects-turned-off-in = Sind in Windows die Animationseffekte ausgeschaltet, gibt es auch hier keine Animationen
 write = schreiben
 write-notes = Notizen schreiben
 
@@ -1242,6 +1243,7 @@ professional-mode = Profimodus
 professional-theme = {"    "}Farbschema im Profimodus
 dark-mode-while-professional-mode-is = Dunkelmodus, solange der Profimodus an ist
 follow-the-system = Wie das System
+follow-the-system-s-animation-setting = Der Animationseinstellung des Systems folgen
 unchanged = Unverändert
 professional-mode-uses-the-default-fonts = Der Profimodus nutzt die Standardschriften und -schriftgrößen
 professional-mode-ignores-your-colours-theme = Der Profimodus ignoriert deine Farben, die Farbschema-Datei und Snippets

@@ -264,6 +264,8 @@ pub struct Theme {
     pub controls: ControlStyle,
     pub high_contrast: bool,
     pub zoom_instant: bool,
+    pub system_animations: bool,
+    animations: bool,
     zoom_to: f32,
     zoom_jump: bool,
     key: Option<ThemeKey>,
@@ -286,6 +288,8 @@ impl Default for Theme {
             model,
             high_contrast: false,
             zoom_instant: false,
+            system_animations: true,
+            animations: true,
             zoom_to: 1.0,
             zoom_jump: false,
             key: None,
@@ -405,11 +409,18 @@ impl Theme {
             plugin_fonts_gen,
             plugin_style_gen,
         );
-        if self.key != Some(key) {
+        let animations = config.animations_on(self.system_animations);
+        let motion_changed = animations != self.animations;
+        self.animations = animations;
+        if self.key != Some(key) || motion_changed {
             let gen_changed = self.key.is_none_or(|k| k.5 != settings_gen);
             let ptheme_changed = self.key.is_none_or(|k| k.6 != plugin_theme_gen);
             let pfonts_changed = self.key.is_none_or(|k| k.7 != plugin_fonts_gen);
-            if self.key.is_none_or(|k| k.4 != self.high_contrast) || gen_changed || ptheme_changed {
+            if self.key.is_none_or(|k| k.4 != self.high_contrast)
+                || gen_changed
+                || ptheme_changed
+                || motion_changed
+            {
                 self.rebuild_styles_with(ctx, config, apply_overrides);
             }
             if gen_changed || pfonts_changed {
@@ -534,7 +545,7 @@ impl Theme {
                 }
             }
             st.spacing.tooltip_width = 320.0 * scale;
-            st.animation_time = crate::anim::duration(config.animations, config.anim_speed);
+            st.animation_time = crate::anim::duration(self.animations, config.anim_speed);
         });
         crate::anim::set_groups(config);
     }

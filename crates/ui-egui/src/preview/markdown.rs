@@ -3720,7 +3720,7 @@ impl MarkdownPreview {
             carry_fold(&old, &layout::callout_keys(new), &mut self.core.embeds.open);
         }
         let Some(docp) = dv.doc.clone() else {
-            loading_skeleton(ui, state.config.animations);
+            loading_skeleton(ui, state.config.animations_on(state.system_animations));
             self.docs.insert(path, dv);
             return None;
         };
@@ -3896,7 +3896,8 @@ impl MarkdownPreview {
                     self.carets.push((i, src, at, color));
                 }
             }
-            let on = state.config.animations && state.config.anim_search_hit;
+            let on =
+                state.config.animations_on(state.system_animations) && state.config.anim_search_hit;
             if let Some(t) = state
                 .tabs
                 .tabs
@@ -4001,7 +4002,7 @@ impl MarkdownPreview {
         let end = dv.tops.last().zip(dv.heights.last()).map(|(t, h)| t + h);
         if dv.parsed_version == HEAD_VERSION && (sent_down || end.is_none_or(|end| off + vh > end))
         {
-            loading_skeleton(ui, state.config.animations);
+            loading_skeleton(ui, state.config.animations_on(state.system_animations));
             self.docs.insert(path, dv);
             return None;
         }

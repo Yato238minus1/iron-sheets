@@ -1988,7 +1988,7 @@ pub fn report<U>(state: &mut AppState<U>) {
     let info = AppInfoSnap {
         dark,
         professional: state.config.professional,
-        animations: state.config.animations,
+        animations: state.config.animations_on(state.system_animations),
     };
     let Some(host) = state.modules.get_mut::<PluginHost>(PLUGINS) else {
         return;

@@ -76,7 +76,7 @@ impl MarkdownPreview {
         let (path, tab_id) = (tab.path.clone(), tab.id);
         self.html.retain(|p, _| state.docs.get(p).is_some());
         let Some(doc) = state.docs.get(&path) else {
-            loading_skeleton(ui, state.config.animations);
+            loading_skeleton(ui, state.config.animations_on(state.system_animations));
             return;
         };
         let big = (doc.text.len() > MAX_BYTES).then_some(doc.text.len() >> 20);
@@ -112,7 +112,7 @@ impl MarkdownPreview {
         }
         match md {
             None if failed => {}
-            None => loading_skeleton(ui, state.config.animations),
+            None => loading_skeleton(ui, state.config.animations_on(state.system_animations)),
             Some((_, md)) if md.trim().is_empty() => {
                 ui.label(tr("No text in this page; Source view shows the file"));
             }

@@ -93,6 +93,7 @@ fn main() -> iron_sheets::RunResult {
         index_start_timeout: std::time::Duration::from_secs(1),
         config_error,
         counts: interactive,
+        system_animations: iron_sheets::os_motion::animations_enabled,
     };
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         iron_sheets::run(RunArgs {

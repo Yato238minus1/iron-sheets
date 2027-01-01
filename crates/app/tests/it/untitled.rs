@@ -19,6 +19,13 @@ fn key_with(h: &mut H, m: Modifiers, k: Key) {
     settle(h);
 }
 
+fn wait_saved(h: &mut H, name: &str) {
+    wait_until(h, name, |h| {
+        let path = st(h).active_path();
+        path.is_some_and(|p| p.ends_with(name) && p.exists())
+    });
+}
+
 fn type_text(h: &mut H, text: &str) {
     h.event(Event::Text(text.into()));
     settle(h);
@@ -446,6 +453,7 @@ fn save_as_picks_the_target_folder_and_accepts_a_subfolder_path() {
     h.get_by_label("Save").click();
     settle(&mut h);
     let target = fx.journal().join("Projects2").join("entry.typ");
+    wait_saved(&mut h, "entry.typ");
     assert_eq!(
         std::fs::read_to_string(&target).expect("saved"),
         "journal entry"
@@ -494,6 +502,7 @@ fn save_as_filters_the_folder_list_to_a_subfolder_and_enter_saves_there() {
         .join("Projects")
         .join("Archive")
         .join("archived thought.md");
+    wait_saved(&mut h, "archived thought.md");
     assert_eq!(
         std::fs::read_to_string(&target).expect("saved in the subfolder"),
         "archived thought"
@@ -540,6 +549,7 @@ fn save_as_arrow_keys_pick_a_folder_and_a_filter_without_match_blocks_ok() {
     assert_eq!(sel(&mut h).0, Some(0));
     key_with(&mut h, Modifiers::NONE, Key::ArrowDown);
     key_with(&mut h, Modifiers::NONE, Key::Enter);
+    wait_saved(&mut h, "keyed.md");
     assert_eq!(
         std::fs::read_to_string(second.join("keyed.md")).expect("saved"),
         "keyed"
@@ -859,8 +869,8 @@ fn the_save_prompt_saves_under_the_shown_name_and_comes_back_from_browse() {
     h.get_by_label("Save").click();
     settle(&mut h);
     assert!(st(&mut h).dialogs.current.is_none());
+    wait_saved(&mut h, "My plan.md");
     let p = st(&mut h).active_path().expect("a note");
-    assert_eq!(p.file_name().expect("name"), "My plan.md");
     assert_eq!(std::fs::read_to_string(p).expect("read"), "My plan");
 }
 
@@ -877,11 +887,12 @@ fn without_folders_ctrl_n_starts_a_note_and_saving_it_offers_its_folder() {
     let to = fx.dir.path().join("First.md");
     st(&mut h).commands.push(Command::SaveAsTo {
         from,
-        to: to.clone(),
+        to,
         after: iron_sheets::dialogs::AfterSave::Nothing,
     });
     settle(&mut h);
-    assert!(to.exists());
+    wait_saved(&mut h, "First.md");
+    settle(&mut h);
     shot(&mut h, "untitled_saved_outside");
     h.get_by_label("Add its folder").click();
     settle(&mut h);

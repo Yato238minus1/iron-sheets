@@ -522,6 +522,7 @@ pub struct AppConfig {
     pub tree_hover_link: TreeHoverLink,
     pub ui_font_size: f32,
     pub animations: bool,
+    pub follow_system_animations: bool,
     pub anim_speed: f32,
     pub anim_menus: bool,
     pub anim_collapse: bool,
@@ -672,6 +673,10 @@ pub fn trusted_folder_matches(entry: &str, path: &str, windows: bool) -> bool {
 }
 
 impl AppConfig {
+    pub fn animations_on(&self, system: bool) -> bool {
+        self.animations && (system || !self.follow_system_animations)
+    }
+
     pub fn remote_trusted(&self, dirs: &AppDirs, note: &std::path::Path) -> bool {
         remote_trusted(
             self.trust_remote,
@@ -862,6 +867,7 @@ impl Default for AppConfig {
             tree_hover_link: TreeHoverLink::default(),
             ui_font_size: 13.0,
             animations: true,
+            follow_system_animations: true,
             anim_speed: 1.0,
             anim_menus: true,
             anim_collapse: true,
@@ -2239,6 +2245,18 @@ mod tests {
         assert!(c.autosave);
         assert_eq!(c.keybindings["file.save"], vec!["Ctrl+Q".to_string()]);
         assert!(msg.unwrap().contains("autosave"));
+    }
+
+    #[test]
+    fn animations_follow_the_system_unless_told_not_to() {
+        let (mut c, _) = AppConfig::from_json(br#"{"animations": true}"#, "x");
+        assert!(c.follow_system_animations);
+        assert!(c.animations_on(true));
+        assert!(!c.animations_on(false));
+        c.follow_system_animations = false;
+        assert!(c.animations_on(false));
+        c.animations = false;
+        assert!(!c.animations_on(true) && !c.animations_on(false));
     }
 
     #[test]

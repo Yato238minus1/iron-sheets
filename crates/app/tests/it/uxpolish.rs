@@ -249,6 +249,41 @@ fn view_toolbar_collapse_and_chevron_animate_then_go_quiet() {
     let _ = shot(&mut h, "uxpolish_narrow_view_open");
 }
 
+static SYSTEM_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[test]
+fn the_system_setting_switches_animations_off_without_changing_the_config() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let fx = Fx::new();
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.system_animations = || SYSTEM_MOTION.load(Relaxed);
+    let mut h = harness(o);
+    let time = |h: &H| h.ctx.global_style().animation_time;
+    assert_eq!(time(&h), 0.0, "off in the system");
+    assert!(st(&mut h).config.animations && st(&mut h).config_global.animations);
+
+    st(&mut h).config.follow_system_animations = false;
+    iron_sheets::settings_model::apply(st(&mut h), false);
+    settle(&mut h);
+    assert!(time(&h) > 0.0, "not following the system");
+
+    st(&mut h).config.follow_system_animations = true;
+    iron_sheets::settings_model::apply(st(&mut h), false);
+    settle(&mut h);
+    assert_eq!(time(&h), 0.0);
+    SYSTEM_MOTION.store(true, Relaxed);
+    settle(&mut h);
+    assert_eq!(time(&h), 0.0, "read again only on focus");
+    for focused in [false, true] {
+        let views = &mut h.input_mut().viewports;
+        views.entry(egui::ViewportId::ROOT).or_default().focused = Some(focused);
+        h.step();
+    }
+    settle(&mut h);
+    assert!(time(&h) > 0.0, "picked up on focus");
+    assert!(st(&mut h).config.animations);
+}
+
 #[test]
 fn reduce_motion_makes_every_transition_instant() {
     let fx = Fx::new();

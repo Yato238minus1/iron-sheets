@@ -260,7 +260,15 @@ fn a_slideshow_of_too_many_boards_shows_one_and_says_so() {
     };
     let r = draw(&job(&boards(100)));
     assert_eq!(r.extras.film.as_ref().unwrap().stops().len(), 101);
-    let r = draw(&job(&boards(4500)));
+    let j = job(&boards(4500));
+    let files = Arc::new(NoteFiles::new(&j.context));
+    let (cancel, tour) = (CancellationToken::default(), CancellationToken::default());
+    let late = tour.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(7));
+        late.expire();
+    });
+    let r = super::draw(&j, &files, (&cancel, &tour), |_| 1.0).unwrap();
     assert!(r.extras.film.is_none());
     let note = r.text.note.clone().unwrap_or_default();
     assert!(note.contains("Only one board"), "{note}");

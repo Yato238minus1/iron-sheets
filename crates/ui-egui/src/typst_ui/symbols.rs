@@ -368,7 +368,7 @@ impl SymbolsPanel {
         } else {
             None
         };
-        self.toolbar(ui, state.config.animations);
+        self.toolbar(ui, state.config.animations_on(state.system_animations));
         ui.separator();
         let cols = (((ui.available_width() + SPACING) / (CELL + SPACING)).floor() as usize).max(1);
         let showing_grid = !(self.query.trim().is_empty() && !self.strokes.is_empty());

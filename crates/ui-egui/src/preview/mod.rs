@@ -347,7 +347,7 @@ pub(crate) fn show_image_file(
         &mut p,
         path,
         version,
-        state.config.animations,
+        state.config.animations_on(state.system_animations),
         view.as_mut(),
     );
     state.ui.image_preview.put(ui.ctx(), path.to_path_buf(), p);

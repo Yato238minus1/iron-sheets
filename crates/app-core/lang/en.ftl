@@ -1269,6 +1269,7 @@ folders-opening-and-closing-with-the = Folders opening and closing, with the arr
 follow-the-app-language = Follow the app language
 follow-the-calendar-language = Follow the calendar language
 follow-the-system = Follow the system
+follow-the-system-s-animation-setting = Follow the system's animation setting
 font = Font
 for-custom-s-stands-for-the = For Custom: %s stands for the search words, e.g. https://example.org/search?q=%s
 for-diagrams-that-name-none = For diagrams that name none
@@ -1667,6 +1668,7 @@ whole-line-fills-the-row-behind-2 = Whole line fills the row behind code blocks,
 whole-words = Whole words
 width-of-the-minimap-in-points = Width of the minimap in points
 with-a-fixed-math-syntax-every = With a fixed math syntax every formula has it anyway
+with-animation-effects-turned-off-in = With animation effects turned off in Windows, show no animations here either
 with-ctrl = With Ctrl
 word-starts = Word starts
 workspace-root-folder-of-the-note = Workspace root folder of the note

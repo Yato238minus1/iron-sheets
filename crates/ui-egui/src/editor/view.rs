@@ -3530,7 +3530,6 @@ fn lay_out(
             let glide = y.is_some_and(|y| {
                 typewriter
                     && !env.switched_on
-                    && env.config.animations
                     && ui.style().animation_time > 0.0
                     && (y - view.y).abs() <= view.h * 0.75
             });

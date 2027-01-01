@@ -1123,7 +1123,7 @@ impl PdfPreview {
                 .get(&path)
                 .map_or((0, None), |d| (d.version, d.disk_mtime)),
         };
-        let animations = state.config.animations;
+        let animations = state.config.animations_on(state.system_animations);
 
         let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
         self.prune(&state.tabs, frame);

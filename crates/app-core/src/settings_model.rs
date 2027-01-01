@@ -464,6 +464,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 crate::tr_noop!("Animations"),
                 &[
                     "Animations",
+                    "Follow the system's animation setting",
                     "Animation speed",
                     MORE,
                     "Animations: menus",
@@ -1250,6 +1251,15 @@ pub static ITEMS: &[Item] = &[
         ),
         false,
         Kind::Bool(|c| &mut c.animations),
+    ),
+    item(
+        S::Appearance,
+        crate::tr_noop!("Follow the system's animation setting"),
+        crate::tr_noop!(
+            "With animation effects turned off in Windows, show no animations here either"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.follow_system_animations),
     ),
     item(
         S::Appearance,

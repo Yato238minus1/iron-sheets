@@ -972,7 +972,7 @@ impl TypstPreview {
 
     pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
         let ctx = ui.ctx().clone();
-        let state_animations = state.config.animations;
+        let state_animations = state.config.animations_on(state.system_animations);
         let frame = ctx.cumulative_frame_nr();
         let is_active = state.tabs.active == Some(tab_index);
         let AppState {
