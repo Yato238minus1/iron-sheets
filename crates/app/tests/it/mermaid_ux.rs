@@ -28,7 +28,9 @@ fn open(save_mode: bool) -> (Fx, H, PathBuf) {
         line: None,
     });
     st.commands.push(Command::SetViewMode(ViewMode::Preview));
-    wait(&mut h, "diagram painted", |h| hit(h, "diagram").is_some());
+    wait(&mut h, "diagram painted", |h| {
+        hit(h, "diagram").is_some() && hit(h, "diagram-blank").is_none()
+    });
     (fx, h, p)
 }
 
