@@ -42,12 +42,12 @@ calendar-is-off-settings-modules = Calendar is off (Settings, Modules)
 cannot-create-path-error = Cannot create { $path }: { $error }
 daily-note-name = Daily note name
 daily-note-template = Daily note template
-daily-note-template-error = Daily note template: { $error }
-daily-note-template-larger-than-1 = Daily note template: larger than 1 MiB
-daily-note-template-not-a-file = Daily note template: not a file
 daily-notes-folder = Daily notes folder
 daily-notes-folder-is-not-in = Daily notes folder is not in the workspace: using the first folder
 setting-value-must-be-a-relative = { $setting }: "{ $value }" must be a relative path inside the first workspace folder
+template-error = Template: { $error }
+template-larger-than-1-mib = Template: larger than 1 MiB
+template-not-a-file = Template: not a file
 
 ## crates/app-core/src/change_history.rs
 
@@ -283,6 +283,21 @@ too-large-to-format = Too large to format
 
 the-caret-is-not-in-a = The caret is not in a table
 
+## crates/app-core/src/command/extract.rs
+
+cannot-create-note-error = Cannot create note: { $error }
+created-path = Created { $path }
+extract-needs-one-selection-not-several = Extract needs one selection, not several
+not-allowed-in-a-name-chars = Not allowed in a name: { $chars }
+path-was-created-but-the-selection = { $path } was created, but the selection was not replaced: the note changed meanwhile
+reveal-in-file-manager = Reveal in file manager
+select-the-text-to-extract-first = Select the text to extract first
+template-not-a-text-file = Template: not a text file
+template-not-inserted-the-note-changed = Template not inserted: the note changed or was closed meanwhile
+template-the-file-is-empty = Template: the file is empty
+this-note-is-read-only = This note is read-only
+untitled = Untitled
+
 ## crates/app-core/src/command/files.rs
 
 a-folder-name-in-the-path = A folder name in the path is empty
@@ -290,7 +305,6 @@ a-name-must-not-end-with = A name must not end with a dot or a space
 add-folder-2 = Add folder...
 and-are-not-names = "." and ".." are not names
 cannot-create-folder-error = Cannot create folder: { $error }
-cannot-create-note-error = Cannot create note: { $error }
 cannot-exclude-pattern-add-a-pattern = Cannot exclude { $pattern }: add a pattern in Settings > Exclude patterns
 cannot-hide-pattern-add-a-pattern-2 = Cannot hide { $pattern }: add a pattern in Settings > Hidden folders
 cannot-move-to-trash-error = Cannot move to trash: { $error }
@@ -326,14 +340,11 @@ new-folder = New folder
 new-name = New name
 new-note = New note
 not-a-file-extension-ext = Not a file extension: { $ext }
-not-allowed-in-a-name-chars = Not allowed in a name: { $chars }
 open-the-existing-note = Open the existing note
 opening-the-file-manager = Opening the file manager...
 reserved-name-on-windows = Reserved name on Windows
-reveal-in-file-manager = Reveal in file manager
 there-is-no-other-folder-to = There is no other folder to move it to
 undo = Undo
-untitled = Untitled
 
 ## crates/app-core/src/command/github.rs
 
@@ -383,6 +394,7 @@ export = Export...
 export-d2-diagram = Export D2 diagram...
 export-pdf = Export PDF...
 export-settings = Export settings...
+extract-selection-into-a-new-note = Extract selection into a new note...
 file-is-too-large-to-open = file is too large to open
 find-and-replace = Find and replace
 find-in-note = Find in note
@@ -411,6 +423,7 @@ graph-view = Graph view
 import-settings = Import settings...
 index-busy-try-again = Index busy: try again
 insert-table = Insert table
+insert-template = Insert template...
 it-does-not-exist-any-more = it does not exist (any more)
 join-shared-note = Join shared note...
 keep-my-version = Keep my version
@@ -559,7 +572,6 @@ block-id-not-found-in-name = Block "^{ $id }" not found in { $name }
 cannot-open-url-error = Cannot open URL: { $error }
 create = Create
 create-note = Create note
-created-path = Created { $path }
 folder-is-still-trusted-trust-remote = { $folder } is still trusted: "Trust remote content" or a parent folder trusts it
 go-to-line-2 = Go to line
 heading-heading-not-found-in-name = Heading "{ $heading }" not found in { $name }
@@ -988,6 +1000,7 @@ command-is-not-available-here = { $command } is not available here
 command-uses-its-default-shortcut-again = { $command } uses its default shortcut again
 create-note-name = Create note '{ $name }'
 current-2 = current
+enter-insert-esc-close = Enter insert  |  Esc close
 enter-open-ctrl-enter-new-tab = Enter open  |  Ctrl+Enter new tab  |  Esc close
 enter-open-esc-close = Enter open  |  Esc close
 enter-run-alt-enter-set-shortcut = Enter run  |  Alt+Enter set shortcut  |  right-click more  |  Esc close
@@ -1000,11 +1013,13 @@ indexing-n-notes =
         [one] Indexing... { $n } note
        *[other] Indexing... { $n } notes
     }
+insert-a-template = Insert a template...
 n-notes =
     { $n ->
         [one] { $n } note
        *[other] { $n } notes
     }
+no-markdown-notes-in-the-template = No Markdown notes in the template folder { $folder }
 not-indexed = not indexed
 not-saved-to-a-folder = not saved to a folder
 open = open

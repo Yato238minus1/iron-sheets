@@ -401,24 +401,26 @@ fn template_path(cfg: &AppConfig, root: &Path) -> Result<Option<PathBuf>, String
     Ok(Some(p))
 }
 
-fn read_template(p: &Path) -> Result<String, String> {
+pub(crate) fn template_dir(cfg: &AppConfig, root: &Path) -> Result<PathBuf, String> {
+    Ok(match template_path(cfg, root)? {
+        Some(p) => p.parent().unwrap_or(root).to_path_buf(),
+        None => root.join("Templates"),
+    })
+}
+
+pub(crate) fn read_template(p: &Path) -> Result<String, String> {
     use std::io::Read;
-    let failed = |e: std::io::Error| {
-        fill(
-            tr("Daily note template: {error}"),
-            &[("error", &e.to_string())],
-        )
-    };
+    let failed = |e: std::io::Error| fill(tr("Template: {error}"), &[("error", &e.to_string())]);
     let f = std::fs::File::open(p).map_err(failed)?;
     if !f.metadata().is_ok_and(|m| m.is_file()) {
-        return Err(tr("Daily note template: not a file").into());
+        return Err(tr("Template: not a file").into());
     }
     let mut text = String::new();
     f.take(TEMPLATE_MAX + 1)
         .read_to_string(&mut text)
         .map_err(failed)?;
     if text.len() as u64 > TEMPLATE_MAX {
-        return Err(tr("Daily note template: larger than 1 MiB").into());
+        return Err(tr("Template: larger than 1 MiB").into());
     }
     Ok(text)
 }
@@ -611,7 +613,7 @@ pub struct DailyJobs(
     std::collections::HashSet<PathBuf>,
 );
 
-fn filled(template: &str, path: &Path, date: Ymd) -> String {
+pub(crate) fn filled(template: &str, path: &Path, date: Ymd) -> String {
     let title = path.file_stem().unwrap_or_default().to_string_lossy();
     let day = format!("{:04}-{:02}-{:02}", date.y, date.m, date.d);
     template

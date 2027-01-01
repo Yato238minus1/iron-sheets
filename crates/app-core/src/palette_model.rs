@@ -31,6 +31,7 @@ pub enum PaletteMode {
     Workspaces {
         new_window: bool,
     },
+    Templates,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +40,7 @@ pub enum Effective {
     Commands,
     Tags,
     Workspaces,
+    Templates,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -52,6 +54,7 @@ pub enum RowKind {
     PluginCmd(Arc<str>),
     Tag(String),
     Workspace(String),
+    Template(PathBuf),
     Search(String),
     Hit {
         path: PathBuf,
@@ -702,6 +705,7 @@ pub struct PaletteModel {
     name_n: usize,
     wake: Option<std::time::Duration>,
     workspaces: (Vec<String>, String),
+    templates: (PathBuf, String, Option<u64>),
     #[cfg(feature = "plugins")]
     plugin_cmds: Vec<crate::plugins::PluginCmd>,
     #[cfg(feature = "plugins")]
@@ -731,6 +735,46 @@ impl PaletteModel {
             .position(|n| !new_window && *n != current)
             .unwrap_or(0);
         self.workspaces = (names, current);
+    }
+
+    pub fn begin_templates(&mut self, dir: PathBuf, label: String) {
+        self.begin(PaletteMode::Templates);
+        self.templates = (dir, label, None);
+        self.rows.clear();
+    }
+
+    fn refresh_templates(&mut self, indexer: &Indexer) {
+        let st = indexer.status();
+        let ix = indexer.index();
+        let Some(ix) = ix.try_read() else { return };
+        self.indexing = st.scanning.then_some(st.notes);
+        let shown = Some((Effective::Templates, self.query.clone()));
+        let generation = Some(ix.generation());
+        if self.shown == shown && self.templates.2 == generation {
+            return;
+        }
+        let dir = &self.templates.0;
+        let mut found: Vec<(&str, &Path)> = ix
+            .notes()
+            .filter(|n| n.kind == FileKind::Markdown && n.path.parent() == Some(dir))
+            .map(|n| (n.stem.as_str(), n.path.as_path()))
+            .collect();
+        found.sort_unstable();
+        let named = found.iter().map(|&(name, path)| ((name, path), name));
+        self.rows = fuzzy_rank(self.query.trim(), named, LIMIT)
+            .into_iter()
+            .map(|((name, path), m)| Row {
+                kind: RowKind::Template(path.to_path_buf()),
+                name: name.to_string(),
+                dir: String::new(),
+                name_pos: m.positions.to_vec(),
+                dir_pos: Vec::new(),
+                hint: String::new(),
+            })
+            .collect();
+        self.shown = shown;
+        self.templates.2 = generation;
+        self.sel = self.sel.min(self.rows.len().saturating_sub(1));
     }
 
     fn refresh_workspaces(&mut self) {
@@ -792,6 +836,7 @@ impl PaletteModel {
             PaletteMode::Commands => (Effective::Commands, q.strip_prefix('>').unwrap_or(q)),
             PaletteMode::Search => (Effective::Files, q),
             PaletteMode::Workspaces { .. } => (Effective::Workspaces, q),
+            PaletteMode::Templates => (Effective::Templates, q),
             PaletteMode::Files => {
                 if let Some(r) = q.strip_prefix('>') {
                     (Effective::Commands, r)
@@ -815,6 +860,7 @@ impl PaletteModel {
             Effective::Commands => tr("Run a command..."),
             Effective::Tags => tr("Search a tag..."),
             Effective::Workspaces => tr("Switch to a workspace..."),
+            Effective::Templates => tr("Insert a template..."),
             Effective::Files => tr("Open note (type > for commands, # for tags)"),
         }
     }
@@ -832,6 +878,7 @@ impl PaletteModel {
             }
             Effective::Workspaces => tr("Enter switch  |  Ctrl+Enter new window  |  Esc close"),
             Effective::Files => tr("Enter open  |  Ctrl+Enter new tab  |  Esc close"),
+            Effective::Templates => tr("Enter insert  |  Esc close"),
         }
     }
 
@@ -842,8 +889,21 @@ impl PaletteModel {
                 &[("command", tr(id_and_title(c).1))],
             ));
         }
+        let none = self.mode == PaletteMode::Templates
+            && self.rows.is_empty()
+            && self.query.is_empty()
+            && self.shown.is_some()
+            && self.indexing.is_none();
         self.note
             .clone()
+            .or_else(|| {
+                none.then(|| {
+                    fill(
+                        tr("No Markdown notes in the template folder {folder}"),
+                        &[("folder", &self.templates.1)],
+                    )
+                })
+            })
             .or_else(|| {
                 self.indexing
                     .map(|n| trn("Indexing... {n} note", "Indexing... {n} notes", n as usize))
@@ -914,7 +974,7 @@ impl PaletteModel {
             && self.rows.is_empty()
             && !self.content.query.is_empty()
             && !self.content.status_finished();
-        let notes_due = eff == Effective::Files
+        let notes_due = matches!(eff, Effective::Files | Effective::Templates)
             && self.rows.is_empty()
             && (self.indexing.is_some() || self.throttled);
         if settled && !hits_due && !notes_due {
@@ -970,6 +1030,9 @@ impl PaletteModel {
     pub fn refresh<U>(&mut self, state: &AppState<U>) {
         if matches!(self.mode, PaletteMode::Workspaces { .. }) {
             return self.refresh_workspaces();
+        }
+        if self.mode == PaletteMode::Templates {
+            return self.refresh_templates(&state.indexer);
         }
         #[cfg(feature = "plugins")]
         {
@@ -1335,7 +1398,7 @@ impl PaletteModel {
                     ranked.into_iter().map(|(k, pos)| mk(k, pos)).collect()
                 }
             }
-            Effective::Workspaces => return,
+            Effective::Workspaces | Effective::Templates => return,
             Effective::Tags => ix
                 .as_deref()
                 .map(|ix| {
@@ -1525,6 +1588,10 @@ impl PaletteModel {
                     Command::SwitchWorkspace(n.clone())
                 });
             }
+            #[cfg(feature = "calendar")]
+            RowKind::Template(p) => commands.push(Command::InsertTemplateFile(p.clone())),
+            #[cfg(not(feature = "calendar"))]
+            RowKind::Template(_) => {}
             RowKind::Search(q) => commands.push(Command::GlobalSearch {
                 query: Some(q.clone()),
             }),

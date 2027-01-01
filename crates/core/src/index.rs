@@ -831,7 +831,14 @@ impl Index {
         if !self.name_taken(path, &except) {
             return short;
         }
-        let Some(rel) = self.files.get(path).map(|f| f.rel.replace('\\', "/")) else {
+        let indexed = self.files.get(path).map(|f| f.rel.replace('\\', "/"));
+        let unindexed = || {
+            let root = self.roots.iter().filter(|r| path.starts_with(r));
+            let root = root.max_by_key(|r| r.components().count())?;
+            let rel = path.strip_prefix(root).ok()?.to_string_lossy();
+            Some(rel.replace('\\', "/"))
+        };
+        let Some(rel) = indexed.or_else(unindexed) else {
             return short;
         };
         if note {
@@ -2629,6 +2636,16 @@ mod tests {
 
     fn mk() -> NoteScan {
         NoteScan::default()
+    }
+
+    #[test]
+    fn a_taken_name_not_indexed_yet_is_targeted_with_its_folder() {
+        let mut ix = sample();
+        add(&mut ix, "/r1", "sub/Moved.md", mk());
+        let new = Path::new("/r1").join("dir").join("Moved.md");
+        assert_eq!(ix.wiki_target(&new), "dir/Moved");
+        let free = Path::new("/r1").join("dir").join("Free.md");
+        assert_eq!(ix.wiki_target(&free), "Free");
     }
 
     #[test]
