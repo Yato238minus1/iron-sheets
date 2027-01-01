@@ -33,6 +33,8 @@ const KEY_LINE_STEP: f32 = 40.0;
 const REREAD_AGAIN: Duration = Duration::from_secs(1);
 const TEXTURE_BYTES: usize = 192 << 20;
 const MIN_PAGE_TEXTURES: usize = 16;
+const MIN_HIDDEN_PAGES: usize = 2;
+const HIDDEN_AFTER_FRAMES: u64 = 30;
 const PAGE_FAILED: &str = tr_noop!("This page cannot be drawn");
 
 pub enum PdfEmbedStatus {
@@ -71,6 +73,7 @@ struct PdfDoc {
     embeds: LruCache<RenderKey, ()>,
     failed: Failed,
     seen: std::cell::Cell<u64>,
+    shown_at: u64,
 }
 
 #[derive(Default)]
@@ -136,6 +139,7 @@ impl PdfDoc {
             embeds: LruCache::new(MAX_PAGE_TEXTURES),
             failed: Failed::default(),
             seen: std::cell::Cell::new(0),
+            shown_at: 0,
         }
     }
 
@@ -797,6 +801,25 @@ impl PdfPreview {
         });
     }
 
+    fn free_hidden_pages(&mut self) {
+        let last = |d: &PdfDoc| d.shown_at.max(d.seen.get());
+        let hidden = |d: &&mut PdfDoc| last(d) + HIDDEN_AFTER_FRAMES < self.frame;
+        let mut docs: Vec<&mut PdfDoc> = self.docs.values_mut().filter(hidden).collect();
+        docs.sort_by_key(|d| std::cmp::Reverse(last(d)));
+        let mut left = TEXTURE_BYTES;
+        for d in docs {
+            let size = TextureHandle::byte_size;
+            d.page_textures.trim(MIN_HIDDEN_PAGES, left, size);
+            let held = |c: &LruCache<RenderKey, _>| c.peek_iter().map(|(_, t)| size(t)).sum();
+            let pages: usize = held(&d.page_textures);
+            left = left.saturating_sub(pages);
+            d.stale.trim(0, left, size);
+            d.thumb_textures.trim(0, left, size);
+            let rest = d.stale.peek_iter().map(|(_, t)| size(t)).sum::<usize>();
+            left = left.saturating_sub(rest + held(&d.thumb_textures));
+        }
+    }
+
     pub fn prune_embeds(&mut self, frame: u64) {
         let mut removed = Vec::new();
         self.embed_slots.retain(|id, (_, last)| {
@@ -888,6 +911,7 @@ impl PdfPreview {
                                 TextureHandle::byte_size,
                             );
                         }
+                        self.free_hidden_pages();
                     }
                 }
                 WorkerMsg::PageText {
@@ -1285,6 +1309,7 @@ impl PdfPreview {
                 }
                 Some(1) => {
                     if let Some(doc) = self.docs.get_mut(&path) {
+                        doc.shown_at = self.frame;
                         if tab_st.selection_doc_gen != doc_gen {
                             tab_st.selection = None;
                             tab_st.pending_selection = None;
@@ -3344,6 +3369,35 @@ mod tests {
         p.docs.insert(typ_key(note), typ);
         p.invalidate(note);
         assert!(!p.docs[&typ_key(note)].failed.drawing(0), "a Typst embed");
+    }
+
+    #[test]
+    fn pages_of_hidden_documents_share_one_limit() {
+        let ctx = egui::Context::default();
+        let mut p = PdfPreview::default();
+        let names = ["a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf", "f.pdf"];
+        for name in names {
+            for _ in 0..=HIDDEN_AFTER_FRAMES {
+                ctx.run_ui(Default::default(), |_| {})
+                    .textures_delta
+                    .clear();
+            }
+            let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+            let mut doc = PdfDoc::new((0, None), 1);
+            doc.shown_at = now;
+            p.docs.insert(name.into(), doc);
+            for i in 0..16 {
+                let msg = WorkerMsg::Page {
+                    path: name.into(),
+                    generation: 1,
+                    key: page_key(i),
+                    res: Ok(egui::ColorImage::filled([1024, 1024], Color32::TRANSPARENT)),
+                };
+                answered(&mut p, &ctx, msg);
+            }
+        }
+        let kept = names.map(|n| p.docs[Path::new(n)].page_textures.len());
+        assert_eq!(kept, [2, 2, 16, 16, 16, 16], "the longest hidden give way");
     }
 
     #[test]
