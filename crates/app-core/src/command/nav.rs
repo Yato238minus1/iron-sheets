@@ -682,7 +682,16 @@ pub(super) fn open_url(state: &mut CoreMut<'_>, url: &str) {
     }
 }
 
-fn open_remote(url: &str) -> Command {
+fn open_remote(url: &str, from: &Path) -> Command {
+    #[cfg(feature = "webview")]
+    if cfg!(windows) {
+        return Command::ShowRemote {
+            url: url.to_string(),
+            from: from.to_path_buf(),
+        };
+    }
+    #[cfg(not(feature = "webview"))]
+    let _ = from;
     #[cfg(feature = "webview")]
     return Command::OpenWeb {
         url: url.to_string(),
@@ -745,9 +754,19 @@ pub(super) fn load_remote(state: &mut CoreMut<'_>, url: &str, from: &Path) {
     if !is_http(state, url) {
         return;
     }
-    let open = open_remote(url);
+    let open = open_remote(url, from);
     if state.config.remote_trusted(state.dirs, from) {
         state.commands.push(open);
+        return;
+    }
+    if cfg!(all(feature = "webview", windows)) {
+        let labels = [
+            tr("Load"),
+            tr("Trust this folder and load"),
+            tr("Trust this workspace and load"),
+        ];
+        let message = tr("Load {url}? Nothing from {host} is loaded until you do.");
+        ask_remote(state, (url, from), message, labels, open);
         return;
     }
     let (message, ok) = if cfg!(feature = "webview") {

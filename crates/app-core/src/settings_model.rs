@@ -1822,7 +1822,7 @@ pub static ITEMS: &[Item] = &[
         S::Preview,
         crate::tr_noop!("Trust remote content"),
         crate::tr_noop!(
-            "Embedded pages (iframes, videos) open with one click and images from the internet load by themselves, without asking"
+            "Embedded pages (iframes, videos) and images from the internet load without asking"
         ),
         false,
         Kind::Bool(|c| &mut c.trust_remote),
