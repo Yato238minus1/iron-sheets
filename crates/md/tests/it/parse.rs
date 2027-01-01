@@ -1556,6 +1556,14 @@ fn live_shows_a_markdown_image_of_a_note_as_an_embed_box() {
 }
 
 #[test]
+fn a_block_lookup_in_a_note_full_of_near_matches_ends_soon() {
+    let text = format!("<!--\n{}-->\n", "x ^id\n".repeat(20_000));
+    let t = std::time::Instant::now();
+    assert_eq!(iron_sheets_md::model::block_line(&text, "id"), None);
+    assert!(t.elapsed().as_secs() < 8, "{:?}", t.elapsed());
+}
+
+#[test]
 fn block_lines_match_the_parsed_lookup() {
     let text = "---\na: 1\n---\n# T ^head\n\nSee [[#^para]]\n\n```\n\ncode ^para\n```\nfirst\nsecond ^para\n\n- one\n\n    two ^item\n\n> quoted ^q\n\n| a |\n|---|\n| b |\n\n^table\n\nmid ^mid\nof a paragraph\n";
     let doc = iron_sheets_md::parse(text);

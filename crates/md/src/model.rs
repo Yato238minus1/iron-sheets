@@ -85,6 +85,7 @@ pub fn block_line(text: &str, id: &str) -> Option<u32> {
     }
     let mut fence: Option<(char, usize)> = None;
     let mut from = (0, 0);
+    let mut left = 2 * text.len() + (1 << 20);
     let mut at = 0;
     for (n, line) in (0u32..).zip(text.split_inclusive('\n')) {
         let start = at;
@@ -103,6 +104,7 @@ pub fn block_line(text: &str, id: &str) -> Option<u32> {
             (None, _) if line.trim_end().ends_with(&tag) => {
                 let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
                 let window = &text[from.0.min(start)..end];
+                left = left.checked_sub(window.len())?;
                 let indent = window.len() - window.trim_start_matches([' ', '\t']).len();
                 let flat: String = window
                     .split_inclusive('\n')
