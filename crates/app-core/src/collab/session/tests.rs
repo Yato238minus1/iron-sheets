@@ -805,13 +805,28 @@ fn a_shared_folder_arrives_as_a_folder_with_paths_and_extensions_and_grows() {
     std::fs::write(&later, "made later\n").expect("write");
     fs_changed(&mut h, &later);
     fs_changed(&mut h, &later);
+    let moved = h.vault_path("moved");
+    std::fs::create_dir_all(moved.join("in")).expect("mkdir");
+    std::fs::write(moved.join("in").join("m.md"), "moved in\n").expect("write");
+    std::fs::write(moved.join("p.png"), PNG).expect("write");
+    std::fs::rename(&moved, dir.join("moved")).expect("rename");
+    fs_changed(&mut h, &dir.join("moved"));
+    fs_changed(&mut h, &dir.join("moved"));
+    let gm = root.join("moved").join("in").join("m.md");
+    assert!(pump(&mut h, &mut g, 10, |_, g| text(g, &gm)
+        == "moved in\n"
+        && root.join("moved").join("p.png").exists()));
+    std::fs::write(dir.join("missed.md"), "missed\n").expect("write");
+    fs_rescan(&mut h);
+    let gx = root.join("missed.md");
+    assert!(pump(&mut h, &mut g, 10, |_, g| text(g, &gx) == "missed\n"));
     let hidden = dir.join(".obsidian").join("x.md");
     std::fs::create_dir_all(hidden.parent().expect("parent")).expect("mkdir");
     std::fs::write(&hidden, "no").expect("write");
     fs_changed(&mut h, &hidden);
     let outside = h.vault_path("Outside.md");
     fs_changed(&mut h, &outside);
-    assert_eq!(h.collab.sessions[0].items.len(), 4, "only the new note");
+    assert_eq!(h.collab.sessions[0].items.len(), 6, "only the new notes");
     let gl = root.join("sub").join("later.md");
     assert!(pump(&mut h, &mut g, 10, |_, g| text(g, &gl) == "made later\n"));
     type_in(&mut g, &gl, 0, "edited ");

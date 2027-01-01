@@ -106,6 +106,13 @@ fn close_hidden(pid_file: &Path) {
     let _ = child::run(&mut powershell(&script), CLOSE, || false, |_| Ok(()));
 }
 
+fn run(cmd: &mut Program, pid: &Path, stop: &Stop) -> Result<(), String> {
+    let cancelled = || stop.load(Ordering::Relaxed) && pid.exists();
+    child::run(cmd, EXPORT, cancelled, |_| Ok(()))
+        .map(|_| ())
+        .inspect_err(|_| close_hidden(pid))
+}
+
 pub fn export(path: &Path, stop: &Stop) -> Pdf {
     static ONE: Mutex<()> = Mutex::new(());
     let app = office_app(path);
@@ -129,10 +136,7 @@ pub fn export(path: &Path, stop: &Stop) -> Pdf {
         .env("IRON_SHEETS_OUT", &pdf)
         .env("IRON_SHEETS_PID", &pid)
         .env("IRON_SHEETS_OWNER", std::process::id().to_string());
-    if let Err(e) = child::run(&mut cmd, EXPORT, || false, |_| Ok(())) {
-        close_hidden(&pid);
-        return Err(e);
-    }
+    run(&mut cmd, &pid, stop)?;
     if std::fs::metadata(&pdf).map_err(text)?.len() > MAX_PDF {
         return Err(tr("The file is too large to show here").into());
     }
@@ -301,6 +305,22 @@ mod tests {
         std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
         assert!(from_the_internet(&p));
         assert!(export(&p, &Stop::default()).is_err());
+    }
+
+    #[test]
+    fn a_closed_tab_ends_an_export_that_hangs() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = dir.path().join("out.pid");
+        std::fs::write(&pid, "no number").unwrap();
+        let stop = Stop::new(true.into());
+        let t0 = std::time::Instant::now();
+        assert!(run(&mut powershell("Start-Sleep 60"), &pid, &stop).is_err());
+        assert!(t0.elapsed() < Duration::from_secs(50), "{:?}", t0.elapsed());
+        std::fs::remove_file(&pid).unwrap();
+        assert!(
+            run(&mut powershell("exit 0"), &pid, &stop).is_ok(),
+            "an Office the user has open is not interrupted"
+        );
     }
 
     #[test]

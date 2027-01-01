@@ -48,6 +48,14 @@ impl IncrementalParser {
     }
 
     pub fn parse(&mut self, text: &str) -> Arc<Document> {
+        let whole = std::panic::AssertUnwindSafe(|| self.parse_sections(text));
+        std::panic::catch_unwind(whole).unwrap_or_else(|_| {
+            *self = Self::default();
+            Arc::new(crate::parse(text))
+        })
+    }
+
+    fn parse_sections(&mut self, text: &str) -> Arc<Document> {
         let pre = Pre::new(text);
         let cuts = cuts(text, &pre);
         if let Some(cuts) = &cuts
@@ -184,6 +192,10 @@ impl IncrementalParser {
 }
 
 pub fn parse_head(text: &str, max: usize) -> Option<Document> {
+    std::panic::catch_unwind(|| head(text, max)).ok()?
+}
+
+fn head(text: &str, max: usize) -> Option<Document> {
     let b = text.as_bytes();
     let end = memchr::memrchr(b'\n', &b[..max.min(b.len())])? + 1;
     if whole_only(text) {

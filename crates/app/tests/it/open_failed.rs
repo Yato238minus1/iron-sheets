@@ -87,6 +87,7 @@ fn failed_open_offers_the_default_app_only_for_an_existing_file() {
         line: None,
     });
     settle(&mut h);
+    leave_clicks_queued(&mut h);
     h.get_by_label("Open in default app").click();
     h.step();
     assert!(

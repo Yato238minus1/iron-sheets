@@ -847,6 +847,7 @@ fn a_click_on_the_stuck_table_header_follows_only_its_own_link() {
         .map(|(r, _)| *r)
         .expect("stuck header");
     let on = pos2(bar.min.x + 14.0, bar.center().y);
+    leave_clicks_queued(&mut h);
     h.event(Event::PointerMoved(on));
     h.step();
     press(&mut h, on, true, Modifiers::NONE);
@@ -912,6 +913,7 @@ fn the_stuck_table_header_hides_the_links_of_rows_under_it() {
 fn a_link_follows_plain_ctrl_and_middle_clicks_but_not_alt_or_shift_clicks() {
     let fx = Fx::new();
     let (mut h, _) = open(&fx, "Clicks.md", "# T\n\nsee [[Ideas]] here\n");
+    leave_clicks_queued(&mut h);
     let link = prev(&mut h)
         .hits
         .iter()

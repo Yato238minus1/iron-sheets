@@ -7,8 +7,16 @@ use rustc_hash::{FxHashMap, FxHasher};
 use smallvec::SmallVec;
 use std::hash::{Hash, Hasher};
 
+#[cfg(test)]
+pub(crate) const PANIC_MARK: &str = "%%parser panics here%%";
+
 pub fn parse(text: &str) -> Document {
-    parse_full(text, &Pre::new(text), true).0
+    std::panic::catch_unwind(|| parse_full(text, &Pre::new(text), true).0).unwrap_or_else(|_| {
+        let line_count = text.split('\n').count() as u32;
+        let mut blocks = fallback(text);
+        fix_lines(&mut blocks, line_count);
+        Document { blocks, line_count }
+    })
 }
 
 pub(crate) struct Pre {
@@ -20,6 +28,8 @@ pub(crate) struct Pre {
 
 impl Pre {
     pub fn new(text: &str) -> Pre {
+        #[cfg(test)]
+        assert!(!text.contains(PANIC_MARK));
         let line_count = memchr::memchr_iter(b'\n', text.as_bytes()).count() as u32 + 1;
         let masked = crate::math::mask_relaxed(text);
         let display = crate::math::display_blocks(text);
@@ -1326,4 +1336,22 @@ fn strip_front_matter(s: &str) -> String {
         _ => body,
     };
     body.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_that_breaks_the_parser_is_shown_as_plain_text() {
+        let bad = format!("# One\n\n{PANIC_MARK}\n\nlast line\n");
+        let good = "# One\n\ntext\n".to_owned();
+        let mut p = crate::IncrementalParser::new();
+        for (text, blocks) in [(&good, 2), (&bad, 3), (&good, 2), (&bad, 3)] {
+            assert_eq!(p.parse(text).blocks.len(), blocks);
+            assert_eq!(parse(text).blocks.len(), blocks);
+        }
+        assert_eq!(parse(&bad).line_count, 6);
+        assert!(crate::parse_head(&bad.repeat(50), 200).is_none());
+    }
 }

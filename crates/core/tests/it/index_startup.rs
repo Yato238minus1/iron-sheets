@@ -295,3 +295,40 @@ fn outside_changes_of_5000_notes() {
     println!("PERF subtree of 5000 notes removed: done {done:.1} ms, max lock hold {hold:.0} us");
     assert_eq!(ix.index().read().len(), 10_000);
 }
+
+#[test]
+#[ignore = "timing: run alone on two cores, for example with start /affinity 5"]
+fn frames_during_a_scan() {
+    let t = tempfile::tempdir().expect("tempdir");
+    make_tree(t.path(), 200, 20_000);
+    let work = |n: u64| (0..n).fold(1u64, |a, i| std::hint::black_box(a * 31 + i));
+    let t0 = Instant::now();
+    std::hint::black_box(work(5_000_000));
+    let frame = (5_000_000.0 * 0.004 / t0.elapsed().as_secs_f64()) as u64;
+    for run in 0..5 {
+        if run == 3 {
+            iron_sheets_core::window_thread::prefer_this_thread();
+        }
+        let t0 = Instant::now();
+        let ix = Indexer::spawn(vec![t.path().to_path_buf()], None, Arc::new(|| {}));
+        let mut ms = Vec::new();
+        while !ix.wait_idle(Duration::from_micros(1)) {
+            let t0 = Instant::now();
+            std::thread::sleep(Duration::from_millis(12));
+            std::hint::black_box(work(frame));
+            ms.push(t0.elapsed().as_secs_f64() * 1e3);
+            assert!(t0.elapsed() < Duration::from_secs(60));
+        }
+        let scan = t0.elapsed();
+        ms.sort_by(f64::total_cmp);
+        let at = |p: usize| ms.get(ms.len() * p / 100).copied().unwrap_or(0.0);
+        println!(
+            "run {run}, window thread preferred {}: {} frames of 12 ms pause and 4 ms work: median {:.1}, p95 {:.1}, p99 {:.1} ms; scan {scan:?}",
+            run > 2,
+            ms.len(),
+            at(50),
+            at(95),
+            at(99)
+        );
+    }
+}

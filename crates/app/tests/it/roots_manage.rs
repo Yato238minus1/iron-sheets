@@ -235,6 +235,7 @@ fn set_as_root_folder_is_offered_on_folders_only_and_sends_the_add() {
     h.get_by_label("In this workspace").click();
     settle(&mut h);
     shot(&mut h, "roots_set_as_root_menu");
+    leave_clicks_queued(&mut h);
     h.get_by_label("Make it a workspace folder").click();
     h.step();
     assert!(

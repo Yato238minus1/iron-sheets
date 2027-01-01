@@ -384,7 +384,7 @@ other people's carets in the preview", on by default).
 the shared note or folder) or **Leave** (guest) ends it; the host's notes on disk are the originals, Leave deletes the
 guest's copies and their folder. When the host stops sharing, each guest is asked whether to
 delete the copy or keep it as their own, with "Always do this" (Settings > Extensions > "When a host stops sharing": Ask,
-Delete the copy, Keep the copy). Quitting the app while hosting does the same as Stop sharing. When the host closes one note of a shared folder, only that note stops being shared.
+Delete the copy, Keep the copy). Quitting the app while hosting does the same as Stop sharing. When the host closes one note of a shared folder, only that note stops being shared. Notes and folders added to a shared folder later are shared too.
 
 **History of a shared note.** The History tab's timeline (see [Change history](#change-history)) shows every step of
 a shared note, yours and everyone else's, with the name of who made it; "Changes by" shows only one person's steps.

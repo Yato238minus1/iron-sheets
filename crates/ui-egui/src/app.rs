@@ -264,6 +264,8 @@ impl App {
                     state.ui.md_preview.files_changed();
                     #[cfg(any(feature = "excalidraw", feature = "svg"))]
                     state.ui.excalidraw_preview.files_changed(None, true);
+                    #[cfg(feature = "collab")]
+                    iron_sheets_app_core::collab::session::fs_rescan(state);
                     state.indexer.rescan();
                     state.tree.invalidate_all();
                     state.docs.prefetch.invalidate_all();
@@ -431,6 +433,9 @@ impl App {
         }
         self.tick_timers(&ctx);
         self.after_panels(&ctx);
+        if !self.state.commands.is_empty() && ctx.input(|i| i.pointer.any_click()) {
+            ctx.request_discard("a click queued commands");
+        }
         self.finish_frame(&ctx, t0);
         crate::settings::lend(&ctx, &mut self.state);
     }
@@ -1872,6 +1877,7 @@ pub fn run(args: RunArgs) -> RunResult {
             opts.start.elapsed().as_secs_f32() * 1000.0
         );
     }
+    iron_sheets_core::window_thread::prefer_this_thread();
     eframe::run_native(
         "iron-sheets",
         options,

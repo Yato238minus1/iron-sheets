@@ -830,6 +830,12 @@ one changed note used to rebuild it whole and with it every list made from it. 2
 start, until the scan is done: 88-110 -> 58-74 ms (same test, old and new in turn, 6 runs each, 2027-01-01). A note whose
 text crashes the scanner is indexed by its name only and does not stop the indexer.
 
+On Windows the window thread runs above normal priority (`core/src/window_thread.rs`), so a frame does not wait for background work
+or another program. Pinned to two cores, 20 000 known notes being scanned, 12 ms pause and 4 ms work per frame, p95: 79-130 -> 23-26 ms;
+with another program busy on both cores 144-168 -> 19-20 ms (2027-01-01). The scan takes the same time. Lower priority for the index
+threads was tried instead and dropped: a busy program then stopped the index almost completely. Linux is unchanged (not measured).
+Measure: `cargo test -p iron-sheets-core --profile perf --test it -- frames_during --ignored --nocapture`, pinned to two cores.
+
 Reconciling non-notes when every note is unchanged (an offline bulk add of 20 000 images to a 200-note workspace, warm start) now writes in sections of 1024 instead of one write: longest stretch a reader could not get the index lock 7.9 / 8.8 / 8.0 -> 2.6 / 3.1 / 2.0 ms, which is the level of plain hydration of the same index (the next, unchanged start: 1.5-6.0 ms with this box's noise); the scan finishes later because of the gaps between sections, 14-16 -> 26-55 ms, off the UI thread (`cargo test -p iron-sheets-core --profile perf --test it -- offline_bulk --ignored --nocapture --test-threads 1`).
 
 Folder notes of folders that are not loaded come from the index (`Index::folder_note`, a `by_stem` lookup) instead of a background read of the hovered folder, so no folder is read just to find its note. The tree caches the answer per folder row and asks again only when the index generation changes. A folder that has a folder note shows its name underlined, so it can be told apart from a plain folder.
