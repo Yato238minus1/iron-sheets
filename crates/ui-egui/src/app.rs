@@ -172,9 +172,42 @@ impl egui::Plugin for AtlasSide {
     }
 }
 
+#[derive(Default)]
+struct HeldKeys(Vec<(egui::Key, Option<egui::Id>)>);
+
+impl egui::Plugin for HeldKeys {
+    fn debug_name(&self) -> &'static str {
+        "held_keys"
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
+        let focus = ui.memory(egui::Memory::focused);
+        ui.input_mut(|i| {
+            i.events.retain(|e| match e {
+                egui::Event::Key {
+                    key: key @ (egui::Key::Enter | egui::Key::Backspace | egui::Key::Delete),
+                    pressed: true,
+                    repeat,
+                    ..
+                } => {
+                    let began = self.0.iter().find(|h| h.0 == *key).map(|h| h.1);
+                    if *repeat {
+                        return began.is_none_or(|b| b == focus);
+                    }
+                    self.0.retain(|h| h.0 != *key);
+                    self.0.push((*key, focus));
+                    true
+                }
+                _ => true,
+            });
+        });
+    }
+}
+
 impl App {
     pub fn new(ctx: &egui::Context, opts: AppOptions) -> App {
         ctx.add_plugin(AtlasSide);
+        ctx.add_plugin(HeldKeys::default());
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         iron_sheets_app_core::setting_cmds::set_lilex_available(cfg!(feature = "font-lilex"));
         let mut state =

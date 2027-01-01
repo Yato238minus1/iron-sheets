@@ -70,6 +70,8 @@ fn estimate(text: &str) -> f32 {
         + GAP
 }
 
+const MAX_PARSED: usize = 2000;
+
 enum Link {
     Wiki(String),
     Url(String),
@@ -98,12 +100,13 @@ fn inline_job(
         },
         ..Default::default()
     };
+    let parsed = &text[..text.floor_char_boundary(MAX_PARSED)];
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
     let mut links = Vec::new();
     let (mut plain, mut i) = (0, 0);
-    while i < text.len() {
-        let rest = &text[i..];
+    while i < parsed.len() {
+        let rest = &parsed[i..];
         let close =
             |open: usize, pat: &str| rest[open..].find(pat).filter(|&e| e > 0).map(|e| (open, e));
         let tok: Option<(&str, usize, TextFormat, Option<Link>)> = if rest.starts_with("**") {
@@ -226,6 +229,35 @@ fn edit_field(ui: &mut egui::Ui, e: &mut Editing, width: f32, rows: usize) -> Op
     } else {
         None
     }
+}
+
+fn commit(e: &Editing, board: &Board) -> Option<Action> {
+    let (lane, text) = (board.lanes.get(e.lane)?, e.buf.trim());
+    match e.target {
+        Target::Title => (text != lane.title).then(|| Action::Rename(e.lane, e.buf.clone())),
+        Target::Card(i) => (!text.is_empty() && text != lane.cards.get(i)?.text)
+            .then(|| Action::EditCard(e.lane, i, text.to_string())),
+        Target::NewCard => (!text.is_empty()).then(|| Action::AddCard(e.lane, text.to_string())),
+    }
+}
+
+fn start_edit(
+    ks: &mut KState,
+    board: &Board,
+    out: &mut Out,
+    lane: usize,
+    target: Target,
+    buf: String,
+) {
+    let next = Editing {
+        lane,
+        target,
+        buf,
+        fresh: true,
+        version: ks.version,
+    };
+    let open = ks.editing.replace(next);
+    out.actions.extend(open.and_then(|e| commit(&e, board)));
 }
 
 enum Action {
@@ -397,6 +429,12 @@ fn apply_actions(
     };
     let mut all = Vec::new();
     let mut new_lane = None;
+    let same_places = actions.iter().all(|a| {
+        matches!(
+            a,
+            Action::Toggle(..) | Action::EditCard(..) | Action::Rename(..) | Action::AddCard(..)
+        )
+    });
     for a in actions {
         let edits = match &a {
             Action::Toggle(l, i) => board.toggle(*l, *i),
@@ -437,6 +475,9 @@ fn apply_actions(
                 &[("error", &e.to_string())],
             ));
             return;
+        }
+        if let Some(e) = ks.editing.as_mut().filter(|_| same_places) {
+            e.version = doc.version;
         }
     }
     if let (Some(lane), false) = (new_lane, all.is_empty()) {
@@ -657,9 +698,7 @@ fn show_lane(
         {
             match edit_field(ui, e, w - 8.0, 1) {
                 Some(true) => {
-                    if e.buf.trim() != l.title {
-                        out.actions.push(Action::Rename(lane, e.buf.clone()));
-                    }
+                    out.actions.extend(commit(e, board));
                     ks.editing = None;
                 }
                 Some(false) => ks.editing = None,
@@ -686,13 +725,7 @@ fn show_lane(
         }
     });
     if rename {
-        ks.editing = Some(Editing {
-            lane,
-            target: Target::Title,
-            buf: l.title.clone(),
-            fresh: true,
-            version: ks.version,
-        });
+        start_edit(ks, board, out, lane, Target::Title, l.title.clone());
     }
     if add {
         out.actions.push(Action::AddLane(Some(lane)));
@@ -761,10 +794,7 @@ fn show_lane(
     {
         match edit_field(ui, e, w, 2) {
             Some(true) => {
-                if !e.buf.trim().is_empty() {
-                    out.actions
-                        .push(Action::AddCard(lane, e.buf.trim().to_string()));
-                }
+                out.actions.extend(commit(e, board));
                 ks.editing = None;
             }
             Some(false) => ks.editing = None,
@@ -773,13 +803,7 @@ fn show_lane(
     } else if !read_only
         && crate::icons::button(ui, crate::icons::Icon::Plus, tr("Add card")).clicked()
     {
-        ks.editing = Some(Editing {
-            lane,
-            target: Target::NewCard,
-            buf: String::new(),
-            fresh: true,
-            version: ks.version,
-        });
+        start_edit(ks, board, out, lane, Target::NewCard, String::new());
     }
 }
 
@@ -804,10 +828,7 @@ fn show_card(
         let r = ui.scope(|ui| edit_field(ui, e, w, 2));
         match r.inner {
             Some(true) => {
-                if !e.buf.trim().is_empty() && e.buf.trim() != c.text {
-                    out.actions
-                        .push(Action::EditCard(lane, idx, e.buf.trim().to_string()));
-                }
+                out.actions.extend(commit(e, board));
                 ks.editing = None;
             }
             Some(false) => ks.editing = None,
@@ -872,13 +893,7 @@ fn show_card(
         ks.drag = Some((lane, idx));
     }
     if !read_only && resp.double_clicked() {
-        ks.editing = Some(Editing {
-            lane,
-            target: Target::Card(idx),
-            buf: c.text.clone(),
-            fresh: true,
-            version: ks.version,
-        });
+        start_edit(ks, board, out, lane, Target::Card(idx), c.text.clone());
     } else if let Some(p) = resp.hover_pos().or(resp.interact_pointer_pos()) {
         if let Some(l) = link_at(p).filter(|_| ks.drag.is_none()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

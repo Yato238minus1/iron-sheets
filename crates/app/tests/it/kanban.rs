@@ -631,3 +631,50 @@ fn lane_delete_and_move_are_one_undo_step_each() {
     undo(&mut h);
     assert_eq!(text(&mut h), before, "one Ctrl+Z undoes the delete");
 }
+
+fn add_card_buttons(h: &Harness<'static, Slot>) -> Vec<Pos2> {
+    let mut all: Vec<Pos2> = h
+        .query_all_by_label("Add card")
+        .map(|n| n.rect().center())
+        .collect();
+    all.sort_by(|a, b| a.x.total_cmp(&b.x));
+    all
+}
+
+#[test]
+fn a_new_card_in_another_lane_keeps_the_card_being_typed() {
+    for (first, second) in [(1, 0), (0, 1)] {
+        let fx = Fx::new();
+        let mut h = open(&fx, BOARD, ViewMode::Preview);
+        let lanes = add_card_buttons(&h);
+        click(&mut h, lanes[first]);
+        settle(&mut h);
+        h.event(Event::Text("buy milk".into()));
+        settle(&mut h);
+        click(&mut h, lanes[second]);
+        settle(&mut h);
+        h.event(Event::Text("buy bread".into()));
+        settle(&mut h);
+        h.key_press(Key::Enter);
+        settle(&mut h);
+        let now = text(&mut h);
+        assert!(now.contains("- [ ] buy milk\n"), "{first}: {now}");
+        assert!(now.contains("- [ ] buy bread\n"), "{first}: {now}");
+    }
+}
+
+#[test]
+fn a_card_full_of_brackets_does_not_stop_the_board() {
+    let fx = Fx::new();
+    let card = "[".repeat(200_000);
+    let t = Instant::now();
+    let mut h = open(
+        &fx,
+        &format!("---\nkanban-plugin: basic\n---\n\n## Todo\n\n- [ ] {card}\n- [ ] Next\n"),
+        ViewMode::Preview,
+    );
+    for _ in 0..5 {
+        h.step();
+    }
+    assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+}

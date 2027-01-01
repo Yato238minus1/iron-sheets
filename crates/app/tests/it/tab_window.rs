@@ -434,7 +434,16 @@ fn press(key: Key, modifiers: Modifiers) -> Event {
 }
 
 fn both(w: &mut Win, events: Vec<Event>) {
+    let released = events.iter().cloned().filter_map(|mut e| match &mut e {
+        Event::Key { pressed, .. } => {
+            *pressed = false;
+            Some(e)
+        }
+        _ => None,
+    });
+    let released = released.collect();
     pass(w, events);
+    pass(w, released);
     for _ in 0..4 {
         w.h.step();
         pass(w, vec![]);

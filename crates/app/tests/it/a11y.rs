@@ -315,3 +315,24 @@ fn a_screen_reader_can_activate_a_preview_link() {
     wait_background_idle(&mut h);
     assert_eq!(active(&mut h), "Ideas.md");
 }
+
+#[test]
+fn tab_reaches_the_tabs_before_the_view_buttons_to_their_right() {
+    let fx = Fx::new();
+    let mut h = open_preview(&fx, "K.md", "text\n");
+    let mut order = Vec::new();
+    for _ in 0..80 {
+        press(&mut h, Modifiers::NONE, Key::Tab);
+        order.push(focused(&h));
+    }
+    let start = order
+        .iter()
+        .position(|f| f.1 == "New tab")
+        .expect("the new tab button");
+    let after: Vec<&str> = order[start + 1..]
+        .iter()
+        .take(3)
+        .map(|f| f.1.as_str())
+        .collect();
+    assert_eq!(after, ["K.md", "Close K.md", "Source"], "{order:?}");
+}

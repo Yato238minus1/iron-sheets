@@ -322,37 +322,6 @@ impl Dock {
         let old = self.strips.get(&group.id).cloned().unwrap_or_default();
 
         let inner = bar.shrink2(vec2(BAR_INSET, 0.0));
-        let mut right_w = 0.0;
-        if let Some(i) = note {
-            let compact = bar.width() < old.left + full_controls_w(ui) + COMPACT_SPARE;
-            let mut right = controls_ui(ui, inner.with_min_x(inner.right() - old.right), bar);
-            right.spacing_mut().item_spacing.x = CLUSTER_GAP;
-            crate::tab_ui::view_controls(&mut right, state, i, compact, &mut out);
-            #[cfg(feature = "plugins")]
-            if let Some(host) = state
-                .modules
-                .get::<iron_sheets_app_core::plugins::PluginHost>(
-                    iron_sheets_app_core::modules::PLUGINS,
-                )
-            {
-                for (plugin, btn) in
-                    host.toolbar_buttons(iron_sheets_app_core::plugins::ToolbarLocation::TabBar)
-                {
-                    let r = right.add(egui::Button::selectable(btn.active, &btn.label));
-                    let r = match &btn.tooltip {
-                        Some(tip) => r.on_hover_text(tip),
-                        None => r,
-                    };
-                    if r.clicked() {
-                        out.push(Command::Plugin {
-                            id: format!("{plugin}/{}", btn.cmd).into(),
-                            arg: btn.arg.clone(),
-                        });
-                    }
-                }
-            }
-            right_w = right.min_rect().width() + 2.0;
-        }
         let right_edge = inner.right() - if note.is_some() { old.right } else { 0.0 };
         let mut left = controls_ui(ui, inner.with_max_x(right_edge), bar);
         let lead = area == Area::Main
@@ -388,10 +357,6 @@ impl Dock {
             pos2(right_edge, bar.bottom()),
         );
 
-        let steady = (right_w - old.right).abs() < 0.5;
-        if !steady {
-            ui.ctx().request_repaint();
-        }
         let mut scroll = old.scroll;
         if ui.rect_contains_pointer(strip) {
             scroll -= ui.input(|i| i.smooth_scroll_delta.x + i.smooth_scroll_delta.y);
@@ -431,6 +396,41 @@ impl Dock {
         let free = strip.with_min_x((x - TAB_GAP).max(strip.left()));
         if free.is_positive() {
             self.free_space(&mut tabs_ui, state, group, free, &mut out);
+        }
+        let mut right_w = 0.0;
+        if let Some(i) = note {
+            let compact = bar.width() < old.left + full_controls_w(ui) + COMPACT_SPARE;
+            let mut right = controls_ui(ui, inner.with_min_x(inner.right() - old.right), bar);
+            right.spacing_mut().item_spacing.x = CLUSTER_GAP;
+            crate::tab_ui::view_controls(&mut right, state, i, compact, &mut out);
+            #[cfg(feature = "plugins")]
+            if let Some(host) = state
+                .modules
+                .get::<iron_sheets_app_core::plugins::PluginHost>(
+                    iron_sheets_app_core::modules::PLUGINS,
+                )
+            {
+                for (plugin, btn) in
+                    host.toolbar_buttons(iron_sheets_app_core::plugins::ToolbarLocation::TabBar)
+                {
+                    let r = right.add(egui::Button::selectable(btn.active, &btn.label));
+                    let r = match &btn.tooltip {
+                        Some(tip) => r.on_hover_text(tip),
+                        None => r,
+                    };
+                    if r.clicked() {
+                        out.push(Command::Plugin {
+                            id: format!("{plugin}/{}", btn.cmd).into(),
+                            arg: btn.arg.clone(),
+                        });
+                    }
+                }
+            }
+            right_w = right.min_rect().width() + 2.0;
+        }
+        let steady = (right_w - old.right).abs() < 0.5;
+        if !steady {
+            ui.ctx().request_repaint();
         }
         self.window_zone(ui, area, bar, old.right.max(right_w), &font);
         self.file_drop(ui, state, group.id, &rects, strip, look, &mut out);
