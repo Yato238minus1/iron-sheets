@@ -114,12 +114,12 @@ pub fn load(file: &str) -> (Vec<Quote>, Option<String>) {
     (list, err)
 }
 
-pub fn load_settled(file: &str, wait: std::time::Duration) -> (Vec<Quote>, Option<String>) {
+pub fn load_settled(file: &str, wait: impl FnOnce()) -> (Vec<Quote>, Option<String>) {
     let first = load(file);
     if first.1.is_none() || !std::path::Path::new(file.trim()).is_file() {
         return first;
     }
-    std::thread::sleep(wait);
+    wait();
     load(file)
 }
 
@@ -132,15 +132,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("q.txt");
         std::fs::write(&f, "").unwrap();
-        let f2 = f.clone();
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            std::fs::write(&f2, "Later — Me\n").unwrap();
-        });
-        let (q, e) = load_settled(f.to_str().unwrap(), std::time::Duration::from_millis(400));
-        t.join().unwrap();
+        let save = || std::fs::write(&f, "Later — Me\n").unwrap();
+        let (q, e) = load_settled(f.to_str().unwrap(), save);
         assert_eq!((q[0].text.as_str(), e), ("Later", None));
-        let (_, e) = load_settled("/no/such/file", std::time::Duration::from_secs(60));
+        let (_, e) = load_settled("/no/such/file", || panic!("waits for nothing"));
         assert!(e.is_some(), "a missing file is reported at once");
     }
 

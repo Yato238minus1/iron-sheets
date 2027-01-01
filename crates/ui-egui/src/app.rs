@@ -1719,6 +1719,14 @@ impl App {
 }
 
 impl eframe::App for App {
+    #[cfg(target_os = "linux")]
+    fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
+        if let Some(signal) = crate::os_signal::asked() {
+            self.end();
+            std::process::exit(128 + signal);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         crate::aux_window::activate(ui.ctx(), frame);
         crate::dialogs::set_parent_window(frame);
@@ -1768,6 +1776,13 @@ impl eframe::App for App {
 struct Shell(HostCell);
 
 impl eframe::App for Shell {
+    #[cfg(target_os = "linux")]
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Some(app) = self.0.lock().as_mut() {
+            app.logic(ctx, frame);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if let Some(app) = self.0.lock().as_mut() {
             app.ui(ui, frame);
@@ -1882,6 +1897,8 @@ pub fn run(args: RunArgs) -> RunResult {
         "iron-sheets",
         options,
         Box::new(move |cc| {
+            #[cfg(target_os = "linux")]
+            let _ = crate::os_signal::watch(cc.egui_ctx.clone());
             let mut app = App::new(&cc.egui_ctx, opts);
             iron_sheets_app_core::keys::set_key_labels(crate::keys_egui::layout_labels());
             app.state.keymap.relabel();

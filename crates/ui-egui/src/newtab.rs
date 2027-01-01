@@ -417,7 +417,7 @@ fn load_quotes(ctx: &egui::Context, state: &mut AppState, file: &str) {
     let lang = iron_sheets_app_core::i18n::current();
     let key = format!("{file}\n{lang:?}");
     let err = state.ui.newtab.quotes.poll(ctx, key, vec![path], move |_| {
-        let (list, err) = load_settled(&file, SETTLE);
+        let (list, err) = load_settled(&file, || std::thread::sleep(SETTLE));
         let lines = list.iter().map(line).collect();
         let usable = err.is_none();
         ((list.into(), lines), err, usable)

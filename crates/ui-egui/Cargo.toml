@@ -142,8 +142,10 @@ required-features = ["codehl"]
 name = "syntax_licenses"
 required-features = ["codehl"]
 
-# A copied picture as image/png, HTML and text at once (arboard sets one kind only); the version arboard already pulls in.
 [target.'cfg(target_os = "linux")'.dependencies]
+# Keeps unsaved text when the system ends the app (src/os_signal.rs); the version alacritty_terminal already pulls in.
+signal-hook = "0.4"
+# A copied picture as image/png, HTML and text at once (arboard sets one kind only); the version arboard already pulls in.
 wl-clipboard-rs = { version = "0.9", optional = true }
 
 # Windows browser tabs: the page is a WebView2 child window of the app window (src/webtab_win.rs); no helper process there.
