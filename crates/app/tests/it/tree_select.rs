@@ -380,11 +380,13 @@ fn dragging_a_marked_file_inside_a_marked_folder_moves_the_folder_whole() {
     });
     h.step();
     let moved = fx.journal().join("Projects").join("Plan.md");
+    wait_until(&mut h, "the move", |h| {
+        if let Some(Dialog::Confirm { on_ok, .. }) = st(h).dialogs.current.take() {
+            st(h).commands.extend(on_ok);
+        }
+        moved.exists()
+    });
     settle(&mut h);
-    if let Some(Dialog::Confirm { on_ok, .. }) = st(&mut h).dialogs.current.take() {
-        st(&mut h).commands.extend(on_ok);
-    }
-    wait_for(&mut h, &moved);
     assert!(
         !fx.journal().join("Plan.md").exists(),
         "not pulled out of its folder"

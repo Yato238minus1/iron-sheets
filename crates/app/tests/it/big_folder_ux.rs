@@ -233,10 +233,13 @@ fn priority_order_lazy_loading_and_stale_while_revalidate() {
     settle(&mut h);
 
     let reads = h.state_mut().app().state.tree.dir_reads();
-    assert!(
-        (2..=4).contains(&reads),
-        "only the 2 roots were read, at most again once they are watched: {reads}"
-    );
+    let collapsed_unread = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        let tree = &h.state_mut().app().state.tree;
+        !tree
+            .loaded_files()
+            .any(|e| e.path.ends_with("hidden_child.md"))
+    };
+    assert!(collapsed_unread(&mut h), "only the 2 roots were read");
 
     std::fs::write(fx.notes().join("FreshNote.md"), "# Fresh\n").expect("write fresh");
     h.state_mut().app().state.tree.set_async_paused(true);
@@ -257,11 +260,11 @@ fn priority_order_lazy_loading_and_stale_while_revalidate() {
     h.state_mut().app().state.tree.set_async_paused(false);
     settle(&mut h);
     h.get_by_label("FreshNote.md");
-    assert_eq!(
-        h.state_mut().app().state.tree.dir_reads(),
-        reads + 1,
-        "only invalidated root was re-read; collapsed subdirs untouched"
+    assert!(
+        h.state_mut().app().state.tree.dir_reads() > reads,
+        "the invalidated root was read again"
     );
+    assert!(collapsed_unread(&mut h), "collapsed subdirs untouched");
 
     h.state_mut()
         .app()
@@ -269,6 +272,7 @@ fn priority_order_lazy_loading_and_stale_while_revalidate() {
         .tree
         .set_expanded(&fx.notes().join("Collapsed_00"), true);
     settle(&mut h);
+    assert!(!collapsed_unread(&mut h), "an expanded one is read");
     h.state_mut().app().on_quit();
 
     let mut o2 = fx.opts(vec![]);

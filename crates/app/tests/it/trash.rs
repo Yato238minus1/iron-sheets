@@ -73,7 +73,10 @@ fn f2_and_delete_ask_and_can_be_undone_like_a_drag() {
     settle(&mut h);
     h.key_press(Key::Enter);
     settle(&mut h);
-    h.get_by_label_contains("\"Math.md\" already exists in");
+    wait_until(&mut h, "the question", |h| {
+        h.query_by_label_contains("\"Math.md\" already exists in")
+            .is_some()
+    });
     shot(&mut h, "f2_name_taken");
     h.get_by_label("Keep both").click();
     wait_for(&mut h, "renamed", |st| st.notice.is_some());

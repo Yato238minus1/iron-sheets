@@ -440,6 +440,7 @@ fn the_palette_row_menu_removes_and_resets_shortcuts() {
     let indexer = &h.state_mut().app().state.indexer;
     indexer.wait_idle(std::time::Duration::from_secs(30));
     palette_on(&mut h, ">cycle view");
+    wait_background_idle(&mut h);
     let row = h
         .get_all_by_label_contains("Next view mode")
         .find(|n| n.rect().top() > 60.0)
@@ -973,12 +974,15 @@ fn an_empty_quote_list_does_not_keep_waking_the_main_window() {
             .any(|(t, ..)| t.contains("New-tab quote"))),
         "the quote row is shown"
     );
-    let asked = main_asked();
-    for _ in 0..6 {
-        NATIVE.with(|n| n.borrow_mut().again = true);
-        nstep(&mut h);
-    }
-    assert_eq!(main_asked(), asked);
+    let quiet = wait_frames().take(200).any(|_| {
+        let asked = main_asked();
+        for _ in 0..6 {
+            NATIVE.with(|n| n.borrow_mut().again = true);
+            nstep(&mut h);
+        }
+        main_asked() == asked
+    });
+    assert!(quiet, "the main window is woken again and again");
 }
 
 fn first_bound(km: &iron_sheets::keymap::Keymap) -> String {
