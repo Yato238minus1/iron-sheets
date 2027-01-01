@@ -42,6 +42,36 @@ fn the_second_window_of_a_workspace_starts_empty_and_leaves_its_session_alone() 
 }
 
 #[test]
+fn a_second_window_does_not_wait_for_a_window_that_still_shows_the_workspace() {
+    let t = tempfile::tempdir().unwrap();
+    let store = app(t.path(), "w").store;
+    let (mut one, mut two) = (Instance::default(), Instance::default());
+    one.enter(&store, "w").unwrap();
+    let started = Instant::now();
+    two.enter_at_start(&store, "w").unwrap();
+    assert!(two.session_elsewhere);
+    assert!(started.elapsed() < BUSY_WAIT / 2, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_window_that_quit_is_still_waited_for() {
+    let t = tempfile::tempdir().unwrap();
+    let mut one = app(t.path(), "w");
+    let store = one.store.clone();
+    assert!(store.shown_elsewhere("w"));
+    run(&mut one, Command::QuitNow);
+    assert!(!store.shown_elsewhere("w"));
+    let exit = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(one);
+    });
+    let mut two = Instance::default();
+    two.enter_at_start(&store, "w").unwrap();
+    assert!(!two.session_elsewhere);
+    exit.join().unwrap();
+}
+
+#[test]
 fn a_window_that_did_not_own_the_session_keeps_its_tabs_across_a_switch() {
     let t = tempfile::tempdir().unwrap();
     let mut one = app(t.path(), "w");

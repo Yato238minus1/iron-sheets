@@ -1012,6 +1012,7 @@ pub(super) fn quit_now(state: &mut CoreMut<'_>, platform: &mut dyn Platform) {
         }
         files::finish_trash(state);
     }
+    state.instance.stop_showing();
     *state.quit_ok = true;
     platform.close_window();
 }

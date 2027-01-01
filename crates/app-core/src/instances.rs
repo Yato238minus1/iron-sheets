@@ -87,7 +87,11 @@ impl Instance {
     ) -> std::io::Result<Option<Workspace>> {
         let until = Instant::now() + BUSY_WAIT;
         let mut stored = self.enter(store, name);
-        while self.session_elsewhere && !self.unread && Instant::now() < until {
+        while self.session_elsewhere
+            && !self.unread
+            && !self.open_elsewhere(store, name, name)
+            && Instant::now() < until
+        {
             std::thread::sleep(Duration::from_millis(10));
             stored = self.enter(store, name);
         }
@@ -101,6 +105,10 @@ impl Instance {
             );
         }
         tr("This workspace is also open in another window. The tabs of this window are not kept.")
+    }
+
+    pub fn stop_showing(&mut self) {
+        self.shown = None;
     }
 
     pub(crate) fn open_elsewhere(

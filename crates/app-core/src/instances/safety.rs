@@ -636,7 +636,8 @@ fn o4_a_deleted_workspace_leaves_no_file_without_a_name() {
 #[test]
 fn o5_a_session_that_is_freed_during_the_start_is_ours() {
     let t = tempfile::tempdir().unwrap();
-    let one = app(t.path(), "w");
+    let mut one = app(t.path(), "w");
+    one.instance.stop_showing();
     let h = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(40));
         drop(one.instance);

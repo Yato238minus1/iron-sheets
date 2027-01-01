@@ -1678,6 +1678,7 @@ impl App {
     }
 
     pub fn on_quit(&mut self) {
+        self.state.instance.stop_showing();
         crate::settings::reclaim(&mut self.state);
         let st = &mut self.state;
         crate::settings::commit_text_edits(st);
