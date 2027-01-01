@@ -63,7 +63,7 @@ fn settle_laid(h: &mut H) -> (usize, Duration) {
         frame(h, vec![], 1100.0);
         n += 1;
         let a = &mut h.state_mut().app().state;
-        if a.ui.md_preview.unlaid == 0 && a.ui.md_preview.parse_count > 0 {
+        if a.ui.md_preview.unlaid == 0 && a.ui.md_preview.laid_total > 0 {
             break;
         }
     }
@@ -717,8 +717,16 @@ fn preview_long_literal_code() {
 }
 
 #[test]
+fn find_in_preview_2000_row_table() {
+    let mut text = String::from("# Table\n\n| a | b | c |\n|-|-|-|\n");
+    for i in 0..2000 {
+        text.push_str(&format!("| value {i} | sample here | the {i} line |\n"));
+    }
+    find_in_preview("2000-row table", &text);
+}
+
+#[test]
 fn find_in_preview_5000_line_code_block() {
-    let fx = Fx::new();
     let mut text = String::from("# Code\n\n```rs\n");
     for i in 0..5000 {
         text.push_str(&format!(
@@ -726,8 +734,13 @@ fn find_in_preview_5000_line_code_block() {
         ));
     }
     text.push_str("```\n");
+    find_in_preview("5000-line code block", &text);
+}
+
+fn find_in_preview(what: &str, text: &str) {
+    let fx = Fx::new();
     let p = fx.notes().join("Code.md");
-    std::fs::write(&p, &text).expect("write");
+    std::fs::write(&p, text).expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
     h.ctx
         .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
@@ -778,7 +791,7 @@ fn find_in_preview_5000_line_code_block() {
         .filter(|(_, k)| k.starts_with("find"))
         .count();
     eprintln!(
-        "[find in preview, 5000-line code block, query e] no find {}; find idle {}; find scrolling {}; find hits {hits}",
+        "[find in preview, {what}, query e] no find {}; find idle {}; find scrolling {}; find hits {hits}",
         med(base),
         med(idle),
         med(scroll)

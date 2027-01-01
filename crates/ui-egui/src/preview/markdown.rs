@@ -1498,6 +1498,7 @@ fn code_selection(ui: &egui::Ui, pc: &Pc, pos: Pos2, g: &Galley) {
 #[derive(Default)]
 pub(crate) struct FindCache {
     key: u64,
+    live: usize,
     map: FxHashMap<usize, (Arc<Galley>, Arc<FindMarks>)>,
 }
 
@@ -1515,9 +1516,13 @@ impl FindCache {
         g: &Arc<Galley>,
     ) -> Arc<FindMarks> {
         let key = hl.key();
-        if self.key != key || self.map.len() > FIND_CACHE_MAX {
+        if self.key != key {
             self.key = key;
             self.map.clear();
+            self.live = 0;
+        } else if self.map.len() > FIND_CACHE_MAX.max(2 * self.live) {
+            self.map.retain(|_, (g, _)| Arc::strong_count(g) > 1);
+            self.live = self.map.len();
         }
         let id = Arc::as_ptr(g) as usize;
         if let Some((_, m)) = self.map.get(&id) {
@@ -1987,8 +1992,9 @@ fn paint_table(ui: &mut egui::Ui, pc: &mut Pc, origin: Pos2, t: &TableLayout, id
     );
     plugin_under(ui, pc, origin);
     let all = pc.find.is_some() || !t.spans.is_empty();
+    let in_view = |y: f32, h: f32| y <= clip.max.y && y + h + 1.0 >= clip.min.y;
     for (r, rh) in t.rows_h.iter().enumerate() {
-        if !all && (y > clip.max.y || y + rh + 1.0 < clip.min.y) {
+        if !all && !in_view(y, *rh) {
             y += rh;
             continue;
         }
@@ -1998,7 +2004,9 @@ fn paint_table(ui: &mut egui::Ui, pc: &mut Pc, origin: Pos2, t: &TableLayout, id
             let Some(tb) = t.cells.get(i) else { break };
             if t.span(i) != (0, 0) {
                 let at = pos2(x + TABLE_PAD_X + cell_dx(t, i, tb), y + TABLE_PAD_Y);
-                paint_tb(ui, pc, at, tb, id.with((r, c)), i);
+                if in_view(y, t.cell_size(i).y) {
+                    paint_tb(ui, pc, at, tb, id.with((r, c)), i);
+                }
                 find_marks(ui, pc, at, &tb.galley);
                 if !t.spans.is_empty()
                     && y <= clip.max.y
@@ -5473,6 +5481,29 @@ mod tests {
         }
         assert!(c.map.len() <= 2, "{}", c.map.len());
         assert!(Arc::ptr_eq(&marks, &c.marks(&hl, &shown)));
+    }
+
+    #[test]
+    fn find_marks_of_a_table_with_many_cells_are_kept() {
+        use super::{Arc, FIND_CACHE_MAX, FindCache, Galley};
+        let mut model = iron_sheets_app_core::editor::find_model::FindModel::default();
+        (model.open, model.query) = (true, "a".into());
+        let hl = model.highlighter().expect("a query");
+        let cells = |n: usize| -> Vec<Arc<Galley>> {
+            let empty = || Arc::new(Galley::concat(Arc::default(), &[], 1.0));
+            std::iter::repeat_with(empty).take(n).collect()
+        };
+        let shown = cells(4 * FIND_CACHE_MAX);
+        let mut c = FindCache::default();
+        let first: Vec<_> = shown.iter().map(|g| c.marks(&hl, g)).collect();
+        for (g, m) in shown.iter().zip(&first) {
+            assert!(Arc::ptr_eq(m, &c.marks(&hl, g)), "searched once");
+        }
+        drop(shown);
+        for g in cells(40 * FIND_CACHE_MAX) {
+            c.marks(&hl, &g);
+        }
+        assert!(c.map.len() <= 8 * FIND_CACHE_MAX + 1, "{}", c.map.len());
     }
 
     #[test]
