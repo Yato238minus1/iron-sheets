@@ -201,6 +201,72 @@ fn every_move_works_without_a_mouse() {
 }
 
 #[test]
+fn a_tab_moves_along_its_bar_without_a_mouse() {
+    let fx = Fx::new();
+    let (mut h, ids) = start(&fx, &["Welcome.md", "Ideas.md", "Reading.md"]);
+    let [a, b, c] = [ids[0], ids[1], ids[2]];
+    let left = DockOp::Shift { forward: false };
+    let right = DockOp::Shift { forward: true };
+    let steps = [
+        (left, [a, c, b], false),
+        (left, [c, a, b], false),
+        (left, [c, a, b], true),
+        (right, [a, c, b], false),
+        (right, [a, b, c], false),
+        (right, [a, b, c], true),
+    ];
+    for (i, (op, order, refused)) in steps.into_iter().enumerate() {
+        st(&mut h).status.msgs.clear();
+        run(&mut h, op);
+        assert_eq!(group(&mut h, c), order, "step {i}");
+        let said = st(&mut h).status.current();
+        let told = said.is_some_and(|m| m.text.starts_with("Nothing to move"));
+        assert_eq!(told, refused, "step {i}");
+    }
+}
+
+#[test]
+fn delete_on_a_tab_keeps_the_keyboard_on_the_tabs_and_out_of_the_note() {
+    let fx = Fx::new();
+    let (mut h, ids) = start(&fx, &["Welcome.md", "Ideas.md", "Reading.md", "Math.md"]);
+    let text = |h: &mut H, i: usize| {
+        let st = st(h);
+        let t = st.tabs.tabs.iter().find(|t| t.id == ids[i]).expect("tab");
+        st.docs.get(&t.path).map(|d| d.text.clone())
+    };
+    st(&mut h).ui.dock.layout.show(ids[1]);
+    settle(&mut h);
+    h.query_all_by_role(egui::Role::Tab)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l == "Ideas.md"))
+        .expect("tab")
+        .focus();
+    h.step();
+    h.step();
+    h.key_press(Key::Delete);
+    settle(&mut h);
+    let before = text(&mut h, 2).expect("the next note is shown");
+    h.event(Event::Text("x".into()));
+    settle(&mut h);
+    assert_eq!(
+        text(&mut h, 2),
+        Some(before),
+        "typing stays out of the note"
+    );
+    h.key_press(Key::Delete);
+    settle(&mut h);
+    assert_eq!(
+        st(&mut h).ui.dock.layout.note_order(),
+        [ids[0], ids[3]],
+        "a second Delete closes the next tab"
+    );
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    h.event(Event::Text("typed".into()));
+    settle(&mut h);
+    assert!(text(&mut h, 3).expect("note").contains("typed"), "Enter");
+}
+
+#[test]
 fn tabs_and_splitters_take_keys() {
     let fx = Fx::new();
     let (mut h, ids) = start(&fx, &["Welcome.md", "Ideas.md", "Reading.md"]);

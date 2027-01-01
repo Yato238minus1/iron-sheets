@@ -1310,12 +1310,12 @@ impl CoreMut<'_> {
         self.after_saves.clear();
         self.copies.trashed.clear();
         *self.pending_move = None;
-        *self.docs = DocStore::new(untitled_dir.clone());
+        *self.docs = DocStore::new(untitled_dir);
         self.docs.undo_gate = gate;
         self.docs.locks = self.dirs.locks();
         self.docs.set_undo_dir(undo, self.waker);
         self.docs.set_waker(self.waker);
-        *self.tabs = Tabs::new(untitled_dir);
+        *self.tabs = self.tabs.emptied();
         crate::instances::sync_claims(self);
         let ws = match self.instance.enter(self.store, &ws.name) {
             Ok(stored) => stored.unwrap_or(ws),
@@ -2261,7 +2261,12 @@ mod tests {
             trees: vec![tree],
         });
         assert_eq!((&st.dock_restore, &st.dock_layout), (&want, &want));
+        let used = st.tabs.tabs.iter().map(|t| t.id).max().unwrap();
         st.load_workspace(Workspace::new("Other"));
+        assert!(
+            st.tabs.tabs.iter().all(|t| t.id > used),
+            "no tab takes over what the old workspace kept under its number"
+        );
         assert_eq!(
             (st.dock_restore, st.dock_layout),
             (

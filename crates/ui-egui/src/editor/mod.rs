@@ -142,6 +142,7 @@ pub struct EditorState {
     run: Option<(egui::Id, &'static str, Shown)>,
     cache: FxHashMap<u64, Cached>,
     focused: Option<(u64, u64)>,
+    pub(crate) keys_on_tab: Option<u64>,
     last_typed_in: Option<egui::Id>,
     pub passive: bool,
     pub beside_preview: bool,

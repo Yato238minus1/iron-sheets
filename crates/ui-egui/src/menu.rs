@@ -129,6 +129,8 @@ const SIDEBAR: &[E] = &[
     C("view.another_tree"),
 ];
 const MOVE_TAB: &[E] = &[
+    L("pane.tab_left", tr_noop!("One place to the left")),
+    L("pane.tab_right", tr_noop!("One place to the right")),
     L("pane.move_next", tr_noop!("Next pane")),
     L("pane.move_previous", tr_noop!("Previous pane")),
     L("pane.to_main", tr_noop!("Main area")),

@@ -3407,3 +3407,12 @@ browser-tabs-are-turned-off-settings = Browser-Tabs sind ausgeschaltet (Einstell
 a-link-to-another-place-cannot = ein Link auf einen anderen Ort kann nicht auf ein anderes Laufwerk verschoben werden
 it-changed-while-it-was-copied = wurde während des Kopierens geändert
 name-is-moved-but-the-original = { $name } ist verschoben, aber das Original ist noch da: { $error }
+n-links-to-other-places-were =
+    { $n ->
+        [one] { $n } Link auf einen anderen Ort wurde ausgelassen: { $name }
+       *[other] { $n } Links auf andere Orte wurden ausgelassen: { $name }, …
+    }
+move-tab-left = Tab nach links verschieben
+move-tab-right = Tab nach rechts verschieben
+one-place-to-the-left = Einen Platz nach links
+one-place-to-the-right = Einen Platz nach rechts

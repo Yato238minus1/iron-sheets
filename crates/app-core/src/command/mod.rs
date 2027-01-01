@@ -1407,6 +1407,20 @@ static COMMANDS: &[CommandInfo] = &[
         |_| Some(Command::Dock(DockOp::FocusStep { forward: false }))
     ),
     cmd!(
+        "pane.tab_left",
+        crate::tr_noop!("Move tab left"),
+        Some("View"),
+        sc(Mods::COMMAND.plus(Mods::SHIFT), Key::PageUp),
+        |_| Some(Command::Dock(DockOp::Shift { forward: false }))
+    ),
+    cmd!(
+        "pane.tab_right",
+        crate::tr_noop!("Move tab right"),
+        Some("View"),
+        sc(Mods::COMMAND.plus(Mods::SHIFT), Key::PageDown),
+        |_| Some(Command::Dock(DockOp::Shift { forward: true }))
+    ),
+    cmd!(
         "pane.move_next",
         crate::tr_noop!("Move tab to next pane"),
         Some("View"),

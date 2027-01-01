@@ -70,6 +70,10 @@ impl Native {
             if let Some(m) = monitor {
                 self.size = self.size.min(m).max(WINDOW_MIN);
             }
+            let scale = ctx.input(|i| i.viewport().native_pixels_per_point);
+            let (width, scale) = (self.size.x, scale.unwrap_or(1.0));
+            let seen = |p: &egui::Pos2| crate::aux_window::on_a_monitor(*p, width, scale);
+            self.pos = self.pos.filter(seen);
         }
         crate::aux_window::rezoom(
             ctx,

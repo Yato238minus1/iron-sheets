@@ -444,6 +444,13 @@ impl Tabs {
         }
     }
 
+    pub(crate) fn emptied(&self) -> Tabs {
+        Tabs {
+            next_id: self.next_id,
+            ..Tabs::new(self.untitled_dir.clone())
+        }
+    }
+
     pub fn visits(&self, path: &Path) -> bool {
         self.tabs
             .iter()

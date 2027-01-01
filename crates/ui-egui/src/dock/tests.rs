@@ -155,3 +155,22 @@ fn a_drop_looks_at_the_window_used_last_first() {
     d.track_stack(|_| false);
     assert_eq!(d.front_to_back(), [main, old, new]);
 }
+
+#[test]
+fn a_drag_ends_when_the_layout_is_replaced() {
+    let (mut d, _, ids) = docked(&["a", "b"]);
+    d.start_drag(&Context::default(), vec![ids[0]], "a".into());
+    let empty = || DockNode::Leaf {
+        tabs: Vec::new(),
+        active: 0,
+    };
+    d.restore(&DockLayout {
+        main: empty(),
+        sidebar: None,
+        right: None,
+        windows: Vec::new(),
+        geoms: Vec::new(),
+        trees: Vec::new(),
+    });
+    assert!(!d.dragging());
+}

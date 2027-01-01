@@ -180,7 +180,28 @@ pub(crate) fn rezoom(
 }
 
 pub(crate) fn sane_pos(x: f32, y: f32) -> bool {
-    x.is_finite() && y.is_finite() && x.abs() < 20_000.0 && (-50.0..20_000.0).contains(&y)
+    let top = if cfg!(windows) { -20_000.0 } else { -50.0 };
+    x.is_finite() && y.is_finite() && x.abs() < 20_000.0 && (top..20_000.0).contains(&y)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn on_a_monitor(_: egui::Pos2, _: f32, _: f32) -> bool {
+    true
+}
+
+#[cfg(windows)]
+pub(crate) fn on_a_monitor(pos: egui::Pos2, width: f32, scale: f32) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+    let px = |v: f32| (v * scale) as i32;
+    let title_bar = RECT {
+        left: px(pos.x),
+        top: px(pos.y),
+        right: px(pos.x + width),
+        bottom: px(pos.y + 30.0),
+    };
+    // SAFETY: the pointer is to a live RECT that the call only reads.
+    !unsafe { MonitorFromRect(&title_bar, MONITOR_DEFAULTTONULL) }.is_null()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -413,6 +434,17 @@ pub(crate) fn show_embedded(
 #[cfg(test)]
 mod tests {
     use super::{Activation, Stage, follow, step};
+
+    #[cfg(windows)]
+    #[test]
+    fn a_title_bar_counts_as_seen_only_on_a_monitor() {
+        use super::{on_a_monitor, sane_pos};
+        assert!(on_a_monitor(egui::pos2(10.0, 10.0), 300.0, 1.0));
+        assert!(on_a_monitor(egui::pos2(-200.0, 10.0), 300.0, 1.5));
+        assert!(!on_a_monitor(egui::pos2(19_000.0, 19_000.0), 300.0, 1.0));
+        assert!(!on_a_monitor(egui::pos2(10.0, -19_000.0), 300.0, 1.0));
+        assert!(sane_pos(10.0, -900.0), "a monitor above the first one");
+    }
 
     #[test]
     fn the_window_follows_the_main_window_only_when_it_jumps_to_another_place() {

@@ -1782,6 +1782,11 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, ti: usize) -> Option<Frame
         state.tabs.tabs.get_mut(ti)?,
         Tab::new(0, Default::default()),
     );
+    let on_its_button = |id| ui.memory(|m| m.has_focus(crate::dock::tab_button_id(id)));
+    let editor = &mut state.ui.editor;
+    if editor.keys_on_tab == Some(tab.id) && on_its_button(tab.id) {
+        editor.focused = Some((tab.id, tab.nav_gen));
+    }
     let f = show_tab(ui, state, &mut tab, take_focus, None);
     state.tabs.tabs[ti] = tab;
     f
