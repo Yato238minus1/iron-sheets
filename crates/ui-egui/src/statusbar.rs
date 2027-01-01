@@ -113,6 +113,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     .and_then(|t| t.cursor.as_ref())
                     .map(|c| c.start),
             );
+            let sel = state
+                .tabs
+                .active_tab()
+                .filter(|t| t.view != iron_sheets_core::config::ViewMode::Preview)
+                .map_or(&[][..], |t| t.sel.ranges());
+            if state.config.status_counts && state.stats.update_selection(doc, sel) {
+                ui.ctx().request_repaint();
+            }
         }
         if let Some(doc) = state.docs.get(&path) {
             let slow = match state.docs.saving_for(&path) {

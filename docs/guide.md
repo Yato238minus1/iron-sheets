@@ -152,6 +152,8 @@ syntax highlighting (Markdown and Typst), list continuation, Tab/Shift+Tab inden
 
 Multiple cursors: Alt+click adds a cursor, Alt+drag a selection, Alt+double-click a word (all cursors blink together; ones that run into each other merge). Ctrl+D adds the next occurrence, Ctrl+Shift+L every occurrence, Ctrl+Alt+Up/Down a cursor above/below, Ctrl+U takes back the last added cursor, Esc keeps only the main one; every key is in Settings > Keyboard.
 
+While text is selected, the word and character count in the status bar shows the selection beside the total ("12 of 340 words"); several selections are added up. A very large selection that is not the whole note is counted over a few frames, and the totals show until it is done.
+
 ### Editor engine
 The source pane's text widget is the editor view (`crates/ui-egui/src/editor/view.rs`) for every note; egui's `TextEdit` editor was removed. The view lays out only the visible lines (per-line galleys from `editor/paragraphs.rs`) and edits through one transaction path with delta undo; the undo history is bounded (32 MiB per document). The old `"editor_engine"` config key still loads but has no effect and no Settings row.
 

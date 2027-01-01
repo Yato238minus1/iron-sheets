@@ -948,6 +948,16 @@ read-only-2 = Schreibgeschützt
 save-failed = Speichern fehlgeschlagen
 saving-2 = Wird gespeichert …
 unsaved = Ungespeichert
+sel-of-n-chars =
+    { $n ->
+        [one] { $sel } von { $n } Zeichen
+       *[other] { $sel } von { $n } Zeichen
+    }
+sel-of-n-words =
+    { $n ->
+        [one] { $sel } von { $n } Wort
+       *[other] { $sel } von { $n } Wörtern
+    }
 
 ## crates/app-core/src/theme_load.rs
 

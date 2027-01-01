@@ -1,9 +1,11 @@
 use crate::docs::Doc;
 use crate::editor::buffer::LineIndex;
+use crate::editor::selection::Sel;
 use crate::i18n::{Lang, fill, tr, trn};
 use crate::state::StatusMsg;
 use iron_sheets_core::index::IndexStatus;
 use std::borrow::Cow;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,8 +95,20 @@ pub fn line_col(text: &str, lines: &LineIndex, cursor: usize) -> (usize, usize) 
     (ln + 1, text[lines.start_of(ln)..cur].chars().count() + 1)
 }
 
+const SELECTION_STEP: usize = 256 * 1024;
+
+#[derive(Default)]
+struct Selected {
+    ranges: Vec<Range<usize>>,
+    at: (usize, usize),
+    words: usize,
+    chars: usize,
+    text: String,
+}
+
 #[derive(Default)]
 pub struct StatusBarModel {
+    selected: Selected,
     lang: Option<Lang>,
     path: PathBuf,
     version: u64,
@@ -122,6 +136,7 @@ impl StatusBarModel {
                 trn("{n} char", "{n} chars", self.chars)
             );
             self.cursor_key = (usize::MAX, 0);
+            self.selected = Selected::default();
         }
         let cur = cursor_start.unwrap_or(0);
         if self.cursor_key != (cur, version) {
@@ -138,6 +153,61 @@ impl StatusBarModel {
         }
     }
 
+    pub fn update_selection(&mut self, doc: &Doc, sel: &[Sel]) -> bool {
+        let live = || sel.iter().filter(|s| !s.is_empty()).map(Sel::range);
+        let s = &mut self.selected;
+        if !s.ranges.iter().cloned().eq(live()) {
+            *s = Selected {
+                ranges: live().collect(),
+                ..Default::default()
+            };
+        }
+        if s.ranges.is_empty() || !s.text.is_empty() {
+            return false;
+        }
+        if s.ranges.len() == 1 && s.ranges[0] == (0..doc.text.len()) {
+            (s.words, s.chars) = (self.words, self.chars);
+        } else {
+            let text = doc.text.as_str();
+            let floor = |at| crate::editor::floor_boundary(text, at);
+            let mut budget = SELECTION_STEP;
+            while let Some(r) = s.ranges.get(s.at.0) {
+                let (first, end) = (floor(r.start), floor(r.end));
+                let from = first.max(s.at.1);
+                let to = floor(end.min(from + budget));
+                if to <= from && from < end {
+                    return true;
+                }
+                let part = &text[from..to];
+                let (words, chars) = crate::docs::count_text(part);
+                let split = from > first
+                    && !text[..from].ends_with(char::is_whitespace)
+                    && !part.starts_with(char::is_whitespace);
+                s.words += words - usize::from(split);
+                s.chars += chars;
+                budget -= to - from;
+                if to < end {
+                    s.at.1 = to;
+                    return true;
+                }
+                s.at = (s.at.0 + 1, 0);
+            }
+        }
+        let (words, chars) = (s.words.to_string(), s.chars.to_string());
+        s.text = format!(
+            "{}, {}",
+            fill(
+                &trn("{sel} of {n} word", "{sel} of {n} words", self.words),
+                &[("sel", &words)]
+            ),
+            fill(
+                &trn("{sel} of {n} char", "{sel} of {n} chars", self.chars),
+                &[("sel", &chars)]
+            )
+        );
+        false
+    }
+
     pub fn position_text(&self) -> &str {
         &self.pos_text
     }
@@ -147,6 +217,9 @@ impl StatusBarModel {
     }
 
     pub fn counts_text(&self) -> &str {
+        if !self.selected.text.is_empty() {
+            return &self.selected.text;
+        }
         &self.counts_text
     }
 
@@ -256,6 +329,51 @@ mod tests {
             m.counts_text().as_ptr(),
             "no rebuild when nothing changed"
         );
+    }
+
+    #[test]
+    fn selection_counts_beside_the_totals() {
+        let (_d, p, mut s) = doc("one two three\nfour five");
+        let mut m = StatusBarModel::default();
+        m.update(&p, s.get_mut(&p).expect("doc"), Some(0));
+        let d = s.get(&p).expect("doc");
+        assert!(!m.update_selection(d, &[Sel::new(0, 0)]));
+        assert_eq!(m.counts_text(), "5 words, 23 chars");
+        assert!(!m.update_selection(d, &[Sel::new(13, 4)]));
+        assert_eq!(m.counts_text(), "2 of 5 words, 9 of 23 chars");
+        let ptr = m.counts_text().as_ptr();
+        assert!(!m.update_selection(d, &[Sel::new(13, 4)]));
+        assert_eq!(ptr, m.counts_text().as_ptr());
+        assert!(!m.update_selection(d, &[Sel::new(0, 3), Sel::new(14, 18)]));
+        assert_eq!(m.counts_text(), "2 of 5 words, 7 of 23 chars");
+        assert!(!m.update_selection(d, &[Sel::new(0, 999)]));
+        assert_eq!(m.counts_text(), "5 of 5 words, 23 of 23 chars");
+        s.get_mut(&p).expect("doc").apply_edit(0..0, "zero ");
+        m.update(&p, s.get_mut(&p).expect("doc"), Some(0));
+        assert_eq!(m.counts_text(), "6 words, 28 chars");
+    }
+
+    #[test]
+    fn a_large_selection_is_counted_over_several_frames() {
+        let text = "wörd ".repeat(200_000);
+        let (_d, p, mut s) = doc(&text);
+        let mut m = StatusBarModel::default();
+        m.update(&p, s.get_mut(&p).expect("doc"), Some(0));
+        let d = s.get(&p).expect("doc");
+        let part = &[Sel::new(2, d.text.len() - 1)];
+        let mut frames = 1;
+        while m.update_selection(d, part) {
+            assert_eq!(m.counts_text(), "200000 words, 1000000 chars");
+            frames += 1;
+        }
+        assert_eq!(frames, d.text.len().div_ceil(SELECTION_STEP));
+        let (words, chars) = crate::docs::count_text(&d.text[1..d.text.len() - 1]);
+        assert_eq!(
+            m.counts_text(),
+            format!("{words} of 200000 words, {chars} of 1000000 chars")
+        );
+        assert!(!m.update_selection(d, &[Sel::new(0, d.text.len())]));
+        assert!(m.counts_text().starts_with("200000 of 200000 words"));
     }
 
     #[test]
