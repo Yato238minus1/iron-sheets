@@ -1590,7 +1590,9 @@ impl DocStore {
             if flight.next.as_ref().is_some_and(|n| !n.force) {
                 flight.next = None;
             }
-            if let Some(doc) = self.docs.get_mut(path) {
+            if flight.next.is_none()
+                && let Some(doc) = self.docs.get_mut(path)
+            {
                 doc.rewind(&flight.text);
             }
             self.closing.insert(path.to_path_buf());
@@ -2537,6 +2539,22 @@ mod tests {
             assert!(s.get_mut(&p).unwrap().undo().is_none());
             assert_eq!(std::fs::read_to_string(&p).unwrap(), "saved base");
         }
+    }
+
+    #[test]
+    fn a_wanted_save_that_waits_for_another_is_written_after_closing() {
+        let waker: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        std::fs::write(&p, "base").unwrap();
+        let mut s = DocStore::default();
+        assert!(s.open(&p).unwrap().apply_edit(0..0, "first "));
+        s.save_async(&p, true, false, &waker);
+        assert!(s.get_mut(&p).unwrap().apply_edit(0..0, "second "));
+        s.save_async(&p, true, false, &waker);
+        s.remove(&p);
+        s.flush();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "second first base");
     }
 
     #[test]
