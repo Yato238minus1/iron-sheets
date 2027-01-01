@@ -61,17 +61,17 @@ pub(super) fn old_git(git_bin: &str) -> Option<String> {
     parse_version(&out).and_then(|(major, minor, text)| ((major, minor) < MIN_GIT).then_some(text))
 }
 
-pub(super) const GIT_TIMEOUT: Duration = if cfg!(test) {
+pub(super) const GIT_TIMEOUT: Duration = if cfg!(all(test, unix)) {
     Duration::from_secs(2)
 } else {
     Duration::from_secs(10)
 };
-pub(super) const WRITE_TIMEOUT: Duration = if cfg!(test) {
+pub(super) const WRITE_TIMEOUT: Duration = if cfg!(all(test, unix)) {
     Duration::from_secs(2)
 } else {
     Duration::from_secs(60)
 };
-pub(super) const NET_TIMEOUT: Duration = if cfg!(test) {
+pub(super) const NET_TIMEOUT: Duration = if cfg!(all(test, unix)) {
     Duration::from_secs(2)
 } else {
     Duration::from_secs(120)

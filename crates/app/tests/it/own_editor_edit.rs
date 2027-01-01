@@ -170,6 +170,7 @@ fn own_editor_undo_and_redo_go_through_the_history() {
     let fx = Fx::new();
     let p = path(&fx, "Undo.md");
     let mut h = open(&fx, "Undo.md", "abc\n", true);
+    st(&mut h).config.autosave = false;
     click_at(&mut h, 3);
     for c in ["d", "e", "f"] {
         typed(&mut h, c);
