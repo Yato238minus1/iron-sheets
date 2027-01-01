@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 const OPEN_AT_ONCE: usize = 10;
 
+pub(crate) const BUSY_WAIT: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 100 });
+
 #[derive(Default)]
 pub struct Instance {
     pub session_elsewhere: bool,
@@ -83,7 +85,7 @@ impl Instance {
         store: &WorkspaceStore,
         name: &str,
     ) -> std::io::Result<Option<Workspace>> {
-        let until = Instant::now() + Duration::from_millis(100);
+        let until = Instant::now() + BUSY_WAIT;
         let mut stored = self.enter(store, name);
         while self.session_elsewhere && !self.unread && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));

@@ -648,7 +648,7 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
     }
     let reload = replaced && state.docs.get(&from).is_none();
     if replaced && !reload {
-        state.docs.remove(&to);
+        state.docs.discard(&to);
     }
     moved(state, &from, &to, dnd);
     if dnd {

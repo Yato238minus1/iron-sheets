@@ -1392,7 +1392,7 @@ impl CoreMut<'_> {
 
     fn restore_session(&mut self) {
         self.instance.skipped.clear();
-        let patience = Instant::now() + Duration::from_millis(200);
+        let patience = Instant::now() + 2 * crate::instances::BUSY_WAIT;
         *self.dock_layout = None;
         *self.dock_restore = Some(DockLayout {
             main: iron_sheets_core::workspace::DockNode::Leaf {

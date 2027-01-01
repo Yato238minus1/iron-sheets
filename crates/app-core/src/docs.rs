@@ -3,7 +3,7 @@ use crate::editor::history::History;
 use crate::editor::selection::Selections;
 use crate::editor::transaction::{Assoc, EditError, Origin, Transaction};
 use crate::platform::Waker;
-use crate::saver::{self, Done, Expect, SaveDone, SaveJob, Saver, hash_text};
+use crate::saver::{self, Done, Expect, OnDisk, SaveDone, SaveJob, Saver, hash_text};
 use crossbeam_channel::TryRecvError;
 use iron_sheets_core::FileKind;
 use iron_sheets_core::textio::{self, LineEnding};
@@ -676,6 +676,15 @@ impl Doc {
         self.kept_over_unreadable = None;
     }
 
+    fn rewind(&mut self, text: &str) {
+        if self.text != text {
+            self.text = text.into();
+            self.history.clear();
+            self.folds.unfold_all();
+            self.touch();
+        }
+    }
+
     fn record_replace(&mut self, from: u64, back: Transaction) {
         let forward = Transaction {
             edits: Vec::new(),
@@ -842,11 +851,12 @@ struct InFlight {
     next: Option<Next>,
     started: Option<Instant>,
     check: bool,
+    text: Arc<str>,
 }
 
 #[derive(Default)]
 struct Next {
-    force: bool,
+    wanted: Option<Arc<str>>,
     announce: bool,
 }
 
@@ -1062,6 +1072,8 @@ impl DocStore {
         match d.result {
             Ok(mtime) => {
                 doc.disk_mtime = mtime;
+                doc.line_ending = d.ending;
+                doc.bom = d.bom;
                 doc.mark_written(d.version, d.len, d.hash);
                 doc.external_change = false;
                 doc.deleted = false;
@@ -1106,15 +1118,13 @@ impl DocStore {
             hist_error,
         });
         if let (false, Some(next), Some(w)) = (failed, flight.next, self.waker.clone()) {
-            if next.force || !self.docs.get(&path).is_some_and(Doc::autosave_blocked) {
-                self.save_async(&path, next.force, next.announce, &w);
+            let force = next.wanted.is_some();
+            if force || !self.docs.get(&path).is_some_and(Doc::autosave_blocked) {
+                self.start_save(&path, force, next.announce, &w);
             }
         }
-        if closing && !self.saving.contains_key(&path) {
-            self.closing.remove(&path);
-            if !failed {
-                self.drop_doc(&path);
-            }
+        if !self.saving.contains_key(&path) && self.closing.remove(&path) && !failed {
+            self.drop_doc(&path);
         }
         if flight.check && self.docs.contains_key(&path) {
             self.verify(&path);
@@ -1147,7 +1157,7 @@ impl DocStore {
         self.checks.len()
     }
 
-    fn on_checked(&mut self, path: PathBuf, mtime: io::Result<SystemTime>, changed: bool) {
+    fn on_checked(&mut self, path: PathBuf, mtime: io::Result<SystemTime>, found: OnDisk) {
         let untitled = self.is_untitled(&path);
         let Some(doc) = self.docs.get_mut(&path) else {
             return;
@@ -1171,6 +1181,11 @@ impl DocStore {
             }
         };
         doc.deleted = false;
+        let changed = matches!(found, OnDisk::Changed);
+        if let OnDisk::Same(Some(style)) = found {
+            doc.line_ending = style.ending.unwrap_or(doc.line_ending);
+            doc.bom = style.bom;
+        }
         if !changed && doc.external_change {
             doc.external_change = false;
             doc.save_error = None;
@@ -1230,9 +1245,12 @@ impl DocStore {
     }
 
     pub fn save_async(&mut self, path: &Path, force: bool, announce: bool, waker: &Arc<dyn Waker>) {
-        if self.closing.contains(path) {
-            return;
+        if !self.closing.contains(path) {
+            self.start_save(path, force, announce, waker);
         }
+    }
+
+    fn start_save(&mut self, path: &Path, force: bool, announce: bool, waker: &Arc<dyn Waker>) {
         if self.waits_for_keep(path, force) {
             return;
         }
@@ -1247,13 +1265,20 @@ impl DocStore {
         }
         if let Some(flight) = self.saving.get_mut(path) {
             let next = flight.next.get_or_insert(Next::default());
-            next.force |= force;
+            if force {
+                next.wanted = self.docs.get(path).map(Doc::shared_text);
+            }
             next.announce |= announce;
             return;
         }
         let Some(job) = self.snapshot(path) else {
             return;
         };
+        let text = self
+            .docs
+            .get(path)
+            .map(Doc::shared_text)
+            .unwrap_or_default();
         self.waker = Some(waker.clone());
         match self.saver.send(job, waker) {
             Ok(()) => {
@@ -1264,6 +1289,7 @@ impl DocStore {
                         next: None,
                         started: Some(Instant::now()),
                         check: false,
+                        text,
                     },
                 );
             }
@@ -1279,9 +1305,9 @@ impl DocStore {
         loop {
             match self.saver.try_recv() {
                 Ok(Done::Saved(d)) => self.finish_background(d),
-                Ok(Done::Checked(p, m, changed)) => {
+                Ok(Done::Checked(p, m, found)) => {
                     if self.checks.pop_front() == Some(self.sync_saves) {
-                        self.on_checked(p, m, changed);
+                        self.on_checked(p, m, found);
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -1310,6 +1336,8 @@ impl DocStore {
             version: 0,
             len: 0,
             hash: 0,
+            ending: LineEnding::Lf,
+            bom: false,
             hist_error: None,
             conflict: false,
             result: Err(io::Error::other(crate::i18n::tr(
@@ -1342,9 +1370,7 @@ impl DocStore {
         let mut any = false;
         for (p, flight) in &mut self.saving {
             if p.starts_with(path) {
-                if flight.next.as_ref().is_some_and(|n| !n.force) {
-                    flight.next = None;
-                }
+                flight.next.take_if(|n| n.wanted.is_none());
                 any = true;
             }
         }
@@ -1385,7 +1411,7 @@ impl DocStore {
                 return Ok(false);
             }
             let next = flight.next.get_or_insert(Next::default());
-            next.force = true;
+            next.wanted = self.docs.get(path).map(Doc::shared_text);
             return Ok(true);
         }
         let Some(job) = self.snapshot(path) else {
@@ -1562,8 +1588,10 @@ impl DocStore {
 
     pub fn remove(&mut self, path: &Path) {
         if let Some(flight) = self.saving.get_mut(path) {
-            if flight.next.as_ref().is_some_and(|n| !n.force) {
-                flight.next = None;
+            flight.next.take_if(|n| n.wanted.is_none());
+            let wanted = flight.next.as_ref().and_then(|n| n.wanted.as_ref());
+            if let Some(doc) = self.docs.get_mut(path) {
+                doc.rewind(wanted.unwrap_or(&flight.text));
             }
             self.closing.insert(path.to_path_buf());
         } else {
@@ -2408,6 +2436,131 @@ mod tests {
             let doc = s.get(&note).expect("doc");
             assert!(doc.external_change && doc.is_dirty());
             assert_eq!(doc.text, "mine old");
+        }
+    }
+
+    fn check_now(s: &mut DocStore, p: &Path) {
+        s.verify(p);
+        let t0 = Instant::now();
+        while s.checks_pending() > 0 && t0.elapsed() < Duration::from_secs(10) {
+            s.poll_saves();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(s.checks_pending(), 0);
+    }
+
+    #[test]
+    fn an_outside_change_of_line_endings_or_bom_survives_the_next_save() {
+        let waker: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        let theirs: &[u8] = b"\xEF\xBB\xBFa\r\nb";
+        for (checked, background) in [(true, false), (false, false), (false, true)] {
+            for dirty in [false, true] {
+                if !checked && !dirty {
+                    continue;
+                }
+                std::fs::write(&p, "a\nb").unwrap();
+                let mut s = DocStore::default();
+                s.set_waker(&waker);
+                s.open(&p).unwrap();
+                if dirty {
+                    assert!(s.get_mut(&p).unwrap().apply_edit(3..3, "c"));
+                }
+                std::fs::write(&p, theirs).unwrap();
+                if checked {
+                    check_now(&mut s, &p);
+                    let d = s.get(&p).unwrap();
+                    assert!(!d.external_change && d.is_dirty() == dirty);
+                    assert_eq!((d.line_ending, d.bom), (LineEnding::Crlf, true));
+                }
+                if !dirty {
+                    assert!(s.get_mut(&p).unwrap().apply_edit(3..3, "c"));
+                }
+                if background {
+                    s.save_async(&p, false, false, &waker);
+                    s.flush();
+                } else {
+                    s.save(&p).unwrap();
+                }
+                let got = std::fs::read(&p).unwrap();
+                assert_eq!(
+                    got, b"\xEF\xBB\xBFa\r\nbc",
+                    "{checked} {background} {dirty}"
+                );
+                let d = s.get(&p).unwrap();
+                assert!(!d.is_dirty() && !d.external_change);
+                assert_eq!((d.line_ending, d.bom), (LineEnding::Crlf, true));
+            }
+        }
+    }
+
+    #[test]
+    fn one_line_keeps_crlf_and_mixed_line_endings_do_not_reload() {
+        let waker: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        for bytes in [&b"a\r\nb"[..], b"a\r\nb\nc\r\n"] {
+            std::fs::write(&p, bytes).unwrap();
+            let mut s = DocStore::default();
+            s.set_waker(&waker);
+            let len = s.open(&p).unwrap().text.len();
+            assert!(s.get_mut(&p).unwrap().apply_edit(1..len, ""));
+            s.save(&p).unwrap();
+            check_now(&mut s, &p);
+            check_now(&mut s, &p);
+            assert_eq!(s.reloading(), 0);
+            assert_eq!(s.get(&p).unwrap().line_ending, LineEnding::Crlf);
+        }
+    }
+
+    #[test]
+    fn discarded_edits_stay_discarded_when_reopened_during_a_save() {
+        let waker: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        for discard in [false, true] {
+            std::fs::write(&p, "base").unwrap();
+            let mut s = DocStore::default();
+            assert!(s.open(&p).unwrap().apply_edit(0..0, "saved "));
+            s.save_async(&p, false, false, &waker);
+            assert!(s.get_mut(&p).unwrap().apply_edit(0..0, "discarded "));
+            if discard {
+                s.discard(&p);
+            } else {
+                s.remove(&p);
+            }
+            assert_eq!(s.take_open(&p).unwrap().unwrap().text, "saved base");
+            assert_eq!(s.open(&p).unwrap().text, "saved base");
+            s.flush();
+            assert!(!s.get(&p).unwrap().is_dirty());
+            assert!(s.get_mut(&p).unwrap().undo().is_none());
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), "saved base");
+        }
+    }
+
+    #[test]
+    fn a_wanted_save_that_waits_for_another_is_written_after_closing() {
+        let waker: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        std::fs::write(&p, "base").unwrap();
+        for (discard, want) in [(false, "second first base"), (true, "first base")] {
+            std::fs::write(&p, "base").unwrap();
+            let mut s = DocStore::default();
+            assert!(s.open(&p).unwrap().apply_edit(0..0, "first "));
+            s.save_async(&p, true, false, &waker);
+            assert!(s.get_mut(&p).unwrap().apply_edit(0..0, "second "));
+            s.save_async(&p, true, false, &waker);
+            assert!(s.get_mut(&p).unwrap().apply_edit(0..0, "discarded "));
+            if discard {
+                s.discard(&p);
+            } else {
+                s.remove(&p);
+            }
+            s.flush();
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), want);
+            assert!(s.get(&p).is_none(), "closed after the last save");
         }
     }
 
