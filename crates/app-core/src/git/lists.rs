@@ -86,7 +86,7 @@ pub(super) fn list_history(git_bin: &str, repo: &Path, rel: &str) -> Result<Vec<
     if let Some(e) = config_refusal(git_bin, repo) {
         return Err(e);
     }
-    let out = capture(
+    let log = capture(
         git_cmd(git_bin, repo)
             .args([
                 "--literal-pathspecs",
@@ -102,7 +102,16 @@ pub(super) fn list_history(git_bin: &str, repo: &Path, rel: &str) -> Result<Vec<
             .arg("--format=%x1e%H%x09%h%x09%ad%x09%s")
             .args(["--", rel]),
         GIT_TIMEOUT,
-    )?;
+    );
+    let out = match log {
+        Ok(out) => out,
+        Err(e) => {
+            let unborn =
+                output(git_cmd(git_bin, repo).args(["rev-parse", "-q", "--verify", "HEAD"]))
+                    .is_ok_and(|o| !o.status.success());
+            return if unborn { Ok(Vec::new()) } else { Err(e) };
+        }
+    };
     Ok(out
         .split('\x1e')
         .filter_map(|rec| {

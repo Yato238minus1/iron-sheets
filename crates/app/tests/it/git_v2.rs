@@ -1163,3 +1163,30 @@ fn the_end_key_shows_the_last_of_many_changes() {
     let screen = h.ctx.content_rect();
     assert!(last.any(|n| screen.contains_rect(n.rect())));
 }
+
+#[test]
+fn git_file_history_in_a_repo_without_commits_is_empty_not_an_error() {
+    if !has_git() {
+        return;
+    }
+    let fx = Fx::new();
+    let notes = fx.notes();
+    init_repo(&notes);
+    let mut h = harness(fx.opts(vec![notes.clone()]));
+    assert!(wait(&mut h, 10, |h| availability(h) == GitAvailability::Ready));
+    let note = notes.join("Ideas.md");
+    st(&mut h).commands.push(Command::Module {
+        id: "git.history",
+        path: note.clone(),
+        arg: String::new(),
+    });
+    assert!(wait(&mut h, 10, |h| GitModule::of(st(h))
+        .and_then(|g| g.file_history(&note))
+        .is_some()));
+    settle(&mut h);
+    shot(&mut h, "git_history_unborn");
+    assert!(
+        h.query_by_label_contains("No commits touch this file yet")
+            .is_some()
+    );
+}
