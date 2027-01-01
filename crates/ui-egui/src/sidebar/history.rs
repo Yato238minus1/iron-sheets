@@ -5,8 +5,8 @@ use crate::theme::{RowKind, focus_ring, row_text_color, selected_bg};
 use crossbeam_channel::Receiver;
 use egui::{Align2, Key, Modifiers, Sense, WidgetInfo, pos2, vec2};
 use iron_sheets_app_core::change_history::{
-    self as ch, FileEvent, LoadState, Row, StepDiff, ago, author, row_at, row_count, step_label,
-    summary,
+    self as ch, FileEvent, JournalEntry, LoadState, Row, StepDiff, ago, author, row_at, row_count,
+    step_label, summary,
 };
 use iron_sheets_app_core::editor::history::wall_ms;
 use iron_sheets_app_core::i18n::{fill, tr};
@@ -25,6 +25,7 @@ type DiffState = (
 pub struct HistoryPanel {
     files: bool,
     sel: Option<usize>,
+    sel_entry: Option<JournalEntry>,
     key: Option<(PathBuf, bool)>,
     scroll_y: f32,
     view_h: f32,
@@ -516,11 +517,16 @@ impl HistoryPanel {
         if state.journal.restoring > 0 {
             ui.weak(tr("Restoring from the trash…"));
         }
+        let at = |i: usize| &entries[n - 1 - i];
+        if let (Some(i), Some(e)) = (self.sel, &self.sel_entry)
+            && (i >= n || at(i) != e)
+        {
+            self.sel = entries.iter().rev().position(|o| o == e);
+        }
         let nav = self.keys(ui, pid, n);
         let now = wall_ms();
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(10));
-        let at = |i: usize| &entries[n - 1 - i];
         let max_h = ui.available_height();
         let clicked = self.rows(ui, pid, n, max_h, |ui, i, rect, current, hovered| {
             let e = at(i);
@@ -578,6 +584,7 @@ impl HistoryPanel {
             }
             format!("{text} {}", e.event.path().display())
         });
+        self.sel_entry = self.sel.map(|i| at(i).clone());
         let mut out = Vec::new();
         if let Some(i) = clicked.or(nav.sel.filter(|_| nav.enter)) {
             out.push(action(&at(i).event).1);

@@ -251,3 +251,33 @@ fn the_end_key_shows_the_oldest_step_of_a_long_history() {
     let last = h.get_by_label_contains("+27 -0").rect();
     assert!(h.ctx.content_rect().contains_rect(last), "{last}");
 }
+
+#[test]
+fn the_selected_file_change_stays_selected_when_another_is_added() {
+    use iron_sheets_app_core::change_history::FileEvent;
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    let record = |h: &mut H, name: &str| {
+        let waker = st(h).waker.clone();
+        let event = FileEvent::Created(fx.notes().join(name));
+        st(h).journal.record(event, &waker);
+    };
+    show_history(&mut h);
+    h.get_by_label("File changes").click();
+    wait(&mut h, "journal loaded", |s| {
+        s.journal.state == iron_sheets_app_core::change_history::LoadState::Ready
+    });
+    record(&mut h, "Ideas.md");
+    wait(&mut h, "one entry", |s| s.journal.entries().len() == 1);
+    st(&mut h).focus_sidebar = true;
+    settle(&mut h);
+    h.key_press(Key::ArrowDown);
+    settle(&mut h);
+    record(&mut h, "Math.md");
+    wait(&mut h, "two entries", |s| s.journal.entries().len() == 2);
+    settle(&mut h);
+    h.key_press(Key::Enter);
+    wait(&mut h, "a note opens", |s| {
+        s.active_path().is_some_and(|p| p.ends_with("Ideas.md"))
+    });
+}

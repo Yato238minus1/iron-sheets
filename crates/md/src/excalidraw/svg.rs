@@ -994,8 +994,7 @@ fn emit_text(
         "right" => ("end", x + w),
         _ => ("start", x),
     };
-    let lines: Vec<&str> = el.text.split('\n').collect();
-    let total_h = lines.len() as f64 * line_h;
+    let total_h = el.text.split('\n').count() as f64 * line_h;
     let start_y = match el.vertical_align.as_str() {
         "middle" => y + ((h - total_h) * 0.5).max(0.0) + font_size * 0.85,
         "bottom" => y + (h - total_h).max(0.0) + font_size * 0.85,
@@ -1003,7 +1002,13 @@ fn emit_text(
     };
 
     let mut esc = String::new();
-    for (i, line) in lines.iter().enumerate() {
+    for (i, line) in el.text.split('\n').enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if svg.len() > MAX_SVG_BYTES {
+            return;
+        }
         let ly = start_y + i as f64 * line_h;
         esc.clear();
         xml_escape(line, &mut esc);
@@ -1461,5 +1466,22 @@ mod tests {
         let out = render_to_svg(extreme, &RenderOptions::default()).unwrap();
         assert!(!out.svg.contains("<script>"));
         assert!(!out.svg.contains("http://evil"));
+    }
+
+    #[test]
+    fn a_text_of_very_many_lines_stays_small_or_is_refused() {
+        let scene = |text: &str| {
+            format!(
+                r#"{{"type":"excalidraw","version":2,"elements":[{{"id":"t","type":"text","x":0,"y":0,"width":9,"height":9,"text":"{text}"}}]}}"#
+            )
+        };
+        let blank = render_to_svg(
+            &scene(&("\\n".repeat(200_000) + "x")),
+            &RenderOptions::default(),
+        )
+        .expect("blank lines cost nothing");
+        assert!(blank.svg.len() < 10_000, "{}", blank.svg.len());
+        let full = render_to_svg(&scene(&"x\\n".repeat(200_000)), &RenderOptions::default());
+        assert!(matches!(full, Err(ExcalidrawError::SvgTooLarge)));
     }
 }

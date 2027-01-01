@@ -1771,6 +1771,10 @@ impl eframe::App for App {
             let st = &mut self.state;
             let unsaved = !st.docs.dirty_paths().is_empty() || st.writes_running();
             if crate::os_session::end_asked(unsaved) {
+                #[cfg(feature = "terminal")]
+                {
+                    st.terms.system_ends = true;
+                }
                 st.commands.push(Command::Quit);
                 ui.ctx().request_repaint();
             }

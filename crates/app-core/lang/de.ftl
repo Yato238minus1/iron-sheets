@@ -3417,3 +3417,5 @@ move-tab-right = Tab nach rechts verschieben
 one-place-to-the-left = Einen Platz nach links
 one-place-to-the-right = Einen Platz nach rechts
 git-cannot-read-name-error = Git kann { $name } nicht lesen: { $error }
+a-program-is-still-running-in-3 = In einem Terminal läuft noch ein Programm. Beim Beenden wird es gestoppt.
+quit-iron-sheets = Iron Sheets beenden?
