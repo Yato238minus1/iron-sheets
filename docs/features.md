@@ -883,7 +883,7 @@ Because of the last row Source compiles and counts only notes up to 128 KB, stop
 pages, and compiles a main file for one of its parts only when that main file was shown before.
 
 When the last Typst document is closed, the worker empties the compiler cache and gives the memory back to the system
-(glibc `malloc_trim`; on Windows only the cache is emptied). Before and after in turn, five runs each:
+(glibc `malloc_trim`). Before and after in turn, five runs each:
 
 |Typst engine alone|before|after|
 |-|-|-|
@@ -891,6 +891,10 @@ When the last Typst document is closed, the worker empties the compiler cache an
 |RSS after closing a note of 3000 pages|1475 MB|67 MB|
 |compile while switching between two open notes, median|89 ms|87 ms|
 |the same 110 KB note opened again after everything was closed|92 ms|219 ms|
+
+On Windows the heap gives the memory back by itself once the cache is empty (private bytes, dev profile, 2026-12-31):
+295 -> 25 MB after closing five notes with 600 headings each, 1290 -> 36 MB after 3000 pages. `HeapSetInformation` with
+`HeapOptimizeResources` would free 2 to 4 MB more (18 MB after the 3000 pages), `HeapCompact` nothing: both left out.
 
 The worker clears old entries from that cache after it has handed out a result, no longer before. From an edit to its
 result, 106 KB notes, five interleaved runs each, 300 ms between edits (2026-12-27):
