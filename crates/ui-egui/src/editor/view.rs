@@ -3416,6 +3416,9 @@ fn lay_out(
             .set_hidden(doc.folds.hidden(&doc.text, doc.version));
     }
     if relaid {
+        let same_text = entry
+            .ver
+            .is_some_and(|v| (v.0, v.1, v.2) == (ver.0, ver.1, ver.2));
         shift = relayout(
             entry,
             ui,
@@ -3428,6 +3431,7 @@ fn lay_out(
             env.code,
             decos,
             hint,
+            same_text,
         )
         .unwrap_or_default();
         entry.ver = Some(ver);
