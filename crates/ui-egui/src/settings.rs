@@ -94,6 +94,7 @@ pub struct Lent {
     dirs: iron_sheets_core::paths::AppDirs,
     index: Arc<RwLock<iron_sheets_core::index::Index>>,
     active_path: Option<PathBuf>,
+    system_contrast: bool,
     quotes: Arc<[String]>,
     images: Arc<[String]>,
     palette_rebind: bool,
@@ -131,6 +132,7 @@ impl Lent {
             dirs: state.dirs.clone(),
             index: state.indexer.index(),
             active_path: None,
+            system_contrast: false,
             quotes: Arc::new([]),
             images: Arc::new([]),
             palette_rebind: false,
@@ -269,6 +271,7 @@ fn view_sig(state: &AppState, l: &Lent) -> u64 {
     )
         .hash(&mut h);
     l.app_links.hash(&mut h);
+    state.system_contrast.hash(&mut h);
     (Arc::as_ptr(&l.quotes) as *const () as usize).hash(&mut h);
     (Arc::as_ptr(&l.images) as *const () as usize).hash(&mut h);
     if l.shows_live {
@@ -391,6 +394,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     if l.active_path.as_deref() != state.tabs.active_path() {
         l.active_path = state.tabs.active_path().map(PathBuf::from);
     }
+    l.system_contrast = state.system_contrast;
     l.palette_rebind = state.palette.rebind.is_some();
     l.app_links = (
         state.link_registration.is_some(),
@@ -1238,9 +1242,10 @@ fn color_row(
     cfg: &mut AppConfig,
     key: &'static str,
     (theme, snippets): (Option<&ThemeFile>, &[ThemeFile]),
+    system_contrast: bool,
 ) -> bool {
     let mut changed = false;
-    let hc = cfg.high_contrast;
+    let hc = cfg.high_contrast || system_contrast;
     for dark in [true, false] {
         let name = if dark { tr("Dark") } else { tr("Light") };
         let eff = iron_sheets_app_core::effective::effective(cfg, theme, snippets);
@@ -1687,7 +1692,7 @@ fn item_row_inner(
                 }
                 Kind::Color(key) => {
                     let files = (ui_state.theme.as_ref(), ui_state.snippets.as_slice());
-                    changed |= color_row(ui, cfg, key, files);
+                    changed |= color_row(ui, cfg, key, files, state.system_contrast);
                 }
                 Kind::NewtabQuote => {
                     #[cfg(feature = "quotes")]

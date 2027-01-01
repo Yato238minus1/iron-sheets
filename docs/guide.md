@@ -272,8 +272,9 @@ rewritten as a diff on the next save.
 Animations: Settings > Appearance > Animations is the master switch. On Windows, "Animation effects" turned off
 (Settings > Accessibility > Visual effects) also stops every animation here; the change is picked up when the window gets
 the focus again. "Follow the system's animation setting" (on by default) switched off keeps the animations here
-whatever Windows says. Your saved settings are never changed by the system setting. Linux: the desktop's setting is not
-read yet.
+whatever Windows says. Your saved settings are never changed by the system setting. A contrast theme in Windows
+(Settings > Accessibility > Contrast themes) turns on the stronger colours of "High contrast" in the same way; the
+colours of the Windows theme itself are not used. Linux: the desktop's settings are not read yet.
 
 Export and import: Settings > General > Import & export, or the palette commands "Export settings..." and
 "Import settings...". Export writes a JSON file with your settings (shortcuts included) and this workspace's own

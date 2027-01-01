@@ -260,6 +260,7 @@ pub struct AppOptions {
     pub config_base: ConfigBase,
     pub counts: bool,
     pub system_animations: fn() -> bool,
+    pub system_contrast: fn() -> bool,
 }
 
 impl AppOptions {
@@ -277,6 +278,7 @@ impl AppOptions {
             config_base,
             counts: true,
             system_animations: || true,
+            system_contrast: || false,
         }
     }
 }
@@ -338,6 +340,8 @@ pub struct AppState<U = ()> {
     pub had_focus: bool,
     pub system_animations: bool,
     pub read_system_animations: fn() -> bool,
+    pub system_contrast: bool,
+    pub read_system_contrast: fn() -> bool,
     pub rename_restart: bool,
     pub settings_gen: u64,
     pub config_gen: u64,
@@ -794,6 +798,7 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         config_base,
         counts,
         system_animations,
+        system_contrast,
     } = opts;
     let store = WorkspaceStore::new(&dirs);
     let (mut dirs_arg, mut files_arg, mut links_arg) = (Vec::new(), Vec::new(), Vec::new());
@@ -926,6 +931,8 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         had_focus: true,
         system_animations: system_animations(),
         read_system_animations: system_animations,
+        system_contrast: system_contrast(),
+        read_system_contrast: system_contrast,
         rename_restart: false,
         settings_gen: 0,
         config_gen: 0,
@@ -1059,6 +1066,8 @@ impl AppState<()> {
             had_focus: self.had_focus,
             system_animations: self.system_animations,
             read_system_animations: self.read_system_animations,
+            system_contrast: self.system_contrast,
+            read_system_contrast: self.read_system_contrast,
             rename_restart: self.rename_restart,
             settings_gen: self.settings_gen,
             config_gen: self.config_gen,

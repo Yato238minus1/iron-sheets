@@ -926,7 +926,9 @@ pub static ITEMS: &[Item] = &[
     item(
         S::Appearance,
         crate::tr_noop!("High contrast"),
-        crate::tr_noop!("Stronger text and border colours"),
+        crate::tr_noop!(
+            "Stronger text and border colours; always on while Windows uses a contrast theme"
+        ),
         false,
         Kind::Bool(|c| &mut c.high_contrast),
     ),
