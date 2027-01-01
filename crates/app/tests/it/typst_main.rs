@@ -827,7 +827,9 @@ fn an_export_says_that_it_runs_and_how_it_ended() {
         };
         let p = &h.state_mut().app().state.ui.typst_preview;
         p.export(id, out.clone(), pdf);
-        let mut told = false;
+        h.step();
+        let over = !h.state_mut().app().state.ui.typst_preview.exporting(id);
+        let mut told = over;
         until(&mut h, end, |h| {
             told |= h.query_by_label("Exporting...").is_some();
             h.query_by_label_contains(end).is_some()
