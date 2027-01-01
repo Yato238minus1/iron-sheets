@@ -257,6 +257,7 @@ mod linux {
         if let Err(e) = gtk::init() {
             fail(format!("Cannot start GTK: {e}"));
         }
+        gdk::error_trap_push();
         std::thread::spawn(|| {
             for line in std::io::stdin().lock().lines() {
                 let Ok(line) = line else { break };

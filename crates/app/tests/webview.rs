@@ -1258,6 +1258,63 @@ fn live(url: &str) {
     shot(&mut h, "web_live_scrolled");
 }
 
+#[cfg(target_os = "linux")]
+fn live_embed(url: &str) {
+    let fx = Fx::new();
+    let p = note_with(&fx, &(iframe(url) + &"line\n\n".repeat(200)));
+    let mut h = app_env(&fx);
+    show_note(&mut h, &p, true);
+    let id = embed(&mut h, &p, url);
+    let t = Instant::now();
+    let run = |h: &mut H, secs: f32| {
+        let t = Instant::now();
+        while t.elapsed().as_secs_f32() < secs {
+            std::thread::sleep(Duration::from_millis(15));
+            h.step();
+        }
+    };
+    while !embed_painted(&mut h, id) {
+        let state = st(&mut h).web.page(id).map(|p| p.phase.clone());
+        assert!(t.elapsed() < Duration::from_secs(30), "no frame: {state:?}");
+        run(&mut h, 0.05);
+    }
+    println!("first frame after {:?}", t.elapsed());
+    run(&mut h, 4.0);
+    shot(&mut h, "web_embed_live");
+    let r = page_rect(&mut h);
+    for (at, name) in [
+        (r.center(), "web_embed_live_clicked"),
+        (r.min + egui::vec2(60.0, 40.0), "web_embed_live_corner"),
+    ] {
+        h.input_mut().events.push(egui::Event::PointerMoved(at));
+        run(&mut h, 0.3);
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            run(&mut h, 0.1);
+        }
+        run(&mut h, 6.0);
+        shot(&mut h, name);
+        let s = st(&mut h);
+        let tabs = s.tabs.tabs.iter().filter_map(|t| t.web.as_ref());
+        let tabs: Vec<String> = tabs.map(|w| w.url.clone()).collect();
+        let state = s.web.page(id).map(|p| p.phase.clone());
+        println!("{name}: {state:?}, browser tabs {tabs:?}");
+    }
+    st(&mut h).config.module_webview = false;
+    run(&mut h, 2.0);
+    let left = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    let left = left
+        .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
+        .filter(|c| String::from_utf8_lossy(c).contains("--embed\0--data-dir"))
+        .count();
+    println!("helpers left after switching the browser off: {left}");
+}
+
 fn main() {
     #[cfg(windows)]
     return;
@@ -1279,6 +1336,10 @@ fn main() {
     #[cfg(target_os = "linux")]
     if let Ok(url) = std::env::var("IRON_SHEETS_WEBVIEW_LIVE") {
         return live(&url);
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(url) = std::env::var("IRON_SHEETS_WEBVIEW_LIVE_EMBED") {
+        return live_embed(&url);
     }
     unsafe { std::env::set_var("IRON_SHEETS_WEBVIEW", fake()) };
     let filter: Option<String> = std::env::args().skip(1).find(|a| !a.starts_with('-'));

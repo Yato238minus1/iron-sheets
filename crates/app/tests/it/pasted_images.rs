@@ -201,6 +201,7 @@ fn a_pasted_image_shows_in_the_preview_before_the_index_knows_it_and_its_link_re
     shot(&mut h, "u5-pasted-preview");
     let _ = lock.release.send(());
     settle(&mut h);
+    wait_background_idle(&mut h);
     let link = now.find("![[").expect("link");
     let at = caret(&mut h, link).center() + egui::vec2(3.0, 0.0);
     h.event(Event::PointerMoved(at));
