@@ -813,6 +813,14 @@ after about 40 frames of about 7 ms instead of one long frame, and the 50 000-li
 seconds after opening, at about 9 ms a frame (0.2 ms once done); its longest frame between keys fell from 27 to 17 ms.
 Steady, wheel and key frames after loading are unchanged.
 
+### Typst preview while typing
+
+The preview shows every finished PDF, also when a newer layout is already there (it used to be thrown away: with edits faster than
+the export 0 new previews in 59 edits, now 8). It is written without accessibility tags, which only saved PDFs carry: 100 pages with
+tables 19-21 ms and 585 KB -> 11-13 ms and 121 KB (`cargo test -p iron-sheets-typst --profile perf --test it -- preview_pdf_of --ignored
+--nocapture`, 2027-01-01). Page pictures of PDF and Typst documents out of view share one limit of 192 MB (each keeps at least two
+pages); before, every open document kept its own.
+
 ### Index start, non-note reconcile and folder notes
 
 The indexer no longer sleeps a fixed 30 ms before its first scan: it waits for `Indexer::start_now`, which the frontend calls when frame 3 is out, or at most `index_start_timeout` (1 s in the binary, 0 in tests). Headless harness with the binary's settings, 20 000 notes in 200 folders, from harness creation to `IndexStatus::scanning == false`, perf profile, old and new binaries run in turn three times: cold 90.9 / 104.5 / 89.6 -> 65.7 / 63.2 / 57.5 ms, warm (index cache) 69.3 / 86.8 / 70.6 -> 47.5 / 52.6 / 45.2 ms; frames while indexing unchanged (median 0.19-0.22 -> 0.20-0.25 ms, max 1.1-3.7 -> 1.4-3.8 ms); first frame unchanged (median 4.3-4.9 -> 4.1-4.5 ms) (`cargo test -p iron-sheets --profile perf --test perf -- general::startup_ --nocapture --test-threads 1`). The harness runs frames back to back, so frame 3 comes after a few ms; in a window with vsync it comes after about 33 ms, close to the old fixed delay, but never before the first frames are out.
