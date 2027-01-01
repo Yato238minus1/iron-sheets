@@ -1777,3 +1777,5 @@ Tried and left out: a thread that loads the driver while the window is made. Onl
 
 - With a thread that ends after the load, the app can hang for good before its window shows: the driver's thread-exit code waits for the main thread, which waits in `wglMakeCurrent` for the loader lock. Seen once in about a hundred normal starts of a measuring run, not in 414 later ones; with 40 such threads ending one after another 5 of 14 starts hung.
 - With threads that never end 0 of 75 starts hung under the same load, but the first frame came only about 4 ms sooner (244 -> 240 ms, 50 starts each, alternating).
+
+Every hang and the 244 -> 240 ms comparison were measured while the Windows session was locked; the 414 starts without a hang ran unlocked. So the hang is not shown on an unlocked screen, and the gain there may differ.
