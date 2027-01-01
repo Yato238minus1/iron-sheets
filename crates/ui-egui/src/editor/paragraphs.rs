@@ -1330,6 +1330,7 @@ impl LineCache {
     }
 
     fn rewrap(&mut self, o: &mut Prog, wrap: f32) {
+        self.holders.clear();
         Arc::make_mut(&mut o.job).wrap.max_width = wrap;
         for q in o.paras.iter_mut().filter(|q| !q.hidden) {
             if q.real {
@@ -1650,6 +1651,26 @@ mod tests {
             let kept: usize = cache.map.values().map(|g| g.0.job.text.len()).sum();
             assert!(kept < 2 * KEPT_BYTES, "{kept} bytes of old lines");
             assert_eq!(cache.placeholders(), 0);
+        });
+    }
+
+    #[test]
+    fn resizing_keeps_placeholders_of_the_last_width_only() {
+        run(|ui| {
+            let text: String = (1..400).map(|n| "x".repeat(n % 40) + "\n").collect();
+            let top = View {
+                h: 50.0,
+                ..View::all()
+            };
+            let mut c = LineCache::default();
+            for wrap in 200..260 {
+                c.layout_big(ui, &text, wrap as f32, &Plain, 0..0, &top);
+                while c
+                    .prefetch(ui, &top, Some(&Plain), 1.0, Duration::from_secs(1))
+                    .1
+                {}
+            }
+            assert!(c.holders.len() < 100, "{}", c.holders.len());
         });
     }
 
