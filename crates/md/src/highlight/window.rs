@@ -334,6 +334,7 @@ impl WindowHighlighter {
             in_table: false,
             list: ListCtx::EMPTY,
             line_end: 0,
+            col_at: (0, 0, 0),
         };
         let from = self.fm_end.unwrap_or(0);
         self.regions = scan(&mut h, from, LINE_START, None, None, usize::MAX).regions;
@@ -425,6 +426,7 @@ impl WindowHighlighter {
                     in_table: false,
                     list: ListCtx::EMPTY,
                     line_end: 0,
+                    col_at: (0, 0, 0),
                 };
                 let e = h.front_matter_end();
                 self.fm_open = e.is_none() && nb.starts_with(b"---");
@@ -471,6 +473,7 @@ impl WindowHighlighter {
             in_table: false,
             list: ListCtx::EMPTY,
             line_end: 0,
+            col_at: (0, 0, 0),
         };
         let init = match seed {
             Some(r) => LineState {
@@ -545,6 +548,7 @@ impl WindowHighlighter {
             in_table: false,
             list: ListCtx::EMPTY,
             line_end: 0,
+            col_at: (0, 0, 0),
         };
         let closed = step(
             &mut h,
@@ -588,6 +592,7 @@ impl WindowHighlighter {
             in_table: false,
             list: ListCtx::EMPTY,
             line_end: 0,
+            col_at: (0, 0, 0),
         };
         let list = list_at(&self.regions, &mut h, fm_end, ls);
         let mut st = LineState {

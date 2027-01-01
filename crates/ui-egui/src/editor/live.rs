@@ -1509,7 +1509,11 @@ fn paint_keycaps(
     g: &egui::Galley,
     painter: &egui::Painter,
 ) {
-    let chars = |b: usize| unit[..b].chars().count();
+    let mut seen = (0, 0);
+    let mut chars = |b: usize| {
+        seen = (b, seen.1 + unit[seen.0..b].chars().count());
+        seen.1
+    };
     let x = |c: usize| g.pos_from_cursor(egui::text::CCursor::new(c)).left();
     let runs: Vec<(Range<usize>, Color32, Color32)> = iron_sheets_md::live::kbd_spans(unit)
         .into_iter()

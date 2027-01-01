@@ -196,8 +196,12 @@ pub fn mask_relaxed(text: &str) -> Option<String> {
 
 fn maybe_relaxed(b: &[u8]) -> bool {
     let mut i = 0usize;
-    while let Some(p) = memchr::memchr(b'$', &b[i..]) {
+    while let Some(p) = b.get(i..).and_then(|r| memchr::memchr2(b'$', b'\\', r)) {
         let q = i + p;
+        if b[q] == b'\\' {
+            i = q + 2;
+            continue;
+        }
         if b.get(q + 1) == Some(&b'$') {
             i = q + b[q..].iter().take_while(|&&c| c == b'$').count();
             continue;
@@ -228,7 +232,7 @@ fn skip_display(b: &[u8], from: usize, run: usize) -> Option<usize> {
     if run != 2 {
         return None;
     }
-    let mut k = from;
+    let (mut k, mut checked) = (from, from);
     while let Some(p) = memchr::memchr(b'$', &b[k..]) {
         let s = k + p;
         if escaped(b, from, s) {
@@ -236,9 +240,10 @@ fn skip_display(b: &[u8], from: usize, run: usize) -> Option<usize> {
             continue;
         }
         let n = b[s..].iter().take_while(|&&c| c == b'$').count();
-        if has_blank_line(&b[from..s]) {
+        if has_blank_line(&b[checked..s]) {
             return None;
         }
+        checked = s + n;
         if n >= 2 {
             return Some(s + 2);
         }

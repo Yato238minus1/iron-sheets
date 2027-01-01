@@ -68,6 +68,7 @@ pub fn highlight(text: &str, out: &mut Vec<HlSpan>) {
         in_table: false,
         list: ListCtx::EMPTY,
         line_end: 0,
+        col_at: (0, 0, 0),
     };
     h.run();
 }
@@ -103,6 +104,7 @@ struct Hl<'a, 'o> {
     in_table: bool,
     list: ListCtx,
     line_end: usize,
+    col_at: (usize, usize, usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -300,10 +302,16 @@ impl Hl<'_, '_> {
         }
     }
 
-    fn col(&self, ls: usize, i: usize) -> usize {
-        self.b[ls..i]
+    fn col(&mut self, ls: usize, i: usize) -> usize {
+        let (at, c) = match self.col_at {
+            (line, at, c) if line == ls && (ls..=i).contains(&at) => (at, c),
+            _ => (ls, 0),
+        };
+        let c = self.b[at..i]
             .iter()
-            .fold(0, |c, &x| if x == b'\t' { c + 4 - c % 4 } else { c + 1 })
+            .fold(c, |c, &x| if x == b'\t' { c + 4 - c % 4 } else { c + 1 });
+        self.col_at = (ls, i, c);
+        c
     }
 
     fn list_item(&mut self, ls: usize, marker_end: usize, le: usize) {
@@ -537,7 +545,7 @@ impl Hl<'_, '_> {
         self.emit_eol(end);
     }
 
-    fn setext_level(&self, from: usize) -> Option<u8> {
+    fn setext_level(&mut self, from: usize) -> Option<u8> {
         let b = self.b;
         let le = memchr::memchr(b'\n', b.get(from..)?).map_or(b.len(), |p| from + p);
         let j = self.skip_ws(from, le);
@@ -689,6 +697,7 @@ impl IncrementalHighlighter {
             in_table: false,
             list: ListCtx::EMPTY,
             line_end: 0,
+            col_at: (0, 0, 0),
         };
         let recompute = match self.fm_end {
             Some(e) => p <= e,

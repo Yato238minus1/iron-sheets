@@ -401,7 +401,7 @@ fn byte_soup() {
     }
 }
 
-fn runs_within<T>(limit_ms: u128, f: impl Fn() -> T) -> bool {
+pub fn runs_within<T>(limit_ms: u128, f: impl Fn() -> T) -> bool {
     (0..5).any(|_| {
         let t = std::time::Instant::now();
         std::hint::black_box(f());
@@ -420,6 +420,16 @@ fn pathological_lines_are_not_quadratic() {
             runs_within(10_000, || hl(&s)),
             "{unit:?} took over 10 s in every attempt"
         );
+    }
+    for s in [
+        ">".repeat(n),
+        "+ ".repeat(n),
+        "1. ".repeat(n),
+        format!("{}>", "<a ".repeat(n)),
+        format!("http://{}", ")".repeat(5 * n)),
+        format!("*a {}", "\\$x ".repeat(n)),
+    ] {
+        assert!(runs_within(10_000, || hl(&s)), "{:?}", &s[..12]);
     }
     let s = format!("{}x{}", "*a ".repeat(50_000), " b*".repeat(50_000));
     hl(&s);

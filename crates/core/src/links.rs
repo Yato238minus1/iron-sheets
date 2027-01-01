@@ -183,9 +183,16 @@ fn has_scheme(s: &str) -> bool {
     false
 }
 
-fn push_unique(v: &mut Vec<String>, s: String) {
-    if !s.is_empty() && !v.contains(&s) {
+fn push_new(v: &mut Vec<String>, s: String) {
+    if !s.is_empty() && v.last() != Some(&s) {
         v.push(s);
+    }
+}
+
+fn drop_repeats(v: &mut Vec<String>) {
+    if v.len() > 1 {
+        let mut seen = FxHashSet::default();
+        v.retain(|s| seen.insert(s.clone()));
     }
 }
 
@@ -276,10 +283,10 @@ fn parse_front_matter(lines: &[&str], scan: &mut NoteScan) -> usize {
     }
     scan.title = title;
     for t in tags {
-        push_unique(&mut scan.tags, t.trim_start_matches('#').to_string());
+        push_new(&mut scan.tags, t.trim_start_matches('#').to_string());
     }
     for a in aliases {
-        push_unique(&mut scan.aliases, a);
+        push_new(&mut scan.aliases, a);
     }
     end + 1
 }
@@ -364,8 +371,69 @@ fn is_tag_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '-' | '/')
 }
 
+const NEAR: usize = 512;
+
+struct Brackets {
+    pairs: Option<Vec<(usize, usize)>>,
+    last_paren: usize,
+}
+
+fn bracket_pairs(b: &[u8]) -> Vec<(usize, usize)> {
+    let (mut pairs, mut open) = (Vec::new(), Vec::new());
+    let mut i = 0;
+    while let Some(p) = b
+        .get(i..)
+        .and_then(|r| memchr::memchr3(b'\\', b'[', b']', r))
+    {
+        i += p + 1;
+        match b[i - 1] {
+            b'\\' => i += 1,
+            b'[' => {
+                open.push(pairs.len());
+                pairs.push((i - 1, usize::MAX));
+            }
+            _ => {
+                if let Some(k) = open.pop() {
+                    pairs[k].1 = i - 1;
+                }
+            }
+        }
+    }
+    pairs
+}
+
+impl Brackets {
+    fn close(&mut self, b: &[u8], open: usize) -> Option<usize> {
+        let (mut j, mut depth) = (open, 0);
+        while j < b.len().min(open + NEAR) {
+            match b[j] {
+                b'\\' => j += 1,
+                b'[' => depth += 1,
+                b']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(j);
+                    }
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        if j >= b.len() {
+            return None;
+        }
+        let pairs = self.pairs.get_or_insert_with(|| bracket_pairs(b));
+        let k = pairs.binary_search_by_key(&open, |p| p.0).ok()?;
+        Some(pairs[k].1).filter(|&c| c != usize::MAX)
+    }
+}
+
 fn scan_inline(line: &str, ln: u32, out: &mut NoteScan) {
     let b = line.as_bytes();
+    let mut brackets = Brackets {
+        pairs: None,
+        last_paren: memchr::memrchr(b')', b).unwrap_or(0),
+    };
     let mut i = 0;
     while i < b.len() {
         match b[i] {
@@ -392,14 +460,14 @@ fn scan_inline(line: &str, ln: u32, out: &mut NoteScan) {
                 if b.get(i + 2) == Some(&b'[') {
                     i = wikilink(line, i + 3, ln, true, out).unwrap_or(i + 1);
                 } else {
-                    i = md_link(line, i + 1, ln, true, out).unwrap_or(i + 1);
+                    i = md_link(line, &mut brackets, i + 1, ln, true, out).unwrap_or(i + 1);
                 }
             }
             b'[' => {
                 if b.get(i + 1) == Some(&b'[') {
                     i = wikilink(line, i + 2, ln, false, out).unwrap_or(i + 1);
                 } else {
-                    i = md_link(line, i, ln, false, out).unwrap_or(i + 1);
+                    i = md_link(line, &mut brackets, i, ln, false, out).unwrap_or(i + 1);
                 }
             }
             b'#' => {
@@ -421,7 +489,7 @@ fn scan_inline(line: &str, ln: u32, out: &mut NoteScan) {
                     }
                     let body = line[i + 1..end].trim_end_matches(['/', '-', '_']);
                     if !body.is_empty() && body.chars().any(|c| !c.is_ascii_digit()) {
-                        push_unique(&mut out.tags, body.to_string());
+                        push_new(&mut out.tags, body.to_string());
                     }
                 }
                 i = end.max(i + 1);
@@ -433,9 +501,19 @@ fn scan_inline(line: &str, ln: u32, out: &mut NoteScan) {
 
 fn wikilink(line: &str, start: usize, ln: u32, embed: bool, out: &mut NoteScan) -> Option<usize> {
     let rest = &line[start..];
-    let end = rest.find("]]")?;
+    let mut from = 0;
+    let end = loop {
+        let at = from + memchr::memchr2(b'[', b']', &rest.as_bytes()[from..])?;
+        if rest.as_bytes()[at] == b'[' {
+            return None;
+        }
+        if rest.as_bytes().get(at + 1) == Some(&b']') {
+            break at;
+        }
+        from = at + 1;
+    };
     let inner = &rest[..end];
-    if inner.contains('[') || inner.trim().is_empty() {
+    if inner.trim().is_empty() {
         return None;
     }
     let t = parse_wikilink(inner);
@@ -525,36 +603,31 @@ fn ref_key(label: &str) -> String {
     words.join(" ").to_lowercase()
 }
 
-fn md_link(line: &str, open: usize, ln: u32, embed: bool, out: &mut NoteScan) -> Option<usize> {
+const DEST_MAX: usize = 4096;
+
+fn md_link(
+    line: &str,
+    brackets: &mut Brackets,
+    open: usize,
+    ln: u32,
+    embed: bool,
+    out: &mut NoteScan,
+) -> Option<usize> {
     let b = line.as_bytes();
-    let mut depth = 0;
-    let mut j = open;
-    let mut close = None;
-    while j < b.len() {
-        match b[j] {
-            b'\\' => j += 1,
-            b'[' => depth += 1,
-            b']' => {
-                depth -= 1;
-                if depth == 0 {
-                    close = Some(j);
-                    break;
-                }
-            }
-            _ => {}
-        }
-        j += 1;
-    }
-    let close = close?;
+    let close = brackets.close(b, open)?;
     if b.get(close + 1) != Some(&b'(') {
         return None;
     }
     let ds = close + 2;
+    if brackets.last_paren < ds {
+        return None;
+    }
+    let max = (ds + DEST_MAX).min(b.len());
     let mut k = ds;
     let mut spaced_end = None;
     let dest: &str;
     if b.get(ds) == Some(&b'<') {
-        let e = line[ds + 1..].find('>')?;
+        let e = memchr::memchr(b'>', &b[ds + 1..max])?;
         dest = &line[ds + 1..ds + 1 + e];
         k = ds + 1 + e + 1;
     } else if let Some(n) = spaced_dest(&line[ds..]) {
@@ -566,7 +639,7 @@ fn md_link(line: &str, open: usize, ln: u32, embed: bool, out: &mut NoteScan) ->
         spaced_end = Some(k);
     } else {
         let mut pd = 0;
-        while k < b.len() {
+        while k < max {
             match b[k] {
                 b'\\' => k += 1,
                 b'(' => pd += 1,
@@ -580,6 +653,9 @@ fn md_link(line: &str, open: usize, ln: u32, embed: bool, out: &mut NoteScan) ->
                 _ => {}
             }
             k += 1;
+        }
+        if k >= ds + DEST_MAX {
+            return None;
         }
         dest = line.get(ds..k.min(b.len()))?;
     }
@@ -728,6 +804,8 @@ fn scan_markdown_with(text: &str, want_spans: bool, want_links: bool) -> NoteSca
         }
     }
     drop_references(text, &mut scan);
+    drop_repeats(&mut scan.tags);
+    drop_repeats(&mut scan.aliases);
     scan.title = fm_title.or_else(|| {
         scan.headings
             .iter()
@@ -1049,5 +1127,54 @@ mod tests {
                 height: None,
             }
         );
+    }
+
+    #[test]
+    fn hostile_lines_are_scanned_in_time() {
+        let n = 200_000;
+        let tags: String = (0..n).map(|i| format!("#t{i} ")).collect();
+        for (name, text) in [
+            ("labels", "[a".repeat(n)),
+            ("nested", format!("{}{}", "[".repeat(n), "]".repeat(n))),
+            (
+                "long labels",
+                format!("[{}", "a".repeat(600)).repeat(n / 20),
+            ),
+            ("wiki", "[[".repeat(n)),
+            ("wiki closed far away", format!("{}]]", "[[a ".repeat(n))),
+            ("targets", "[a](".repeat(n)),
+            ("targets closed far away", format!("{})", "[a](".repeat(n))),
+            ("angle", "[a](<".repeat(n)),
+            ("titles", "[a](b ".repeat(n)),
+            ("tags", tags),
+        ] {
+            let t = std::time::Instant::now();
+            std::hint::black_box(scan_markdown(&text));
+            assert!(t.elapsed().as_secs() < 20, "{name}: {:?}", t.elapsed());
+        }
+    }
+
+    #[test]
+    fn brackets_keep_their_meaning() {
+        let found = |s: &str| -> Vec<String> {
+            scan_markdown(s)
+                .links
+                .into_iter()
+                .map(|l| l.target)
+                .collect()
+        };
+        for (text, want) in [
+            ("[a [b](c.md) d](e.md)", vec!["e.md"]),
+            ("[a [b](c.md)", vec!["c.md"]),
+            (r"\[a] [b\]](c.md)", vec!["c.md"]),
+            (r"`a\`[b](c.md)", vec!["c.md"]),
+            ("] [b](c.md)", vec!["c.md"]),
+            ("[a](b(1).md)", vec!["b(1).md"]),
+            ("[a](b.md", vec![]),
+            ("[[a]b]] [[c [[d]]", vec!["a]b", "d"]),
+        ] {
+            assert_eq!(found(text), want, "{text}");
+        }
+        assert_eq!(scan_markdown("#a #b #a #b").tags, ["a", "b"]);
     }
 }

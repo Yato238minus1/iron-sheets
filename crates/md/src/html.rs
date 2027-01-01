@@ -128,7 +128,7 @@ pub(crate) fn parse_tag(s: &str) -> Option<(Tag, usize)> {
             i += 1;
         }
         match b.get(i) {
-            None => return None,
+            None | Some(b'<') => return None,
             Some(b'>') => {
                 i += 1;
                 break;
@@ -140,7 +140,10 @@ pub(crate) fn parse_tag(s: &str) -> Option<(Tag, usize)> {
             _ => {}
         }
         let ks = i;
-        while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'=' | b'>' | b'/') {
+        while i < b.len()
+            && !b[i].is_ascii_whitespace()
+            && !matches!(b[i], b'=' | b'>' | b'/' | b'<')
+        {
             i += 1;
         }
         if i == ks {
@@ -166,7 +169,8 @@ pub(crate) fn parse_tag(s: &str) -> Option<(Tag, usize)> {
                 }
                 Some(_) => {
                     let vs = i;
-                    while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' {
+                    while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'>' | b'<')
+                    {
                         i += 1;
                     }
                     val = &s[vs..i];
@@ -204,7 +208,7 @@ pub(crate) fn decode_entities(s: &str) -> String {
     while let Some(p) = rest.find('&') {
         out.push_str(&rest[..p]);
         rest = &rest[p..];
-        let end = rest.find(';').filter(|&e| e <= 40);
+        let end = memchr::memchr(b';', &rest.as_bytes()[..rest.len().min(41)]);
         let decoded = end.and_then(|e| match &rest[1..e] {
             ent if ent.starts_with("#x") || ent.starts_with("#X") => {
                 u32::from_str_radix(&ent[2..], 16)
