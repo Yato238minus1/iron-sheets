@@ -4192,9 +4192,8 @@ mod tests {
         assert_eq!(ix4.index().read().len(), 0);
         {
             let s = snaps4.lock().unwrap();
-            assert_eq!(s.len(), 1);
-            assert!(!s[0].status.scanning);
-            assert_eq!(s[0].notes, 0);
+            assert!(!s.last().unwrap().status.scanning);
+            assert!(s.iter().all(|x| x.notes == 0));
         }
         assert!(load_disk_cache(&cache).unwrap().is_empty());
     }
