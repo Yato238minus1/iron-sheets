@@ -4221,7 +4221,7 @@ fn trusting_the_workspace_is_a_workspace_setting() {
     let Some(Dialog::Confirm { ok_label, alt, .. }) = state.dialogs.current.take() else {
         panic!("asks first");
     };
-    let want = if cfg!(all(feature = "webview", windows)) {
+    let want = if cfg!(all(feature = "webview", any(windows, target_os = "linux"))) {
         "Load"
     } else if cfg!(feature = "webview") {
         "Open"

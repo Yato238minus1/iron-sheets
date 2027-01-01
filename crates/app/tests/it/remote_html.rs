@@ -3,7 +3,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use iron_sheets::command::Command;
 use iron_sheets::md::BlockKind;
-#[cfg(all(feature = "webview", windows))]
+#[cfg(all(feature = "webview", any(windows, target_os = "linux")))]
 use iron_sheets_app_core::layout::{Area, DockOp};
 use iron_sheets_core::config::ViewMode;
 use std::path::{Path, PathBuf};
@@ -106,18 +106,19 @@ fn remote_embeds_show_a_placeholder_and_load_nothing_until_clicked() {
     );
 }
 
-#[cfg(all(feature = "webview", windows))]
+#[cfg(all(feature = "webview", any(windows, target_os = "linux")))]
 fn painted(h: &mut H, kind: &str) -> usize {
     let hits = &h.state_mut().app().state.ui.md_preview.hits;
     hits.iter().filter(|(_, k)| k == kind).count()
 }
 
-#[cfg(all(feature = "webview", windows))]
+#[cfg(all(feature = "webview", any(windows, target_os = "linux")))]
 #[test]
 fn an_allowed_page_shows_in_its_place_in_the_note() {
     let fx = Fx::new();
     let p = note(&fx);
     let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    h.state_mut().app().state.web.helper = Some(fx.notes().join("no-helper"));
     open(&mut h, &p, ViewMode::Preview);
     wait(&mut h, "placeholder", |h| h.query_by_label(LOAD).is_some());
     h.get_by_label(LOAD).click();
@@ -138,12 +139,13 @@ fn an_allowed_page_shows_in_its_place_in_the_note() {
     shot(&mut h, "remote-embed-inline");
 }
 
-#[cfg(all(feature = "webview", windows))]
+#[cfg(all(feature = "webview", any(windows, target_os = "linux")))]
 #[test]
 fn a_trusted_folder_shows_its_pages_without_a_click() {
     let fx = Fx::new();
     let p = note(&fx);
     let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    h.state_mut().app().state.web.helper = Some(fx.notes().join("no-helper"));
     h.state_mut().app().state.config.trusted_folders =
         vec![fx.notes().join("web").to_string_lossy().into_owned()];
     open(&mut h, &p, ViewMode::Preview);
@@ -153,7 +155,7 @@ fn a_trusted_folder_shows_its_pages_without_a_click() {
     assert!(h.query_by_label(LOAD).is_none());
 }
 
-#[cfg(all(feature = "webview", windows))]
+#[cfg(all(feature = "webview", any(windows, target_os = "linux")))]
 #[test]
 fn an_embedded_page_in_a_second_window_offers_the_system_browser() {
     let fx = Fx::new();
@@ -225,7 +227,7 @@ fn an_embedded_page_in_a_second_window_offers_the_system_browser() {
     );
 }
 
-#[cfg(not(all(feature = "webview", windows)))]
+#[cfg(not(all(feature = "webview", any(windows, target_os = "linux"))))]
 #[test]
 fn remote_embeds_in_a_trusted_folder_open_with_one_click() {
     let fx = Fx::new();

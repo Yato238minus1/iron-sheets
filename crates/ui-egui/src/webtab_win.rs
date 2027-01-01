@@ -3,8 +3,8 @@ use crate::icons::Icon;
 use crate::state::AppState;
 use egui::{Id, RichText};
 use iron_sheets_app_core::i18n::{fill, tr};
-use iron_sheets_app_core::webview::WebOp;
 use iron_sheets_app_core::webview::protocol::is_web_url;
+use iron_sheets_app_core::webview::{MAX_EMBEDS, WebOp, framed, wants_origin};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -63,8 +63,6 @@ pub struct Inline {
     trusted: bool,
     shown: Arc<rustc_hash::FxHashSet<(PathBuf, String)>>,
 }
-
-const MAX_EMBEDS: usize = 8;
 
 const FRAME_URL: &str = "embed://localhost/";
 
@@ -681,7 +679,14 @@ impl Inline {
         (self.trusted && !transcluded) || self.shown.iter().any(|(n, u)| n == note && u == url)
     }
 
-    pub fn show(&self, ui: &mut egui::Ui, rect: egui::Rect, note: &Path, url: &str) -> bool {
+    pub fn show(
+        &self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        note: &Path,
+        url: &str,
+        cmds: &mut Vec<Command>,
+    ) {
         let failed = WIN.with(|w| {
             let mut w = w.borrow_mut();
             let mut key = EmbedKey {
@@ -718,35 +723,16 @@ impl Inline {
             font,
             color,
         );
-        let Some(why) = failed else { return false };
+        let Some(why) = failed else { return };
         let at = egui::Rect::from_center_size(
             rect.center() + egui::vec2(0.0, 18.0),
             egui::vec2(200.0, 24.0),
         );
-        ui.put(at, egui::Button::new(tr("Open in system browser")))
-            .on_hover_text(why)
-            .clicked()
+        let open = ui.put(at, egui::Button::new(tr("Open in system browser")));
+        if open.on_hover_text(why).clicked() {
+            cmds.push(Command::OpenUrl(url.to_string()));
+        }
     }
-}
-
-fn wants_origin(url: &str) -> bool {
-    let host = iron_sheets_md::url_host(url).to_ascii_lowercase();
-    ["youtube.com", "youtube-nocookie.com"].iter().any(|d| {
-        host.strip_suffix(d)
-            .is_some_and(|h| h.is_empty() || h.ends_with('.'))
-    })
-}
-
-fn framed(url: &str) -> String {
-    let src = url
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;");
-    format!(
-        "<!doctype html><style>html,body,iframe{{margin:0;border:0;width:100%;height:100%;display:block;overflow:hidden}}</style>\
-         <script>addEventListener('message',e=>{{if(typeof e.data==='number')window.ipc.postMessage(String(e.data))}})</script>\
-         <iframe allow=\"fullscreen; encrypted-media; picture-in-picture\" allowfullscreen src=\"{src}\"></iframe>"
-    )
 }
 
 fn placed(
@@ -797,22 +783,8 @@ fn move_embed(wv: &WebView, (seen, page): Placed) {
 
 #[cfg(test)]
 mod tests {
-    use super::{framed, placed, wants_origin};
+    use super::placed;
     use egui::{Rect, pos2, vec2};
-
-    #[test]
-    fn only_youtube_gets_an_origin() {
-        assert!(wants_origin("https://www.youtube.com/embed/x"));
-        assert!(wants_origin("https://youtube-nocookie.com/embed/x"));
-        assert!(!wants_origin("https://notyoutube.com/embed/x"));
-        assert!(!wants_origin("https://example.org/?youtube.com"));
-    }
-
-    #[test]
-    fn an_address_cannot_leave_its_attribute() {
-        let page = framed("https://youtube.com/embed/x?a=1&b=\"><script>1</script>");
-        assert!(page.contains("a=1&amp;b=&quot;>&lt;script>1&lt;/script>\"></iframe>"));
-    }
 
     #[test]
     fn a_page_half_scrolled_out_is_cut_at_the_edge_and_keeps_its_size() {

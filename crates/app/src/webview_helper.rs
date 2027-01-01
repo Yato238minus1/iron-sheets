@@ -35,18 +35,19 @@ pub fn run() -> ! {
         std::process::exit(1);
     }));
     let mut args = std::env::args_os().skip(1);
-    let (mut data_dir, mut windowed) = (None, false);
+    let (mut data_dir, mut windowed, mut embed) = (None, false, false);
     while let Some(a) = args.next() {
         if a == "--data-dir" {
             data_dir = args.next().map(std::path::PathBuf::from);
         }
         windowed |= a == "--windowed";
+        embed |= a == iron_sheets_app_core::webview::EMBED_ARG;
     }
     #[cfg(target_os = "linux")]
-    linux::run(data_dir, windowed);
+    linux::run(data_dir, windowed, embed);
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = windowed;
+        let _ = (windowed, embed);
         tao_window(data_dir);
     }
 }
@@ -174,6 +175,7 @@ mod linux {
     use super::{fail, out};
     use gtk::prelude::*;
     use gtk::{cairo, gdk, glib};
+    use iron_sheets_app_core::webview;
     use iron_sheets_app_core::webview::protocol::{
         self, ALT, CTRL, FromHelper, MenuItem, SHIFT, ToHelper, is_web_url,
     };
@@ -185,6 +187,8 @@ mod linux {
         NewWindowResponse, PageLoadEvent, WebContext, WebViewBuilder, WebViewBuilderExtUnix,
         WebViewExtUnix,
     };
+
+    const EMBED_ORIGIN: &str = "http://embed.localhost/";
 
     struct Shm {
         path: PathBuf,
@@ -213,6 +217,7 @@ mod linux {
         cursor: &'static str,
         link: Option<String>,
         buttons: gdk::ModifierType,
+        embed: bool,
     }
 
     thread_local! {
@@ -237,7 +242,7 @@ mod linux {
         std::process::exit(0);
     }
 
-    pub fn run(data_dir: Option<PathBuf>, windowed: bool) -> ! {
+    pub fn run(data_dir: Option<PathBuf>, windowed: bool, embed: bool) -> ! {
         for (k, v) in [
             ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
             ("GTK_OVERLAY_SCROLLING", "0"),
@@ -263,11 +268,13 @@ mod linux {
         });
 
         let mut context = WebContext::new(data_dir);
-        let builder = WebViewBuilder::new_with_web_context(&mut context)
+        let mut builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_url("about:blank")
             .with_navigation_handler(|url| is_web_url(&url) || url == "about:blank")
-            .with_new_window_req_handler(|url, _| {
-                if is_web_url(&url) {
+            .with_new_window_req_handler(move |url, _| {
+                if embed {
+                    out(FromHelper::Popup { url });
+                } else if is_web_url(&url) {
                     glib::idle_add_local_once(move || {
                         with(move |s| handle(s, ToHelper::Open { url }));
                     });
@@ -300,6 +307,11 @@ mod linux {
                 }
                 out(FromHelper::Loading { loading: started });
             });
+        if embed {
+            builder = builder
+                .with_autoplay(false)
+                .with_download_started_handler(|_, _| false);
+        }
         let (off, window) = if windowed {
             (None, Some(new_window()))
         } else {
@@ -316,6 +328,11 @@ mod linux {
         };
         let view = wv.webview();
         connect(&view);
+        if embed {
+            view.connect_web_process_terminated(|_, why| {
+                fail(format!("The page's process ended: {why:?}"));
+            });
+        }
         if let Some(o) = &off {
             view.set_size_request(800, 600);
             o.connect_damage_event(|_, _| {
@@ -345,6 +362,7 @@ mod linux {
                 cursor: "default",
                 link: None,
                 buttons: gdk::ModifierType::empty(),
+                embed,
             });
         });
         out(FromHelper::Ready);
@@ -489,6 +507,9 @@ mod linux {
         }
 
         fn move_to_window(&mut self, reason: String) {
+            if self.embed {
+                fail(reason);
+            }
             let w = new_window();
             if let Err(e) = self.wv.reparent(&w) {
                 return out(FromHelper::Error {
@@ -556,6 +577,12 @@ mod linux {
 
     fn handle(s: &mut St, m: ToHelper) {
         let r = match m {
+            ToHelper::Open { url }
+                if s.embed && is_web_url(&url) && webview::wants_origin(&url) =>
+            {
+                s.view.load_html(&webview::framed(&url), Some(EMBED_ORIGIN));
+                Ok(())
+            }
             ToHelper::Open { url } if is_web_url(&url) => s.wv.load_url(&url),
             ToHelper::Open { url } => Err(wry::Error::Io(std::io::Error::other(format!(
                 "not a web address: {url}"

@@ -2318,8 +2318,11 @@ reopen-window = Fenster erneut öffnen
 show-the-browser-window = Das Browserfenster zeigen
 show-window = Fenster zeigen
 starting-browser = Browser wird gestartet …
+only-n-pages-load-at-a = Es laden nur { $n } Seiten gleichzeitig
+the-browser-could-not-start = Der Browser konnte nicht starten
 the-browser-is-iron-sheets-itself = Der Browser ist iron-sheets selbst, gestartet mit --webview-helper (IRON_SHEETS_WEBVIEW nennt ein anderes Hilfsprogramm). Er braucht WebKitGTK 4.1 unter Linux und die WebView2-Laufzeit unter Windows.
 the-page-is-shown-in-a = Die Seite wird in einem eigenen Browserfenster gezeigt.
+this-page-stopped-working = Diese Seite wurde unerwartet beendet
 type-a-web-address-and-press = Gib eine Webadresse ein und drücke die Eingabetaste. Die Seite öffnet sich in einem eigenen Fenster.
 web-address = Webadresse
 web-page = Webseite
@@ -2328,7 +2331,6 @@ web-page = Webseite
 
 browser-error = Browser: { $error }
 it-needs-the-webview2-runtime-part = Er braucht die WebView2-Laufzeit (Teil von Windows 11 und Edge).
-the-browser-could-not-start = Der Browser konnte nicht starten
 this-page-shows-in-the-main = Diese Seite wird im Hauptfenster gezeigt
 type-a-web-address-and-press-2 = Gib eine Webadresse ein und drücke die Eingabetaste.
 

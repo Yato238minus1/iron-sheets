@@ -423,6 +423,8 @@ impl App {
             ui.disable();
         }
         self.panels(ui, &ctx, root_focused);
+        #[cfg(all(feature = "webview", target_os = "linux"))]
+        iron_sheets_app_core::webview::run_embeds(&mut self.state);
         #[cfg(feature = "spell")]
         {
             self.state.ui.editor_features.spell_fix.requested = false;

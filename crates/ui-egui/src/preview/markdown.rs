@@ -965,6 +965,8 @@ struct LayCtx<'a> {
     plugins: Option<&'a iron_sheets_app_core::plugins::PluginHost>,
     #[cfg(all(feature = "webview", windows))]
     inline: Option<crate::webtab_win::Inline>,
+    #[cfg(all(feature = "webview", target_os = "linux"))]
+    inline: Option<crate::webtab::Inline<'a>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1128,6 +1130,8 @@ struct Pc<'a> {
     clicked: (bool, bool),
     #[cfg(all(feature = "webview", windows))]
     inline: Option<&'a crate::webtab_win::Inline>,
+    #[cfg(all(feature = "webview", target_os = "linux"))]
+    inline: Option<&'a crate::webtab::Inline<'a>>,
     #[cfg(feature = "plugins")]
     under: Option<(Arc<plugin_decos::Decorated>, egui::Vec2)>,
 }
@@ -2390,13 +2394,12 @@ fn paint_block(
                 ui.painter()
                     .galley(pos2(bx, rect.bottom() + 8.0), g.clone(), st.text);
             }
-            #[cfg(all(feature = "webview", windows))]
+            #[cfg(all(feature = "webview", any(windows, target_os = "linux")))]
             if let Some(w) = pc.inline
                 && w.allows(pc.note(), &r.url, pc.embed.is_some())
             {
-                if w.show(ui, rect, pc.note(), &r.url) {
-                    pc.cmds.push(Command::OpenUrl(r.url.clone()));
-                }
+                let note = pc.note().to_path_buf();
+                w.show(ui, rect, &note, &r.url, pc.cmds);
                 pc.hits.push((rect, "remote-page".into()));
                 return;
             }
@@ -2407,9 +2410,9 @@ fn paint_block(
                 r.label.clone(),
                 st.text,
             );
-            #[cfg(all(feature = "webview", windows))]
+            #[cfg(all(feature = "webview", any(windows, target_os = "linux")))]
             let outside = pc.web_tabs && pc.inline.is_none();
-            #[cfg(not(all(feature = "webview", windows)))]
+            #[cfg(not(all(feature = "webview", any(windows, target_os = "linux"))))]
             let outside = false;
             let (label, width) = if outside {
                 (tr("Open in system browser"), 200.0)
@@ -3985,6 +3988,13 @@ impl MarkdownPreview {
         let inline = own
             .then(|| crate::webtab_win::Inline::new(ui, state, &path, tab_id))
             .flatten();
+        #[cfg(all(feature = "webview", target_os = "linux"))]
+        let inline = own
+            .then(|| {
+                let (web, rg) = (&mut state.web, state.runtime_gen);
+                crate::webtab::Inline::new(ui, web, config, &state.dirs, rg, tab_id)
+            })
+            .flatten();
         #[cfg(feature = "pdf-view")]
         let pdf = &mut state.ui.pdf_preview;
         let perf = &mut state.perf;
@@ -3997,7 +4007,7 @@ impl MarkdownPreview {
             &crate::services::NoMath
         };
         let lc = LayCtx {
-            #[cfg(all(feature = "webview", windows))]
+            #[cfg(all(feature = "webview", any(windows, target_os = "linux")))]
             inline,
             ctx: &ctx,
             style,
@@ -4635,7 +4645,7 @@ impl MarkdownPreview {
                 sticky: None,
                 stuck: None,
                 clicked: (bg.clicked(), bg.clicked_by(egui::PointerButton::Middle)),
-                #[cfg(all(feature = "webview", windows))]
+                #[cfg(all(feature = "webview", any(windows, target_os = "linux")))]
                 inline: lc.inline.as_ref(),
                 #[cfg(feature = "plugins")]
                 under: None,

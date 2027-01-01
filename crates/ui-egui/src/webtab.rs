@@ -9,6 +9,17 @@ use {
     iron_sheets_app_core::{i18n::tr, tr_noop},
 };
 
+#[cfg(target_os = "linux")]
+use {
+    iron_sheets_app_core::i18n::fill,
+    iron_sheets_app_core::webview::{Browser, EmbedKey, MAX_EMBEDS},
+    iron_sheets_core::config::AppConfig,
+    iron_sheets_core::paths::AppDirs,
+    std::cell::{Cell, RefCell},
+    std::path::{Path, PathBuf},
+    std::sync::Arc,
+};
+
 #[cfg(not(windows))]
 const HELP: &str = tr_noop!(
     "The browser is iron-sheets itself started with --webview-helper (IRON_SHEETS_WEBVIEW names another helper program). It needs WebKitGTK 4.1 on Linux and the WebView2 runtime on Windows."
@@ -123,13 +134,16 @@ fn show_helper(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
 
     #[cfg(target_os = "linux")]
     if ready && windowed.is_none() {
+        let rect = ui.available_rect_before_wrap();
+        let title = if title.is_empty() { &url } else { &title };
         page_view(
             ui,
-            state,
-            tab,
-            if title.is_empty() { &url } else { &title },
-            &url,
-            loading,
+            &mut state.web,
+            &mut out,
+            (state.runtime_gen, tab),
+            rect,
+            (title, &url, loading),
+            false,
         );
         state.commands.extend(out);
         return;
@@ -231,18 +245,160 @@ fn show_helper(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
 }
 
 #[cfg(target_os = "linux")]
+pub struct Inline<'a> {
+    web: &'a Cell<Browser>,
+    shown: Arc<rustc_hash::FxHashSet<(PathBuf, String)>>,
+    config: &'a AppConfig,
+    dirs: &'a AppDirs,
+    rg: u64,
+    tab: u64,
+    painted: RefCell<Vec<(PathBuf, String)>>,
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> Inline<'a> {
+    pub fn new(
+        ui: &egui::Ui,
+        web: &'a mut Browser,
+        config: &'a AppConfig,
+        dirs: &'a AppDirs,
+        rg: u64,
+        tab: u64,
+    ) -> Option<Inline<'a>> {
+        (ui.ctx().viewport_id() == egui::ViewportId::ROOT && config.module_webview).then(|| {
+            Inline {
+                shown: web.shown.clone(),
+                web: Cell::from_mut(web),
+                config,
+                dirs,
+                rg,
+                tab,
+                painted: RefCell::default(),
+            }
+        })
+    }
+
+    pub fn allows(&self, note: &Path, url: &str, transcluded: bool) -> bool {
+        (!transcluded && self.config.remote_trusted(self.dirs, note))
+            || self.shown.iter().any(|(n, u)| n == note && u == url)
+    }
+
+    pub fn show(
+        &self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        note: &Path,
+        url: &str,
+        cmds: &mut Vec<Command>,
+    ) {
+        let mut web = self.web.replace(Browser::new(PathBuf::new()));
+        self.show_page(&mut web, ui, rect, note, url, cmds);
+        self.web.set(web);
+    }
+
+    fn show_page(
+        &self,
+        web: &mut Browser,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        note: &Path,
+        url: &str,
+        cmds: &mut Vec<Command>,
+    ) {
+        let this = (note.to_path_buf(), url.to_string());
+        let mut painted = self.painted.borrow_mut();
+        let page = web.embed(EmbedKey {
+            tab: self.tab,
+            note: this.0.clone(),
+            url: this.1.clone(),
+            nth: painted.iter().filter(|p| **p == this).count(),
+        });
+        painted.push(this);
+        let ppp = ui.ctx().pixels_per_point();
+        let [w, h] = [rect.width(), rect.height()].map(|v| (v * ppp).round().max(1.0));
+        let at = egui::Rect::from_min_size(
+            egui::pos2(
+                (rect.min.x * ppp).round() / ppp,
+                (rect.min.y * ppp).round() / ppp,
+            ),
+            egui::vec2(w, h) / ppp,
+        );
+        web.resize(page, w as u32, h as u32, ppp);
+        let state = web.page(page).map(|p| (p.phase.clone(), p.started));
+        let (text, why) = match state {
+            Some((Phase::Ready, _)) => (String::new(), None),
+            Some((Phase::Missing(why), _)) => (
+                tr("The browser could not start").into(),
+                Some(format!("{why}\n{}", tr(HELP))),
+            ),
+            Some((Phase::Stopped(why), _)) => (tr("This page stopped working").into(), Some(why)),
+            None if web.embed_pages() >= MAX_EMBEDS => (
+                fill(
+                    tr("Only {n} pages load at a time"),
+                    &[("n", &MAX_EMBEDS.to_string())],
+                ),
+                Some(url.to_string()),
+            ),
+            starting => {
+                if let Some((_, since)) = starting {
+                    ui.ctx()
+                        .request_repaint_after(web.start_timeout.saturating_sub(since.elapsed()));
+                }
+                (String::new(), None)
+            }
+        };
+        let painter = ui.painter_at(rect.intersect(ui.clip_rect()));
+        let label = if text.is_empty() {
+            iron_sheets_md::url_host(url)
+        } else {
+            &text
+        };
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_BOTTOM,
+            label,
+            egui::TextStyle::Body.resolve(ui.style()),
+            ui.visuals().weak_text_color(),
+        );
+        if let Some(why) = why {
+            let retry = web.page(page).is_some();
+            let n = if retry { 2.0 } else { 1.0 };
+            let size = egui::vec2(((rect.width() - 24.0) / n).clamp(20.0, 200.0), 24.0);
+            let left = rect.center() + egui::vec2(-(size.x * n + 8.0 * (n - 1.0)) / 2.0, 6.0);
+            let mut button = |i: f32, name: &str| {
+                let at =
+                    egui::Rect::from_min_size(left + egui::vec2(i * (size.x + 8.0), 0.0), size);
+                ui.put(at, egui::Button::new(name).truncate())
+                    .on_hover_text(&why)
+                    .clicked()
+            };
+            if retry && button(0.0, tr("Retry")) {
+                web.end(page);
+            }
+            if button(n - 1.0, tr("Open in system browser")) {
+                let op = WebOp::ExternalLink(url.to_string());
+                cmds.push(Command::Web { tab: page, op });
+            }
+        } else if web.page(page).is_some_and(|p| p.phase == Phase::Ready) {
+            page_view(ui, web, cmds, (self.rg, page), at, ("", url, false), true);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn page_view(
     ui: &mut egui::Ui,
-    state: &mut AppState,
-    tab: u64,
-    title: &str,
-    url: &str,
-    loading: bool,
+    web: &mut Browser,
+    cmds: &mut Vec<Command>,
+    (rg, tab): (u64, u64),
+    rect: egui::Rect,
+    (title, url, loading): (&str, &str, bool),
+    embed: bool,
 ) {
     use crate::tiles::{self, Tiled};
     use egui::{Event, ImeEvent, Key, PointerButton};
     use iron_sheets_app_core::webview::protocol::{ALT, CTRL, SHIFT, ToHelper};
-    let rect = ui.available_rect_before_wrap();
+    let seen = rect.intersect(ui.clip_rect());
     let ppp = ui.ctx().pixels_per_point();
     let origin = egui::pos2(
         (rect.min.x * ppp).round() / ppp,
@@ -250,14 +406,14 @@ fn page_view(
     );
     let to_px = |p: egui::Pos2| ((p.x - origin.x) * ppp, (p.y - origin.y) * ppp);
     let px = |v: f32| (v * ppp).round().max(1.0) as u32;
-    state.web.resize(
+    web.resize(
         tab,
         px(rect.max.x - origin.x),
         px(rect.max.y - origin.y),
         ppp,
     );
-    let frame = state.web.take_frame(tab);
-    let Some(p) = state.web.page_mut(tab) else {
+    let frame = web.take_frame(tab);
+    let Some(p) = web.page_mut(tab) else {
         return;
     };
     let mut tex = p
@@ -293,17 +449,18 @@ fn page_view(
         ui.ctx().copy_text(t);
     }
 
-    let id = Id::NULL.with(("web_page", state.runtime_gen, tab));
+    let id = Id::NULL.with(("web_page", rg, tab));
     let resp = ui.interact(rect, id, egui::Sense::click_and_drag());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Document, true, tr("Web page")));
     match &tex {
         Some(t) => {
             let [w, h] = t.size;
             t.paint(
-                &ui.painter_at(rect),
+                &ui.painter_at(seen),
                 egui::Rect::from_min_size(origin, egui::vec2(w as f32, h as f32) / ppp),
             );
         }
+        None if embed => {}
         None => {
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                 ui.vertical_centered(|ui| {
@@ -333,7 +490,7 @@ fn page_view(
                     tab: true,
                     horizontal_arrows: true,
                     vertical_arrows: true,
-                    escape: true,
+                    escape: !embed,
                 },
             );
         });
@@ -345,7 +502,7 @@ fn page_view(
     let (events, hover, now_mods) =
         ui.input(|i| (i.events.clone(), i.pointer.hover_pos(), i.modifiers));
     let on_page =
-        |pos: egui::Pos2| rect.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id());
+        |pos: egui::Pos2| seen.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id());
     let menu_open = menu.is_some() || resp.context_menu_opened();
     let mut preedit = ui
         .data(|d| d.get_temp::<String>(key("preedit")))
@@ -423,7 +580,7 @@ fn page_view(
                 delta,
                 modifiers,
                 ..
-            } if inside && !menu_open => {
+            } if inside && !menu_open && !embed => {
                 let steps = match unit {
                     egui::MouseWheelUnit::Line => *delta,
                     egui::MouseWheelUnit::Point => *delta / 40.0,
@@ -589,7 +746,7 @@ fn page_view(
         }
         if let Some(index) = choice {
             msgs.push(ToHelper::MenuSelect { index });
-            if let Some(p) = state.web.page_mut(tab) {
+            if let Some(p) = web.page_mut(tab) {
                 p.menu = None;
             }
             ui.data_mut(|d| d.remove::<usize>(key("menu")));
@@ -599,12 +756,11 @@ fn page_view(
     }
 
     if resp.secondary_clicked() {
-        let link = state.web.page(tab).and_then(|p| p.link.clone());
+        let link = web.page(tab).and_then(|p| p.link.clone());
         ui.data_mut(|d| d.insert_temp(key("ctx_link"), link));
     }
-    let mut cmds = Vec::new();
     resp.context_menu(|ui| {
-        let web = |op| Command::Web { tab, op };
+        let page = |op| Command::Web { tab, op };
         let item = |ui: &mut egui::Ui, name: &str| {
             let picked = ui.button(name).clicked();
             if picked {
@@ -618,7 +774,7 @@ fn page_view(
             (tr("Reload"), WebOp::Reload),
         ] {
             if item(ui, name) {
-                cmds.push(web(op));
+                cmds.push(page(op));
             }
         }
         ui.separator();
@@ -644,7 +800,7 @@ fn page_view(
                 });
             }
             if item(ui, tr("Open link in system browser")) {
-                cmds.push(web(WebOp::ExternalLink(l.clone())));
+                cmds.push(page(WebOp::ExternalLink(l.clone())));
             }
             if item(ui, tr("Copy link address")) {
                 ui.ctx().copy_text(l);
@@ -652,13 +808,16 @@ fn page_view(
         }
         ui.separator();
         if item(ui, tr("Open page in system browser")) {
-            cmds.push(web(WebOp::External));
+            cmds.push(page(if embed {
+                WebOp::ExternalLink(url.to_string())
+            } else {
+                WebOp::External
+            }));
         }
     });
     if !resp.context_menu_opened() {
         ui.data_mut(|d| d.remove::<Option<String>>(key("ctx_link")));
     }
-    state.commands.extend(cmds);
 
     let keys = ui.memory(|m| m.has_focus(id));
     if ui.data(|d| d.get_temp::<bool>(key("had"))).unwrap_or(false) != keys {
@@ -707,7 +866,7 @@ fn page_view(
         ui.data_mut(|d| d.insert_temp(key("preedit"), preedit));
     }
     for m in msgs {
-        state.web.send(tab, m);
+        web.send(tab, m);
     }
 }
 

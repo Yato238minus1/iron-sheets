@@ -26,6 +26,18 @@ fn fake_helper() {
     let (mut ready, mut url, mut size) = (false, String::new(), None);
     let (mut typed, mut hover) = (String::new(), ("default", None));
     let windowed = std::env::args().any(|a| a == "--windowed");
+    let embed = std::env::args().any(|a| a == "--embed");
+    let dir = PathBuf::from(&data_dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("pid"), std::process::id().to_string());
+    let got = |what: String| {
+        if embed {
+            out(FromHelper::Cursor {
+                cursor: "default".into(),
+                link: Some(format!("https://got.example/{what}")),
+            });
+        }
+    };
     let shm = iron_sheets::core::webview::protocol::shm_dir()
         .join(format!("iron-sheets-web-fake-{}.shm", std::process::id()));
     let title = |t: String| out(FromHelper::Title { title: t });
@@ -88,6 +100,17 @@ fn fake_helper() {
                 title: format!("Focused {data_dir}"),
             }),
             Some(ToHelper::Close) => return,
+            Some(ToHelper::FrameDone) if url.contains("anim") => {
+                if let Some((w, h)) = size {
+                    out(FromHelper::Frame {
+                        shm: shm.to_string_lossy().into_owned(),
+                        w,
+                        h,
+                        rects: vec![[0, 0, w, h]],
+                    });
+                }
+            }
+            Some(ToHelper::Wheel { .. }) => got("wheel".into()),
             Some(ToHelper::Resize { w, h, .. }) if url.contains("paint") => {
                 size = Some((w, h));
                 let px: Vec<u8> = (0..h)
@@ -132,7 +155,16 @@ fn fake_helper() {
                 button,
                 down: true,
                 ..
-            }) => title(format!("Clicked {button} at {x:.0},{y:.0}")),
+            }) => {
+                title(format!("Clicked {button} at {x:.0},{y:.0}"));
+                got(format!("click-{x:.0}-{y:.0}"));
+            }
+            Some(ToHelper::Text { text }) if text == "popup" => {
+                out(FromHelper::Popup { url: LINK.into() });
+                out(FromHelper::Popup {
+                    url: "file:///etc/passwd".into(),
+                });
+            }
             Some(ToHelper::Text { text }) if text == "menu" => out(FromHelper::Menu {
                 items: ["Fruit", "Apple", "Pear", "Plum"]
                     .iter()
@@ -150,7 +182,7 @@ fn fake_helper() {
                 typed.push_str(&text);
                 title(format!("Typed {typed}"));
             }
-            Some(ToHelper::Move { x, y, .. }) => {
+            Some(ToHelper::Move { x, y, .. }) if !embed => {
                 let field = y < 60.0;
                 let link = size
                     .filter(|(w, _)| !field && x < (*w / 2) as f32)
@@ -367,6 +399,8 @@ fn idle_then_ready_loading_and_controls() {
         st(&mut h).web.page(tab).is_none(),
         "the helper went with its tab"
     );
+    #[cfg(target_os = "linux")]
+    wait(&mut h, "its process ends", |h| helpers(h).is_empty());
 }
 
 fn starting_shows_a_placeholder() {
@@ -811,6 +845,370 @@ fn an_aborted_helper_retries_in_a_window() {
 }
 
 #[cfg(target_os = "linux")]
+fn note_with(fx: &Fx, text: &str) -> PathBuf {
+    let p = fx.notes().join("Embeds.md");
+    std::fs::write(&p, text).expect("write");
+    p
+}
+
+#[cfg(target_os = "linux")]
+fn iframe(url: &str) -> String {
+    format!("<iframe width=\"560\" height=\"315\" src=\"{url}\"></iframe>\n\n")
+}
+
+#[cfg(target_os = "linux")]
+fn show_note(h: &mut H, p: &std::path::Path, trust: bool) {
+    let s = st(h);
+    if trust {
+        let dir = p.parent().expect("folder").to_string_lossy().into_owned();
+        s.config.trusted_folders = vec![dir];
+    }
+    s.commands.push(Command::OpenPath {
+        path: p.to_path_buf(),
+        new_tab: true,
+        line: None,
+    });
+    s.commands.push(Command::SetViewMode(
+        iron_sheets_core::config::ViewMode::Preview,
+    ));
+    settle(h);
+}
+
+#[cfg(target_os = "linux")]
+fn embed(h: &mut H, note: &std::path::Path, url: &str) -> u64 {
+    let tab = active_id(h);
+    st(h).web.embed(iron_sheets::core::webview::EmbedKey {
+        tab,
+        note: note.to_path_buf(),
+        url: url.into(),
+        nth: 0,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn embed_painted(h: &mut H, id: u64) -> bool {
+    st(h).web.page(id).is_some_and(|p| p.view.is_some())
+}
+
+#[cfg(target_os = "linux")]
+fn got(h: &mut H, id: u64) -> String {
+    let link = st(h).web.page(id).and_then(|p| p.link.clone());
+    link.unwrap_or_default().replace("https://got.example/", "")
+}
+
+#[cfg(target_os = "linux")]
+fn page_rect(h: &mut H) -> egui::Rect {
+    let hits = &st(h).ui.md_preview.hits;
+    hits.iter()
+        .find(|(_, k)| k == "remote-page")
+        .map(|(r, _)| *r)
+        .expect("page painted")
+}
+
+#[cfg(target_os = "linux")]
+fn helpers(h: &mut H) -> Vec<PathBuf> {
+    let dirs = std::fs::read_dir(st(h).web.data_dir());
+    dirs.into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("pid")).ok())
+        .map(|pid| PathBuf::from("/proc").join(pid))
+        .filter(|p| p.exists())
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn repaints(h: &mut H, during: Duration) -> usize {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let asked = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = asked.clone();
+    h.ctx.set_request_repaint_callback(move |i| {
+        flag.fetch_or(i.delay.is_zero(), Ordering::SeqCst);
+    });
+    h.step();
+    let (t, mut n) = (Instant::now(), 0);
+    while t.elapsed() < during {
+        std::thread::sleep(Duration::from_millis(5));
+        if asked.swap(false, Ordering::SeqCst) {
+            n += 1;
+            h.step();
+        }
+    }
+    n
+}
+
+#[cfg(target_os = "linux")]
+fn wheel(h: &mut H, at: egui::Pos2, y: f32) {
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(at),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Default::default(),
+        },
+    ]);
+    settle(h);
+}
+
+#[cfg(target_os = "linux")]
+fn an_embedded_page_starts_only_when_allowed() {
+    let fx = Fx::new();
+    let url = "https://paint.example/a";
+    let p = note_with(&fx, &iframe(url));
+    let mut h = app(&fx, fake());
+    show_note(&mut h, &p, false);
+    wait(&mut h, "placeholder", |h| has(h, "Load"));
+    assert_eq!(repaints(&mut h, Duration::from_millis(200)), 0);
+    assert!(
+        helpers(&mut h).is_empty() && st(&mut h).web.embed_pages() == 0,
+        "nothing runs before the answer"
+    );
+    h.get_by_label("Load").click();
+    wait(&mut h, "question", |h| st(h).dialogs.current.is_some());
+    assert!(helpers(&mut h).is_empty(), "nor while it asks");
+    h.get_all_by_label("Load").last().expect("Load").click();
+    settle(&mut h);
+    let id = embed(&mut h, &p, url);
+    wait(&mut h, "first frame", |h| embed_painted(h, id));
+    assert_eq!(helpers(&mut h).len(), 1);
+    assert!(
+        st(&mut h).tabs.tabs.iter().all(|t| t.web.is_none()),
+        "no browser tab"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn an_embedded_page_is_drawn_in_its_box_and_gets_its_input() {
+    let fx = Fx::new();
+    let url = "https://paint.example/a";
+    let text = "# Page\n\n".to_string() + &iframe(url) + &"line\n\n".repeat(200);
+    let p = note_with(&fx, &text);
+    let mut h = app(&fx, fake());
+    show_note(&mut h, &p, true);
+    let id = embed(&mut h, &p, url);
+    wait(&mut h, "first frame", |h| embed_painted(h, id));
+    assert_eq!(
+        repaints(&mut h, Duration::from_millis(300)),
+        0,
+        "a still page"
+    );
+    shot(&mut h, "web_embed");
+    let r = page_rect(&mut h);
+    assert!((r.width() - 560.0).abs() < 1.0 && (r.height() - 315.0).abs() < 1.0);
+
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(r.min + egui::vec2(40.0, 30.0)));
+    h.get_by_label("Web page").click();
+    wait(&mut h, "click", |h| got(h, id) == "click-280-158");
+
+    wheel(&mut h, r.center(), -100.0);
+    let offset = |h: &mut H| {
+        st(h)
+            .tabs
+            .active_tab()
+            .map_or(0.0, |t| t.preview_scroll.offset)
+    };
+    wait(&mut h, "the note scrolls", |h| offset(h) > 50.0);
+    assert_eq!(got(&mut h, id), "click-280-158", "the page got no wheel");
+    shot(&mut h, "web_embed_cut");
+
+    h.input_mut().events.push(egui::Event::Text("popup".into()));
+    wait(&mut h, "a new window is a browser tab", |h| {
+        st(h)
+            .tabs
+            .tabs
+            .iter()
+            .any(|t| t.web.as_ref().is_some_and(|w| w.url == LINK))
+    });
+    let web = st(&mut h)
+        .tabs
+        .tabs
+        .iter()
+        .filter(|t| t.web.is_some())
+        .count();
+    assert_eq!(web, 1, "only web addresses");
+}
+
+#[cfg(target_os = "linux")]
+fn a_hidden_embedded_page_costs_no_repaint() {
+    let fx = Fx::new();
+    let url = "https://paint-anim.example/a";
+    let p = note_with(&fx, &(iframe(url) + &"line\n\n".repeat(400)));
+    let mut h = app(&fx, fake());
+    show_note(&mut h, &p, true);
+    let id = embed(&mut h, &p, url);
+    let t = Instant::now();
+    while !embed_painted(&mut h, id) {
+        assert!(t.elapsed() < Duration::from_secs(10), "no first frame");
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    let moving = repaints(&mut h, Duration::from_millis(500));
+    assert!(moving > 5, "a moving page repaints: {moving}");
+    let tab = st(&mut h).tabs.active_tab_mut().expect("tab");
+    tab.preview_scroll.force = Some(3000.0);
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    assert_eq!(
+        repaints(&mut h, Duration::from_millis(500)),
+        0,
+        "scrolled away"
+    );
+    assert_eq!(helpers(&mut h).len(), 1, "it keeps running");
+    st(&mut h)
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .preview_scroll
+        .force = Some(0.0);
+    h.step();
+    assert!(
+        repaints(&mut h, Duration::from_millis(500)) > 5,
+        "moves again in view"
+    );
+    open(&mut h, "", true);
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    assert_eq!(
+        repaints(&mut h, Duration::from_millis(500)),
+        0,
+        "another tab in front"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn at_most_eight_embedded_pages_run() {
+    let fx = Fx::new();
+    let small = |i: usize| {
+        format!(
+            "<iframe width=\"200\" height=\"64\" src=\"https://paint.example/{i}/\"></iframe>\n\n"
+        )
+    };
+    let text: String = (0..9).map(small).collect::<String>() + &"line\n\n".repeat(200);
+    let p = note_with(&fx, &(text + &small(20) + &small(21)));
+    let mut h = app(&fx, fake());
+    h.set_size(egui::vec2(1100.0, 1100.0));
+    show_note(&mut h, &p, true);
+    wait(&mut h, "eight pages", |h| helpers(h).len() == 8);
+    let offered = |h: &H| h.query_all_by_label("Open in system browser").count();
+    wait(&mut h, "the ninth says why", |h| offered(h) == 1);
+    assert_eq!(
+        repaints(&mut h, Duration::from_millis(300)),
+        0,
+        "still at the limit"
+    );
+    assert_eq!(st(&mut h).web.embed_pages(), 8);
+    shot(&mut h, "web_embed_eight");
+    st(&mut h)
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .preview_scroll
+        .force = Some(1e6);
+    let (a, b) = ("https://paint.example/20/", "https://paint.example/21/");
+    settle(&mut h);
+    let (a, b) = (embed(&mut h, &p, a), embed(&mut h, &p, b));
+    wait(&mut h, "pages in view replace old ones", |h| {
+        embed_painted(h, a) && embed_painted(h, b) && helpers(h).len() == 8
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn an_embedded_page_ends_with_its_text_tab_switch_and_app() {
+    let fx = Fx::new();
+    let url = "https://paint.example/a";
+    let p = note_with(&fx, &(iframe(url) + "tail\n"));
+    let mut h = app(&fx, fake());
+    let running = |h: &mut H| {
+        let id = embed(h, &p, url);
+        wait(h, "running", |h| {
+            embed_painted(h, id) && helpers(h).len() == 1
+        });
+    };
+    let ended = |h: &mut H, what: &str| wait(h, what, |h| helpers(h).is_empty());
+    show_note(&mut h, &p, true);
+    running(&mut h);
+    let edit = |h: &mut H, f: &dyn Fn(&str) -> String| {
+        let d = st(h).docs.get_mut(&p).expect("doc");
+        let (new, len) = (f(&d.text), d.text.len());
+        d.apply_edit(0..len, &new);
+    };
+    let before = helpers(&mut h);
+    edit(&mut h, &|t| format!("{t}more\n"));
+    settle(&mut h);
+    assert_eq!(helpers(&mut h), before, "an edit elsewhere keeps the page");
+    edit(&mut h, &|_| "gone\n".into());
+    ended(&mut h, "the text went");
+    edit(&mut h, &|_| iframe(url));
+    running(&mut h);
+    st(&mut h).config.module_webview = false;
+    ended(&mut h, "browser tabs off");
+    assert!(has(&h, "Open in browser"));
+    st(&mut h).config.module_webview = true;
+    running(&mut h);
+    st(&mut h).commands.push(Command::CloseActiveTab);
+    settle(&mut h);
+    st(&mut h).dialogs.current = None;
+    let i = st(&mut h).tabs.tabs.iter().position(|t| t.path == p);
+    if let Some(i) = i {
+        st(&mut h).tabs.close(i);
+    }
+    ended(&mut h, "the tab closed");
+    show_note(&mut h, &p, true);
+    running(&mut h);
+    let last = helpers(&mut h);
+    drop(h);
+    let t = Instant::now();
+    while last.iter().any(|p| p.exists()) {
+        assert!(t.elapsed() < Duration::from_secs(10), "outlived the app");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn a_crashed_or_missing_embed_helper_offers_retry() {
+    let fx = Fx::new();
+    let (crash, abort) = ("https://crash.example/a", "https://abort.example/a");
+    let p = note_with(&fx, &(iframe(crash) + &iframe(abort)));
+    let mut h = app(&fx, PathBuf::from("/nonexistent/iron-sheets-webview"));
+    show_note(&mut h, &p, true);
+    let (c, a) = (embed(&mut h, &p, crash), embed(&mut h, &p, abort));
+    let phase = |h: &mut H, id| st(h).web.page(id).map(|p| p.phase.clone());
+    wait(&mut h, "missing", |h| {
+        matches!(phase(h, c), Some(Phase::Missing(_)))
+    });
+    let retries = |h: &H| h.query_all_by_label("Retry").count();
+    wait(&mut h, "both say so", |h| retries(h) == 2);
+    assert!(!wants_immediate_repaint(&h), "no restart by itself");
+    shot(&mut h, "web_embed_missing");
+    st(&mut h).config.web_links_in_tab = true;
+    let outside = h.get_all_by_label("Open in system browser").next();
+    outside.expect("button").click();
+    settle(&mut h);
+    let mut tabs = st(&mut h).tabs.tabs.iter();
+    assert!(tabs.all(|t| t.web.is_none()), "not a browser tab");
+    st(&mut h).web.helper = None;
+    h.get_all_by_label("Retry").next().expect("Retry").click();
+    wait(&mut h, "crashed", |h| {
+        matches!(phase(h, c), Some(Phase::Stopped(_)))
+    });
+    h.get_all_by_label("Retry").last().expect("Retry").click();
+    wait(&mut h, "aborted", |h| {
+        matches!(phase(h, a), Some(Phase::Stopped(_)))
+    });
+    assert_eq!(repaints(&mut h, Duration::from_millis(300)), 0);
+    assert!(helpers(&mut h).is_empty(), "no window of its own");
+    shot(&mut h, "web_embed_crashed");
+}
+
+#[cfg(target_os = "linux")]
 fn live(url: &str) {
     let fx = Fx::new();
     let mut h = app_env(&fx);
@@ -919,6 +1317,36 @@ fn main() {
         (
             "an_aborted_helper_retries_in_a_window",
             an_aborted_helper_retries_in_a_window,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "an_embedded_page_starts_only_when_allowed",
+            an_embedded_page_starts_only_when_allowed,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "an_embedded_page_is_drawn_in_its_box_and_gets_its_input",
+            an_embedded_page_is_drawn_in_its_box_and_gets_its_input,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "a_hidden_embedded_page_costs_no_repaint",
+            a_hidden_embedded_page_costs_no_repaint,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "at_most_eight_embedded_pages_run",
+            at_most_eight_embedded_pages_run,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "an_embedded_page_ends_with_its_text_tab_switch_and_app",
+            an_embedded_page_ends_with_its_text_tab_switch_and_app,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "a_crashed_or_missing_embed_helper_offers_retry",
+            a_crashed_or_missing_embed_helper_offers_retry,
         ),
     ];
     for (name, f) in tests

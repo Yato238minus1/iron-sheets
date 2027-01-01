@@ -682,10 +682,12 @@ pub(super) fn open_url(state: &mut CoreMut<'_>, url: &str) {
     }
 }
 
+const INLINE_PAGES: bool = cfg!(any(windows, target_os = "linux"));
+
 fn open_remote(url: &str, from: &Path, in_app: bool) -> Command {
     #[cfg(feature = "webview")]
     if in_app {
-        return if cfg!(windows) {
+        return if INLINE_PAGES {
             Command::ShowRemote {
                 url: url.to_string(),
                 from: from.to_path_buf(),
@@ -760,7 +762,7 @@ pub(super) fn load_remote(state: &mut CoreMut<'_>, url: &str, from: &Path) {
         state.commands.push(open);
         return;
     }
-    if in_app && cfg!(windows) {
+    if in_app && INLINE_PAGES {
         let labels = [
             tr("Load"),
             tr("Trust this folder and load"),
