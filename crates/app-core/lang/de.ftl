@@ -846,6 +846,11 @@ could-not-update-links-in-n =
        *[other] Links in { $n } Notizen konnten nicht aktualisiert werden: { $list }
     }
 don-t-update = Nicht aktualisieren
+links-in-n-online-only-notes =
+    { $n ->
+        [one] Links in { $n } nur online verfügbaren Notiz nicht geprüft
+       *[other] Links in { $n } nur online verfügbaren Notizen nicht geprüft
+    }
 links-not-checked-still-indexing = Links nicht geprüft: Indizierung läuft noch
 moved-name-to-folder = { $name } nach { $folder } verschoben
 n-links =

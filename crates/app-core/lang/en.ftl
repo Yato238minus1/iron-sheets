@@ -1711,6 +1711,11 @@ could-not-update-links-in-n =
     }
 don-t-update = Don't update
 its-paths-were-left-unchanged-a = its paths were left unchanged: a bracket, a quote, $ or ` in this note is not closed; undo, close it and move the file again
+links-in-n-online-only-notes =
+    { $n ->
+        [one] Links in { $n } online-only note not checked
+       *[other] Links in { $n } online-only notes not checked
+    }
 links-not-checked-still-indexing = Links not checked: still indexing
 moved-n-items =
     { $n ->

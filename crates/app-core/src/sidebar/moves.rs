@@ -760,6 +760,14 @@ fn show_in_tree(state: &mut CoreMut<'_>, to: &Path) {
 
 fn update_links(state: &mut CoreMut<'_>, plan: Arc<Plan>, update: bool, mut done: Report) {
     let mut closed = Vec::new();
+    if update && plan.unread > 0 {
+        done.prefix.push_str(". ");
+        done.prefix.push_str(&trn(
+            "Links in {n} online-only note not checked",
+            "Links in {n} online-only notes not checked",
+            plan.unread,
+        ));
+    }
     if update {
         for old in &plan.notes {
             match state.docs.get_mut(&plan.new_of(old)) {
@@ -1421,6 +1429,28 @@ mod tests {
         let text = &st.status.current().unwrap().text;
         assert!(text.contains("in 203 notes") && text.contains("n199.md (boom)"));
         assert!(text.ends_with("… and 3 more notes") && !text.contains("n200.md"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_rename_names_the_online_only_notes_it_could_not_check() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_t, mut st) = crate::test_support::state_with(&[("old.md", "x"), ("far.md", "")]);
+        let far = st.vault_path("far.md");
+        std::fs::remove_file(&far).unwrap();
+        let mut offline = std::fs::OpenOptions::new();
+        offline.write(true).create_new(true).attributes(0x1000);
+        std::io::Write::write_all(&mut offline.open(&far).unwrap(), b"[[old]]").unwrap();
+        st.indexer.file_changed(far);
+        assert!(st.indexer.wait_idle(Duration::from_secs(10)));
+        st.config.update_links = UpdateLinks::Always;
+        let (old, new) = (st.vault_path("old.md"), st.vault_path("new.md"));
+        mv(&mut st, old, new, None, false);
+        pump(&mut st);
+        assert_eq!(
+            st.notice.as_ref().unwrap().text,
+            "Renamed old.md to new.md. Links in 1 online-only note not checked"
+        );
     }
 
     #[test]
