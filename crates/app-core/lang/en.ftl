@@ -358,6 +358,7 @@ the-note-is-already-github-compatible = The note is already GitHub compatible
 
 ## crates/app-core/src/command/mod.rs
 
+a-link-to-another-place-cannot = a link to another place cannot change the drive
 about-iron-sheets = About iron sheets
 add-folder-by-path = Add folder by path...
 add-folder-to-workspace = Add folder to workspace...
@@ -426,6 +427,7 @@ import-settings = Import settings...
 index-busy-try-again = Index busy: try again
 insert-table = Insert table
 insert-template = Insert template...
+it-changed-while-it-was-copied = it changed while it was copied
 it-does-not-exist-any-more = it does not exist (any more)
 join-shared-note = Join shared note...
 keep-my-version = Keep my version
@@ -1755,6 +1757,7 @@ n-links =
         [one] { $n } link
        *[other] { $n } links
     }
+name-is-moved-but-the-original = { $name } is moved, but the original is still there: { $error }
 not-moved-the-workspace-changed-meanwhile = Not moved: the workspace changed meanwhile
 opened-and-edited-meanwhile-its-file = opened and edited meanwhile; its file changed on disk
 read-only = read-only

@@ -51,6 +51,10 @@ pub struct CopyJobs {
     pub(crate) failed: Option<String>,
     pub(crate) moving: usize,
     pub(crate) group: Option<crate::sidebar::moves::Running>,
+    pub(crate) crossing: Option<String>,
+    pub(crate) crossed: Option<crate::sidebar::moves::Crossed>,
+    #[cfg(test)]
+    pub(crate) other_drive: Option<PathBuf>,
     pub(crate) trash: Option<Sender<PathBuf>>,
     pub(crate) trashing: rustc_hash::FxHashSet<PathBuf>,
 }
@@ -75,6 +79,10 @@ impl Default for CopyJobs {
             failed: None,
             moving: 0,
             group: None,
+            crossing: None,
+            crossed: None,
+            #[cfg(test)]
+            other_drive: None,
             trash: None,
             trashing: Default::default(),
         }
@@ -108,6 +116,9 @@ impl CopyJobs {
             let total = self.total.load(Ordering::Relaxed).max(1);
             let pct = (self.done.load(Ordering::Relaxed).min(total) * 100 / total).to_string();
             return Some(fill(tr("Copying files… {percent}%"), &[("percent", &pct)]));
+        }
+        if self.crossing.is_some() {
+            return self.crossing.clone();
         }
         let left = |text, n: usize| Some(fill(text, &[("n", &n.to_string())]));
         if let Some(group) = &self.group {

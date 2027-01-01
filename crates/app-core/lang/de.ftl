@@ -3404,3 +3404,6 @@ show-word-excel-opendocument-csv-and = Zeigt Word-, Excel-, OpenDocument-, CSV- 
 svg-pictures = SVG-Bilder
 web-pages-in-a-tab-off = Webseiten in einem Tab. Aus: Links öffnen sich im Systembrowser
 browser-tabs-are-turned-off-settings = Browser-Tabs sind ausgeschaltet (Einstellungen > Erweiterungen)
+a-link-to-another-place-cannot = ein Link auf einen anderen Ort kann nicht auf ein anderes Laufwerk verschoben werden
+it-changed-while-it-was-copied = wurde während des Kopierens geändert
+name-is-moved-but-the-original = { $name } ist verschoben, aber das Original ist noch da: { $error }

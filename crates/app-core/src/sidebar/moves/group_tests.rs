@@ -464,3 +464,90 @@ fn a_quit_still_asks_when_another_move_waits_for_the_group() {
     wait(&mut st, idle);
     assert!(to.exists(), "the waiting move is not lost");
 }
+
+fn one(st: &AppState, from: &str, to: &str, over: Over) -> Command {
+    Command::Move {
+        from: st.vault_path(from),
+        to: st.vault_path(to),
+        links: Some(true),
+        dnd: true,
+        over,
+    }
+}
+
+fn leftovers(st: &AppState) -> usize {
+    let names = std::fs::read_dir(st.vault_path("b")).unwrap().flatten();
+    names
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .count()
+}
+
+#[test]
+fn notes_move_to_another_drive_with_their_links_and_unsaved_text_and_back() {
+    let (_t, mut st) = four();
+    st.copies.other_drive = Some(st.vault_path("b"));
+    let (y, y2) = (st.vault_path("a/y.md"), st.vault_path("b/y.md"));
+    st.docs.open(&y).unwrap();
+    st.docs.get_mut(&y).unwrap().apply_edit(0..0, "typed ");
+    st.tabs.push_tab(y.clone(), ViewMode::Source, true);
+    let c = group(&st, &NAMES);
+    run(&mut st, c);
+    assert!(st.writes_running() && st.copies.progress_text().is_some());
+    wait(&mut st, idle);
+    assert_eq!((places(&st, &NAMES).as_str(), leftovers(&st)), ("bbbb", 0));
+    assert_eq!(read(&st, "n.md"), "[[b/w]] [[b/x]] [[b/y]] [[b/z]]");
+    assert!(st.tabs.is_open(&y2) && st.docs.get(&y2).unwrap().text == "typed y");
+    let undo = st.notice.take().unwrap().action.unwrap().1;
+    run(&mut st, undo);
+    wait(&mut st, idle);
+    assert_eq!(places(&st, &NAMES), "aaaa");
+    assert_eq!(read(&st, "n.md"), "[[a/w]] [[a/x]] [[a/y]] [[a/z]]");
+    assert_eq!(st.docs.get(&y).unwrap().text, "typed y");
+
+    let c = one(&st, "a/w.md", "b/w.md", Over::No);
+    run(&mut st, c);
+    wait(&mut st, |st| idle(st) && st.vault_path("b/w.md").exists());
+    assert_eq!((places(&st, &NAMES).as_str(), leftovers(&st)), ("baaa", 0));
+    assert!(read(&st, "n.md").starts_with("[[b/w]] [[a/x]]"));
+}
+
+#[test]
+fn a_note_replaces_one_on_another_drive_and_a_folder_moves_whole() {
+    let (_t, mut st) = four();
+    st.copies.other_drive = Some(st.vault_path("b"));
+    std::fs::write(st.vault_path("b/w.md"), "there").unwrap();
+    let c = one(&st, "a/w.md", "b/w.md", Over::Replace);
+    run(&mut st, c);
+    wait(&mut st, |st| idle(st) && !st.vault_path("a/w.md").exists());
+    assert_eq!(read(&st, "b/w.md"), "w [[a/z]]");
+    let c = one(&st, "a", "b/a", Over::No);
+    run(&mut st, c);
+    wait(&mut st, |st| idle(st) && !st.vault_path("a").exists());
+    let all = ["b/a/x.md", "b/a/y.md", "b/a/z.md"].map(|p| read(&st, p));
+    assert_eq!(all, ["x", "y", "z"]);
+    assert_eq!(leftovers(&st), 0);
+}
+
+#[test]
+fn a_note_saved_while_it_is_copied_to_another_drive_stays_where_it_is() {
+    let (_t, mut st) = four();
+    st.copies.other_drive = Some(st.vault_path("b"));
+    let c = one(&st, "a/w.md", "b/w.md", Over::No);
+    run(&mut st, c);
+    while st.copies.crossing.is_none() {
+        queued(&mut st);
+        poll(&mut st);
+    }
+    let t = Instant::now();
+    while st.relink_rx.is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(20), "the copy is made");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(leftovers(&st), 1);
+    std::fs::write(st.vault_path("a/w.md"), "saved meanwhile").unwrap();
+    wait(&mut st, idle);
+    assert_eq!((places(&st, &NAMES).as_str(), leftovers(&st)), ("aaaa", 0));
+    assert_eq!(read(&st, "a/w.md"), "saved meanwhile");
+    let m = st.status.current().expect("says why");
+    assert!(m.text.contains("changed while"), "{}", m.text);
+}
