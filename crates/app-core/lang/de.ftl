@@ -817,6 +817,7 @@ cannot-open-plugins-folder-error = Plugin-Ordner kann nicht geöffnet werden: { 
 
 cannot-start-background-reader = der Lese-Thread kann nicht starten
 is-a-folder = ist ein Ordner
+the-file-could-not-be-loaded = die Datei konnte nicht geladen werden
 
 ## crates/app-core/src/sidebar/links_model.rs
 
