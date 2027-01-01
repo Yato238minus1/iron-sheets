@@ -1551,9 +1551,26 @@ preview: `Command::ShowRemote` records the allowed (note, address) pair for the 
 covers only the visible part and the page inside is shifted, so a half scrolled page is cut at the pane edge without a
 new page layout. Pages are keyed by tab, note, address and occurrence, so edits elsewhere in the note do not reload them; at most
 8 stay alive. They hide under menus and dialogs, cannot download or autoplay, and hand the mouse wheel to the note when
-they cannot scroll further. YouTube refuses players without a `Referer` (its error 153), so its players run in an iframe of a small page of the app (`embed://localhost`), which gives them an origin. A page inside an embedded note always needs the click. On Linux the page opens in a browser
-tab, without `webview` in the system browser. `.html` files open as source with a read-only preview of `html_file_to_markdown` (no scripts, styles, `<head>`),
+they cannot scroll further. YouTube refuses players without a `Referer` (its error 153), so its players run in an iframe of a small page of the app (`embed://localhost`), which gives them an origin. A page inside an embedded note always needs the click. Without `webview` the page opens in the system browser. `.html` files open as source with a read-only preview of `html_file_to_markdown` (no scripts, styles, `<head>`),
 converted on a background thread 150 ms after the last edit.
+
+On Linux with `webview` the same boxes are painted from the helper process of browser tabs, one per page, started with
+`--embed` (`webtab::Inline`, `webview::run_embeds` after each frame, `webview::MAX_EMBEDS` = 8 as a hard limit: a ninth box
+in view says so and offers the system browser). The helper's frames become a texture at the box, one texel per screen
+pixel, cut at the pane edge; pointer, keys, text, select menus and the context menu work as in a browser tab, Escape gives
+the keyboard back, and the wheel always goes to the note (Windows lets the page scroll first). With `--embed` the helper
+allows no download, no autoplay with sound and no window of its own (a page that cannot be painted ends), and reports a
+new window to the app, which opens a browser tab. YouTube players run in the same small page as on Windows, loaded with
+the base address `http://embed.localhost/`, meant to reach YouTube as the `Referer`; nothing is requested from that address. A
+page out of view gets no answer to its last frame, so it sends none and causes no repaint; its title, address and loading
+messages are dropped. The process ends with the tab, the address in the note's text, the "Browser tabs" switch, or
+the app; a crashed or missing helper shows the reason (tooltip), Retry and "Open in system browser". Before this change a
+helper outlived its closed browser tab until the app ended (its input pipe stayed open); fixed for both.
+Tests: `crates/app/tests/webview.rs` with a fake helper. With the real engine (WebKitGTK 2.54, Wayland and X11): `IRON_SHEETS_WEBVIEW_LIVE_EMBED=<address> cargo test -p iron-sheets --features webview --test webview`, with `IRON_SHEETS_WEBVIEW` naming a script that starts `iron-sheets --webview-helper`; it saves pictures and prints the state. A local page draws, takes clicks, opens a new window as a browser tab; sound and windows without a click are refused. YouTube's player loads without error 153 but stayed black on a system without GStreamer codecs; playing is not checked.
+
+Measured 2026-12-31 on WSL (Arch), test profile, fake helper, a 560 x 315 box above 200 paragraphs, CPU time of a frame
+(median of 400, range of three runs): no page 0.73-0.75 ms, still page 0.72-0.73 ms, a page that changes completely in every
+frame 1.23-1.44 ms. Repaints in 0.5 s: 0 for a page scrolled away or behind another tab, 0 in 0.3 s for a still page in view.
 
 Measured 2026-12-17, `--profile perf` (a throwaway test, shared machine): a 1 MB generated page (headings, paragraphs,
 links, lists, tables) converts in 61 ms to 659 KB of Markdown, which the preview's parse worker then parses in 49 ms

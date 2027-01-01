@@ -187,11 +187,12 @@ system's default app. Files over 8 MB show a message instead of a preview.
 ### Remote content in notes
 An `<iframe>`, `<video>`, `<audio>`, `<embed>` or `<object>` block with a web address shows as a box of its size with
 "iframe from <host>, not loaded" and a Load button ("Open in browser" without the `webview` feature); opening a note contacts no server unless its folder or workspace is trusted. Load asks first.
-On Windows (with the `webview` feature) the page then shows in its box in the preview and scrolls with the note; a link that
+With the `webview` feature (Windows and Linux) the page then shows in its box in the preview and scrolls with the note; a link that
 wants a new window opens a browser tab. In a trusted folder or workspace pages load by themselves when they come into
 view. The page keeps running while you scroll past it; the eight pages seen last stay loaded. In a second window or a
-hover preview the box offers "Open in system browser" instead. On Linux, Load opens a browser tab, without the
-`webview` feature your browser. To skip the question: "Trust this folder and load" ("... and open" on Linux) in that question, the folder menu "Trust remote content in this folder" (and "Stop trusting remote
+hover preview the box offers "Open in system browser" instead. On Linux the mouse wheel over a page always scrolls the
+note, Escape gives the keyboard back to the app, and when eight pages are in view a ninth offers "Open in system browser".
+Without the `webview` feature the button opens your browser. To skip the question: "Trust this folder and load" ("... and open" without `webview`) in that question, the folder menu "Trust remote content in this folder" (and "Stop trusting remote
 content"), Settings > Preview "Trusted folders", or "Trust remote content" (set it under This workspace to trust one
 workspace; "Trust this workspace and load" in the question does the same).
 

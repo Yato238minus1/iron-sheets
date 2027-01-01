@@ -114,6 +114,9 @@ pub enum FromHelper {
     Windowed {
         reason: String,
     },
+    Popup {
+        url: String,
+    },
 }
 
 pub fn encode<T: Serialize>(m: &T) -> String {
@@ -211,6 +214,9 @@ mod tests {
             },
             FromHelper::Windowed {
                 reason: "no surface".into(),
+            },
+            FromHelper::Popup {
+                url: "https://a.b/".into(),
             },
             FromHelper::Cursor {
                 cursor: "pointer".into(),

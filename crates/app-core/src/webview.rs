@@ -14,6 +14,27 @@ use std::time::{Duration, Instant};
 
 pub const RECENT_MAX: usize = 10;
 
+pub const MAX_EMBEDS: usize = 8;
+
+pub const EMBED_ARG: &str = "--embed";
+
+const EMBED_ID: u64 = 1 << 63;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbedKey {
+    pub tab: u64,
+    pub note: PathBuf,
+    pub url: String,
+    pub nth: usize,
+}
+
+struct Embed {
+    key: EmbedKey,
+    id: u64,
+    seen: u64,
+    text: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebOp {
     Open(String),
@@ -66,6 +87,7 @@ enum Ev {
     Failed(String),
     Msg(FromHelper),
     Frame(Frame),
+    BadFrame,
     Exited(Option<i32>),
 }
 
@@ -77,6 +99,9 @@ pub struct Browser {
     pages: Vec<(u64, Page)>,
     draining: Vec<(usize, Receiver<Ev>)>,
     runtime_gen: u64,
+    embeds: Vec<Embed>,
+    last_embed: u64,
+    frame: u64,
 }
 
 impl Browser {
@@ -89,6 +114,9 @@ impl Browser {
             pages: Vec::new(),
             draining: Vec::new(),
             runtime_gen: 0,
+            embeds: Vec::new(),
+            last_embed: 0,
+            frame: 0,
         }
     }
 
@@ -127,6 +155,35 @@ impl Browser {
         Some(f)
     }
 
+    pub fn embed(&mut self, key: EmbedKey) -> u64 {
+        let seen = self.frame;
+        if let Some(e) = self.embeds.iter_mut().find(|e| e.key == key) {
+            e.seen = seen;
+            return e.id;
+        }
+        self.last_embed += 1;
+        let id = EMBED_ID | self.last_embed;
+        self.embeds.push(Embed {
+            key,
+            id,
+            seen,
+            text: None,
+        });
+        id
+    }
+
+    pub fn embed_pages(&self) -> usize {
+        let embedded = |(id, _): &&(u64, Page)| id & EMBED_ID != 0;
+        self.pages.iter().filter(embedded).count()
+    }
+
+    pub fn end(&mut self, page: u64) {
+        if let Some(i) = self.pages.iter().position(|(id, _)| *id == page) {
+            let (_, p) = self.pages.swap_remove(i);
+            self.drain(p);
+        }
+    }
+
     fn open(&mut self, tab: u64, url: &str, waker: &Arc<dyn Waker>) {
         if cfg!(windows) {
             return;
@@ -137,10 +194,7 @@ impl Browser {
         match self.page_mut(tab) {
             Some(p) if matches!(p.phase, Phase::Starting | Phase::Ready) => send(p, msg),
             _ => {
-                if let Some(i) = self.pages.iter().position(|(id, _)| *id == tab) {
-                    let (_, old) = self.pages.swap_remove(i);
-                    self.drain(old);
-                }
+                self.end(tab);
                 let taken = |n: usize| {
                     self.pages.iter().any(|(_, p)| p.alive && p.slot == n)
                         || self.draining.iter().any(|(s, _)| *s == n)
@@ -151,7 +205,7 @@ impl Browser {
                     &self.data_dir.join(slot.to_string()),
                     slot,
                     msg,
-                    false,
+                    (tab & EMBED_ID != 0).then_some(EMBED_ARG),
                     waker.clone(),
                 );
                 self.pages.push((tab, p));
@@ -182,6 +236,76 @@ impl Browser {
 
 pub const HELPER_ARG: &str = "--webview-helper";
 
+const WINDOWED_ARG: &str = "--windowed";
+
+pub fn run_embeds<U>(st: &mut AppState<U>) {
+    let b = &mut st.web;
+    if b.embeds.is_empty() {
+        return;
+    }
+    let frame = b.frame;
+    b.frame += 1;
+    let mut gone = Vec::new();
+    b.embeds.retain_mut(|e| {
+        let mut wanted = || {
+            let t = st.tabs.tabs.iter().find(|t| t.id == e.key.tab)?;
+            let note = st.docs.get(&t.path).filter(|_| t.path == e.key.note);
+            if let Some(d) = note.filter(|d| e.text != Some(d.version)) {
+                e.text = Some(d.version);
+                let url = &e.key.url;
+                let address = url.split(['?', '&', '#']).next().unwrap_or(url);
+                return Some(d.text.contains(address));
+            }
+            Some(true)
+        };
+        let keep = wanted() == Some(true)
+            && (e.seen == frame || b.pages.iter().any(|(id, _)| *id == e.id));
+        if !keep {
+            gone.push(e.id);
+        }
+        keep
+    });
+    for id in gone {
+        b.end(id);
+    }
+    let waiting: Vec<(u64, String)> = (b.embeds.iter())
+        .filter(|e| b.page(e.id).is_none())
+        .map(|e| (e.id, e.key.url.clone()))
+        .collect();
+    for (id, url) in waiting {
+        if b.embed_pages() >= MAX_EMBEDS {
+            let hidden = (0..b.embeds.len()).filter(|&i| b.embeds[i].seen != frame);
+            let Some(i) = hidden.min_by_key(|&i| b.embeds[i].seen) else {
+                break;
+            };
+            let old = b.embeds.remove(i);
+            b.end(old.id);
+        }
+        b.open(id, &url, &st.waker);
+        st.waker.wake();
+    }
+}
+
+pub fn wants_origin(url: &str) -> bool {
+    let host = iron_sheets_md::url_host(url).to_ascii_lowercase();
+    ["youtube.com", "youtube-nocookie.com"].iter().any(|d| {
+        host.strip_suffix(d)
+            .is_some_and(|h| h.is_empty() || h.ends_with('.'))
+    })
+}
+
+pub fn framed(url: &str) -> String {
+    let src = url
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;");
+    format!(
+        "<!doctype html><style>html,body,iframe{{margin:0;border:0;width:100%;height:100%;display:block;overflow:hidden}}</style>\
+         <script>addEventListener('message',e=>{{if(typeof e.data==='number')window.ipc.postMessage(String(e.data))}})</script>\
+         <iframe allow=\"fullscreen; encrypted-media; picture-in-picture\" allowfullscreen src=\"{src}\"></iframe>"
+    )
+}
+
 pub fn default_helper() -> (PathBuf, Option<&'static str>) {
     if let Some(p) = std::env::var_os("IRON_SHEETS_WEBVIEW").filter(|p| !p.is_empty()) {
         return (p.into(), None);
@@ -200,10 +324,11 @@ fn start(
     data_dir: &Path,
     slot: usize,
     first: ToHelper,
-    windowed: bool,
+    arg: Option<&'static str>,
     waker: Arc<dyn Waker>,
 ) -> Page {
     let (tx, rx) = unbounded();
+    let (windowed, embed) = (arg == Some(WINDOWED_ARG), arg == Some(EMBED_ARG));
     let page = |phase, alive| Page {
         phase,
         loading: false,
@@ -234,7 +359,7 @@ fn start(
         let (path, mode) = helper.map_or_else(default_helper, |p| (p, None));
         let mut cmd = std::process::Command::new(&path);
         cmd.args(mode)
-            .args(windowed.then_some("--windowed"))
+            .args(arg)
             .arg("--data-dir")
             .arg(&data_dir)
             .stdin(Stdio::piped())
@@ -269,7 +394,6 @@ fn start(
                 )));
             }
         };
-        let mut ack = None;
         if let Some(mut w) = child.stdin.take() {
             let (ltx, lrx) = unbounded::<String>();
             let writer = std::thread::Builder::new()
@@ -282,7 +406,6 @@ fn start(
                     }
                 });
             if writer.is_ok() {
-                ack = Some(ltx.clone());
                 send(Ev::Started(ltx));
             }
         }
@@ -301,12 +424,13 @@ fn start(
                             shm = Some(PathBuf::from(path));
                             send(Ev::Frame(f));
                         }
-                        None => {
-                            if let Some(a) = &ack {
-                                let _ = a.send(protocol::encode(&ToHelper::Repaint));
-                            }
-                        }
+                        None => send(Ev::BadFrame),
                     },
+                    Some(
+                        FromHelper::Title { .. }
+                        | FromHelper::Url { .. }
+                        | FromHelper::Loading { .. },
+                    ) if embed => {}
                     Some(m) => send(Ev::Msg(m)),
                     None => {}
                 }
@@ -437,10 +561,14 @@ pub fn poll<U>(st: &mut AppState<U>) {
     let tabs = &mut st.tabs;
     let gone = b.runtime_gen != st.runtime_gen || !st.config.module_webview;
     b.runtime_gen = st.runtime_gen;
+    if gone {
+        b.embeds.clear();
+    }
     for (_, p) in b
         .pages
         .extract_if(.., |(id, _)| {
-            gone || !tabs.tabs.iter().any(|t| t.id == *id && t.web.is_some())
+            gone || (*id & EMBED_ID == 0
+                && !tabs.tabs.iter().any(|t| t.id == *id && t.web.is_some()))
         })
         .collect::<Vec<_>>()
     {
@@ -449,6 +577,7 @@ pub fn poll<U>(st: &mut AppState<U>) {
     b.prune_draining();
     let timeout = b.start_timeout;
     for (id, p) in &mut b.pages {
+        let embed = *id & EMBED_ID != 0;
         if p.phase == Phase::Starting && p.started.elapsed() >= timeout {
             p.phase = Phase::Missing(fill(
                 tr("The browser helper did not open its window in {seconds} s"),
@@ -503,6 +632,7 @@ pub fn poll<U>(st: &mut AppState<U>) {
                     p.framed = true;
                     p.frame = Some(f);
                 }
+                Ev::BadFrame => send(p, ToHelper::Repaint),
                 Ev::Msg(FromHelper::Frame { .. }) => {}
                 Ev::Msg(FromHelper::Cursor { cursor, link }) => {
                     (p.cursor, p.link) = (cursor, link.filter(|l| protocol::is_offered_link(l)));
@@ -510,9 +640,19 @@ pub fn poll<U>(st: &mut AppState<U>) {
                 Ev::Msg(FromHelper::Menu { items, rect }) => p.menu = Some((items, rect)),
                 Ev::Msg(FromHelper::MenuClosed) => p.menu = None,
                 Ev::Msg(FromHelper::Copied { text }) => p.copied = Some(text),
+                Ev::Msg(FromHelper::Windowed { reason }) if embed => {
+                    p.phase = Phase::Missing(reason);
+                    p.stdin = None;
+                }
                 Ev::Msg(FromHelper::Windowed { reason }) => p.windowed = Some(reason),
+                Ev::Msg(FromHelper::Popup { url }) => {
+                    if protocol::is_web_url(&url) {
+                        st.commands.push(Command::OpenWeb { url, new_tab: true });
+                    }
+                }
                 Ev::Exited(None)
-                    if !p.framed
+                    if !embed
+                        && !p.framed
                         && matches!(p.phase, Phase::Starting | Phase::Ready)
                         && p.windowed.is_none()
                         && b.helper.is_none() =>
@@ -524,7 +664,7 @@ pub fn poll<U>(st: &mut AppState<U>) {
                         &dir,
                         p.slot,
                         ToHelper::Open { url },
-                        true,
+                        Some(WINDOWED_ARG),
                         st.waker.clone(),
                     );
                 }
@@ -897,6 +1037,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_youtube_gets_an_origin() {
+        assert!(wants_origin("https://www.youtube.com/embed/x"));
+        assert!(wants_origin("https://youtube-nocookie.com/embed/x"));
+        assert!(!wants_origin("https://notyoutube.com/embed/x"));
+        assert!(!wants_origin("https://example.org/?youtube.com"));
+    }
+
+    #[test]
+    fn an_address_cannot_leave_its_attribute() {
+        let page = framed("https://youtube.com/embed/x?a=1&b=\"><script>1</script>");
+        assert!(page.contains("a=1&amp;b=&quot;>&lt;script>1&lt;/script>\"></iframe>"));
+    }
+
     struct NoWake;
     impl Waker for NoWake {
         fn wake(&self) {}
@@ -993,7 +1147,7 @@ mod tests {
             Path::new(""),
             0,
             ToHelper::Reload,
-            false,
+            None,
             Arc::new(NoWake),
         );
         assert_eq!(p.phase, Phase::Starting);
@@ -1015,7 +1169,7 @@ mod tests {
             Path::new(""),
             0,
             ToHelper::Reload,
-            false,
+            None,
             Arc::new(NoWake),
         );
         wait_for(&mut p, |p| p.phase != Phase::Starting);
@@ -1029,7 +1183,7 @@ mod tests {
             Path::new(""),
             0,
             ToHelper::Reload,
-            false,
+            None,
             Arc::new(NoWake),
         );
         p.phase = Phase::Ready;
