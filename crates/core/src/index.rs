@@ -1648,13 +1648,21 @@ fn walk(
     items
 }
 
+#[cfg(test)]
+const PANIC_MARK: &str = "%%scanner panics here%%";
+
 fn scan_text(kind: FileKind, path: &Path, text: &str) -> NoteScan {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    match kind {
-        FileKind::Typst => scan_typst(text),
-        FileKind::Excalidraw if !FileKind::is_excalidraw_md(path) => NoteScan::default(),
-        _ => scan_markdown(text),
-    }
+    std::panic::catch_unwind(|| {
+        #[cfg(test)]
+        assert!(!text.contains(PANIC_MARK));
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        match kind {
+            FileKind::Typst => scan_typst(text),
+            FileKind::Excalidraw if !FileKind::is_excalidraw_md(path) => NoteScan::default(),
+            _ => scan_markdown(text),
+        }
+    })
+    .unwrap_or_default()
 }
 
 fn data_from_meta(m: &NoteMeta) -> NoteData {
@@ -4180,6 +4188,29 @@ mod tests {
         assert_eq!(cached.len(), 4);
         assert!(!cached.contains_key(&root.join("n3.md")));
         assert!(cached.contains_key(&root.join("n4.md")));
+    }
+
+    #[test]
+    fn a_note_that_breaks_the_scanner_leaves_the_others_indexed() {
+        let t = tempfile::tempdir().unwrap();
+        let bad = t.path().join("bad.md");
+        let good = t.path().join("good.md");
+        std::fs::write(&bad, format!("# Bad\n{PANIC_MARK}\n")).unwrap();
+        std::fs::write(&good, "# Good\n").unwrap();
+        let ix = Indexer::spawn(vec![t.path().to_path_buf()], None, noop());
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        ix.update_from_text(&bad, format!("# Worse\n{PANIC_MARK}\n"));
+        ix.update_from_text(&good, "# Better\n");
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        let index = ix.index();
+        let g = index.read();
+        let title = |p: &Path| {
+            g.by_path(p)
+                .and_then(|id| g.get(id))
+                .map(|m| m.title.clone())
+        };
+        assert_eq!(title(&bad), Some(None));
+        assert_eq!(title(&good), Some(Some("Better".into())));
     }
 
     #[test]
