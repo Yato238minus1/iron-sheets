@@ -182,3 +182,39 @@ fn a_hidden_search_does_not_run() {
         l.contains(&"  needle later".into())
     });
 }
+
+#[test]
+fn enter_held_on_a_result_does_not_type_into_the_opened_note() {
+    let (fx, mut h) = started(3);
+    let enter = |pressed| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.key_press(egui::Key::ArrowDown);
+    settle(&mut h);
+    h.event(enter(true));
+    settle(&mut h);
+    for _ in 0..5 {
+        h.event(enter(true));
+        h.step();
+    }
+    let path = st(&mut h).active_path().expect("a note is open");
+    assert!(path.starts_with(fx.notes()));
+    let text = |h: &mut H| st(h).docs.get(&path).expect("loaded").text.clone();
+    let before = std::fs::read_to_string(&path).expect("read");
+    assert_eq!(text(&mut h), before);
+    h.event(enter(false));
+    h.step();
+    for _ in 0..3 {
+        h.event(enter(true));
+        h.step();
+    }
+    assert_eq!(
+        text(&mut h).len(),
+        before.len() + 3,
+        "a new press types, and repeats"
+    );
+}
