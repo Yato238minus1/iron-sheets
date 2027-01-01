@@ -72,6 +72,7 @@ enum Ev {
 pub struct Browser {
     pub helper: Option<PathBuf>,
     pub start_timeout: Duration,
+    pub shown: Arc<rustc_hash::FxHashSet<(PathBuf, String)>>,
     data_dir: PathBuf,
     pages: Vec<(u64, Page)>,
     draining: Vec<(usize, Receiver<Ev>)>,
@@ -83,6 +84,7 @@ impl Browser {
         Browser {
             helper: None,
             start_timeout: Duration::from_secs(10),
+            shown: Default::default(),
             data_dir,
             pages: Vec::new(),
             draining: Vec::new(),
@@ -543,6 +545,9 @@ pub(crate) fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> 
             open_tab(st, &u, false);
         }
         Command::OpenWeb { url, new_tab } => open_tab(st, &url, new_tab),
+        Command::ShowRemote { url, from } => {
+            Arc::make_mut(&mut st.web.shown).insert((from, url));
+        }
         Command::Web {
             tab,
             op: WebOp::Open(url),

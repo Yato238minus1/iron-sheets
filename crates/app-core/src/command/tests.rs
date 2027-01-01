@@ -3989,6 +3989,8 @@ fn remote_content_asks_outside_trusted_folders_and_opens_at_once_inside() {
         Command::OpenUrl(u) => u == url,
         #[cfg(feature = "webview")]
         Command::OpenWeb { url: u, new_tab } => u == url && *new_tab,
+        #[cfg(feature = "webview")]
+        Command::ShowRemote { url: u, from } => u == url && *from == note,
         _ => false,
     };
     let load = |state: &mut crate::state::AppState| {
@@ -4219,7 +4221,9 @@ fn trusting_the_workspace_is_a_workspace_setting() {
     let Some(Dialog::Confirm { ok_label, alt, .. }) = state.dialogs.current.take() else {
         panic!("asks first");
     };
-    let want = if cfg!(feature = "webview") {
+    let want = if cfg!(all(feature = "webview", windows)) {
+        "Load"
+    } else if cfg!(feature = "webview") {
         "Open"
     } else {
         "Open in browser"

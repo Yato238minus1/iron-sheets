@@ -186,11 +186,14 @@ system's default app. Files over 8 MB show a message instead of a preview.
 
 ### Remote content in notes
 An `<iframe>`, `<video>`, `<audio>`, `<embed>` or `<object>` block with a web address shows as a box of its size with
-"iframe from <host>, not loaded" and a Load button ("Open in browser" without the `webview` feature); opening a note never contacts a server. Load asks first, then
-opens the page in a browser tab (with the `webview` feature) or your browser. To skip the question: "Trust this folder
-and open" in that question, the folder menu "Trust remote content in this folder" (and "Stop trusting remote
+"iframe from <host>, not loaded" and a Load button ("Open in browser" without the `webview` feature); opening a note contacts no server unless its folder or workspace is trusted. Load asks first.
+On Windows (with the `webview` feature) the page then shows in its box in the preview and scrolls with the note; a link that
+wants a new window opens a browser tab. In a trusted folder or workspace pages load by themselves when they come into
+view. The page keeps running while you scroll past it; the eight pages seen last stay loaded. In a second window or a
+hover preview the box offers "Open in system browser" instead. On Linux, Load opens a browser tab, without the
+`webview` feature your browser. To skip the question: "Trust this folder and load" ("... and open" on Linux) in that question, the folder menu "Trust remote content in this folder" (and "Stop trusting remote
 content"), Settings > Preview "Trusted folders", or "Trust remote content" (set it under This workspace to trust one
-workspace; "Trust this workspace and open" in the question does the same).
+workspace; "Trust this workspace and load" in the question does the same).
 
 Images from the internet (`![](https://...)`, also as reference, inside a link or as `<img>`) show as a box with Load,
 or as "name (load from host)" inside text and tables, in the preview and in Live. Load asks with the same choices; in a

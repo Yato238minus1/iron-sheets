@@ -1545,8 +1545,14 @@ Typst main file (B11): opening a `.typ` file that a workspace `.typ` file includ
 
 `<iframe>`, `<video>`, `<audio>`, `<embed>`, `<object>` HTML blocks with an http(s) source are a placeholder in their
 final size with a Load button; nothing is fetched when a note opens (`remote_html::remote_embeds_show_a_placeholder_and_load_nothing_until_clicked`).
-Without `webview` the button says "Open in browser". It asks first outside trusted folders or workspaces and opens the page in a browser tab (`webview`) or the system
-browser. `.html` files open as source with a read-only preview of `html_file_to_markdown` (no scripts, styles, `<head>`),
+Without `webview` the button says "Open in browser". It asks first outside trusted folders or workspaces. With `webview` on Windows the page then shows in its box in the
+preview: `Command::ShowRemote` records the allowed (note, address) pair for the session, the preview hands each visible box to
+`webtab_win` (`Inline::show`), and after the frame one WebView2 child window per box is moved there. The child window
+covers only the visible part and the page inside is shifted, so a half scrolled page is cut at the pane edge without a
+new page layout. Pages are keyed by tab, note, address and occurrence, so edits elsewhere in the note do not reload them; at most
+8 stay alive. They hide under menus and dialogs, cannot download or autoplay, and hand the mouse wheel to the note when
+they cannot scroll further. YouTube refuses players without a `Referer` (its error 153), so its players run in an iframe of a small page of the app (`embed://localhost`), which gives them an origin. A page inside an embedded note always needs the click. On Linux the page opens in a browser
+tab, without `webview` in the system browser. `.html` files open as source with a read-only preview of `html_file_to_markdown` (no scripts, styles, `<head>`),
 converted on a background thread 150 ms after the last edit.
 
 Measured 2026-12-17, `--profile perf` (a throwaway test, shared machine): a 1 MB generated page (headings, paragraphs,

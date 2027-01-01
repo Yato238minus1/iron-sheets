@@ -962,6 +962,8 @@ struct LayCtx<'a> {
     vlinks: Option<&'a iron_sheets_app_core::vlinks::Dict>,
     #[cfg(feature = "plugins")]
     plugins: Option<&'a iron_sheets_app_core::plugins::PluginHost>,
+    #[cfg(all(feature = "webview", windows))]
+    inline: Option<crate::webtab_win::Inline>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1122,6 +1124,8 @@ struct Pc<'a> {
     sticky: Option<Rect>,
     stuck: Option<(usize, Rect)>,
     clicked: (bool, bool),
+    #[cfg(all(feature = "webview", windows))]
+    inline: Option<&'a crate::webtab_win::Inline>,
     #[cfg(feature = "plugins")]
     under: Option<(Arc<plugin_decos::Decorated>, egui::Vec2)>,
 }
@@ -2380,6 +2384,20 @@ fn paint_block(
                 egui::StrokeKind::Inside,
             );
             plugin_under(ui, pc, pos2(bx, by));
+            if let Some(g) = &r.after {
+                ui.painter()
+                    .galley(pos2(bx, rect.bottom() + 8.0), g.clone(), st.text);
+            }
+            #[cfg(all(feature = "webview", windows))]
+            if let Some(w) = pc.inline
+                && w.allows(pc.note(), &r.url, pc.embed.is_some())
+            {
+                if w.show(ui, rect, pc.note(), &r.url) {
+                    pc.cmds.push(Command::OpenUrl(r.url.clone()));
+                }
+                pc.hits.push((rect, "remote-page".into()));
+                return;
+            }
             let g = r.label.size();
             let top = rect.center().y - (g.y + 32.0) / 2.0;
             ui.painter().galley(
@@ -2387,24 +2405,31 @@ fn paint_block(
                 r.label.clone(),
                 st.text,
             );
-            let (label, width) = match cfg!(feature = "webview") {
-                true => (tr("Load"), 80.0),
-                false => (tr("Open in browser"), 160.0),
+            #[cfg(all(feature = "webview", windows))]
+            let outside = pc.inline.is_none();
+            #[cfg(not(all(feature = "webview", windows)))]
+            let outside = false;
+            let (label, width) = if outside {
+                (tr("Open in system browser"), 200.0)
+            } else if cfg!(feature = "webview") {
+                (tr("Load"), 80.0)
+            } else {
+                (tr("Open in browser"), 160.0)
             };
             let br =
                 Rect::from_center_size(pos2(rect.center().x, top + g.y + 18.0), vec2(width, 24.0));
             let load = ui.put(br, egui::Button::new(label)).on_hover_text(&r.url);
             if load.clicked() {
-                pc.cmds.push(Command::LoadRemote {
-                    url: r.url.clone(),
-                    from: pc.note().to_path_buf(),
+                pc.cmds.push(if outside {
+                    Command::OpenUrl(r.url.clone())
+                } else {
+                    Command::LoadRemote {
+                        url: r.url.clone(),
+                        from: pc.note().to_path_buf(),
+                    }
                 });
             }
             pc.hits.push((rect, "remote".into()));
-            if let Some(g) = &r.after {
-                ui.painter()
-                    .galley(pos2(bx, rect.bottom() + 8.0), g.clone(), st.text);
-            }
         }
         Body::RemoteImage {
             url,
@@ -3953,6 +3978,10 @@ impl MarkdownPreview {
         let state_math = math;
         let remote = remote_files(state);
         let style = &state.ui.theme.preview;
+        #[cfg(all(feature = "webview", windows))]
+        let inline = own
+            .then(|| crate::webtab_win::Inline::new(ui, state, &path, tab_id))
+            .flatten();
         #[cfg(feature = "pdf-view")]
         let pdf = &mut state.ui.pdf_preview;
         let perf = &mut state.perf;
@@ -3965,6 +3994,8 @@ impl MarkdownPreview {
             &crate::services::NoMath
         };
         let lc = LayCtx {
+            #[cfg(all(feature = "webview", windows))]
+            inline,
             ctx: &ctx,
             style,
             math,
@@ -4600,6 +4631,8 @@ impl MarkdownPreview {
                 sticky: None,
                 stuck: None,
                 clicked: (bg.clicked(), bg.clicked_by(egui::PointerButton::Middle)),
+                #[cfg(all(feature = "webview", windows))]
+                inline: lc.inline.as_ref(),
                 #[cfg(feature = "plugins")]
                 under: None,
             };

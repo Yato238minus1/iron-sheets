@@ -122,6 +122,11 @@ pub enum Command {
         url: String,
         new_tab: bool,
     },
+    #[cfg(feature = "webview")]
+    ShowRemote {
+        url: String,
+        from: PathBuf,
+    },
     #[cfg(feature = "terminal")]
     NewTerminal,
     #[cfg(feature = "terminal")]
@@ -2120,7 +2125,7 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         } => create_linked_note(state, &note, from.as_deref(), new_tab),
         OpenUrl(url) => nav::open_url(state, &url),
         #[cfg(feature = "webview")]
-        OpenWeb { .. } | Web { .. } => {}
+        OpenWeb { .. } | ShowRemote { .. } | Web { .. } => {}
         #[cfg(feature = "terminal")]
         NewTerminal | CloseTerminal(_) => {}
         CopyAppLink { .. } | AppLinks(_) | Restart => {}

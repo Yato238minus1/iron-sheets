@@ -32,7 +32,7 @@ fn opens_remote(c: &Command) -> bool {
     match c {
         Command::OpenUrl(_) | Command::LoadRemote { .. } => true,
         #[cfg(feature = "webview")]
-        Command::OpenWeb { .. } => true,
+        Command::OpenWeb { .. } | Command::ShowRemote { .. } => true,
         _ => false,
     }
 }
@@ -104,6 +104,54 @@ fn remote_embeds_show_a_placeholder_and_load_nothing_until_clicked() {
     );
 }
 
+#[cfg(all(feature = "webview", windows))]
+fn painted(h: &mut H, kind: &str) -> usize {
+    let hits = &h.state_mut().app().state.ui.md_preview.hits;
+    hits.iter().filter(|(_, k)| k == kind).count()
+}
+
+#[cfg(all(feature = "webview", windows))]
+#[test]
+fn an_allowed_page_shows_in_its_place_in_the_note() {
+    let fx = Fx::new();
+    let p = note(&fx);
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    open(&mut h, &p, ViewMode::Preview);
+    wait(&mut h, "placeholder", |h| h.query_by_label(LOAD).is_some());
+    h.get_by_label(LOAD).click();
+    wait(&mut h, "question", |h| {
+        h.state_mut().app().state.dialogs.current.is_some()
+    });
+    settle(&mut h);
+    let tabs = h.state_mut().app().state.tabs.tabs.len();
+    assert_eq!(painted(&mut h, "remote-page"), 0, "not before the answer");
+    h.get_all_by_label("Load").last().unwrap().click();
+    wait(&mut h, "page in the note", |h| {
+        painted(h, "remote-page") == 1
+    });
+    assert_eq!(painted(&mut h, "remote"), 0);
+    let st = &h.state_mut().app().state;
+    assert_eq!(st.tabs.tabs.len(), tabs, "no new tab");
+    assert!(st.tabs.tabs.iter().all(|t| t.web.is_none()));
+    shot(&mut h, "remote-embed-inline");
+}
+
+#[cfg(all(feature = "webview", windows))]
+#[test]
+fn a_trusted_folder_shows_its_pages_without_a_click() {
+    let fx = Fx::new();
+    let p = note(&fx);
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    h.state_mut().app().state.config.trusted_folders =
+        vec![fx.notes().join("web").to_string_lossy().into_owned()];
+    open(&mut h, &p, ViewMode::Preview);
+    wait(&mut h, "page in the note", |h| {
+        painted(h, "remote-page") == 1
+    });
+    assert!(h.query_by_label(LOAD).is_none());
+}
+
+#[cfg(not(all(feature = "webview", windows)))]
 #[test]
 fn remote_embeds_in_a_trusted_folder_open_with_one_click() {
     let fx = Fx::new();
