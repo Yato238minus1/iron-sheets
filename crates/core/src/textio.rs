@@ -145,9 +145,8 @@ pub(crate) fn decode(mut bytes: Vec<u8>, mtime: Option<SystemTime>) -> LoadedTex
         Ok(s) => (s, false),
         Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
     };
-    let mut line_ending = LineEnding::Lf;
+    let line_ending = most_lines_end(text.as_bytes());
     if memchr::memmem::find(text.as_bytes(), b"\r\n").is_some() {
-        line_ending = LineEnding::Crlf;
         text = text.replace("\r\n", "\n");
     }
     LoadedText {
@@ -166,13 +165,20 @@ pub fn decode_text_lf(bytes: Vec<u8>) -> Option<String> {
     Some(decode(bytes, None).text)
 }
 
-pub fn detect_style(bytes: &[u8]) -> (LineEnding, bool) {
-    let ending = if memchr::memmem::find(bytes, b"\r\n").is_some() {
+fn most_lines_end(bytes: &[u8]) -> LineEnding {
+    let crlf = memchr::memmem::find_iter(bytes, b"\r\n").count();
+    if crlf > 0 && 2 * crlf >= memchr::memchr_iter(b'\n', bytes).count() {
         LineEnding::Crlf
     } else {
         LineEnding::Lf
-    };
-    (ending, bytes.starts_with(&[0xEF, 0xBB, 0xBF]))
+    }
+}
+
+pub fn detect_style(bytes: &[u8]) -> (LineEnding, bool) {
+    (
+        most_lines_end(bytes),
+        bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
+    )
 }
 
 pub fn encode_text(text: &str, ending: LineEnding, bom: bool) -> Vec<u8> {
@@ -339,6 +345,27 @@ pub fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_odd_line_does_not_change_the_line_ends_of_all_others() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        for (disk, ending, saved) in [
+            ("a\nb\r\nc\nd\n", LineEnding::Lf, "a\nb\nc\nd\n"),
+            (
+                "a\r\nb\nc\r\nd\r\n",
+                LineEnding::Crlf,
+                "a\r\nb\r\nc\r\nd\r\n",
+            ),
+        ] {
+            std::fs::write(&p, disk).unwrap();
+            let l = load_text(&p).unwrap();
+            assert_eq!((&*l.text, l.line_ending), ("a\nb\nc\nd\n", ending));
+            assert_eq!(detect_style(disk.as_bytes()).0, ending);
+            save_text(&p, &l.text, l.line_ending, l.bom).unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), saved.as_bytes());
+        }
+    }
 
     #[test]
     fn crlf_bom_roundtrip() {
