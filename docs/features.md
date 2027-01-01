@@ -823,6 +823,11 @@ cold_and_warm_index_20k -- --ignored --nocapture`, 9 runs each, old and new in t
 name, so a note edited through another name while the app was closed keeps its old index entry until it is opened or
 changed.
 
+A start or rescan with the same folders applies only changed, new and missing files to the index (`Worker::full_scan`);
+one changed note used to rebuild it whole and with it every list made from it. 20 000 notes, one changed since the last
+start, until the scan is done: 88-110 -> 58-74 ms (same test, old and new in turn, 6 runs each, 2027-01-01). A note whose
+text crashes the scanner is indexed by its name only and does not stop the indexer.
+
 Reconciling non-notes when every note is unchanged (an offline bulk add of 20 000 images to a 200-note workspace, warm start) now writes in sections of 1024 instead of one write: longest stretch a reader could not get the index lock 7.9 / 8.8 / 8.0 -> 2.6 / 3.1 / 2.0 ms, which is the level of plain hydration of the same index (the next, unchanged start: 1.5-6.0 ms with this box's noise); the scan finishes later because of the gaps between sections, 14-16 -> 26-55 ms, off the UI thread (`cargo test -p iron-sheets-core --profile perf --test it -- offline_bulk --ignored --nocapture --test-threads 1`).
 
 Folder notes of folders that are not loaded come from the index (`Index::folder_note`, a `by_stem` lookup) instead of a background read of the hovered folder, so no folder is read just to find its note. The tree caches the answer per folder row and asks again only when the index generation changes. A folder that has a folder note shows its name underlined, so it can be told apart from a plain folder.
@@ -935,6 +940,10 @@ times: 390 000 hits 99.1 / 100.6 / 101.0 -> 73.2 / 77.5 / 76.5 ms, no hits 33.9 
 200 hits 0.2 -> 0.2 ms (`cargo test -p iron-sheets-core --test it bench_search_20k -- --ignored --nocapture`).
 Without the 64 KiB reserve the no-stat read was slower than before (37 -> 41 ms): `read_to_end` without a size hint
 starts an empty buffer with 32-byte probe reads.
+A note with any non-ASCII letter used to be folded character by character. A plain ASCII needle now takes the byte path
+there too (only a needle with `k` in a text with the Kelvin sign does not): 32 notes of 1 MB with one umlaut 17.3 / 17.1
+-> 9.7 / 10.0 ms, plain notes 10 ms (`bench_search_large_notes_with_an_umlaut`, `perf` profile, 2027-01-01). With
+20 000 small notes opening the files dominates and the gain is about 2%.
 
 Opening a daily note (check, template read, folder and file creation) runs on a worker; the tab opens through the
 prefetch once it reports back. A save worker that cannot start is reported as a failed save (the note stays dirty and
@@ -1096,6 +1105,11 @@ and aliases are the same as before now only has its mtime and size refreshed. Wh
 The cases are asserted in `iron-sheets-core` (`indexer_keeps_the_generation_when_nothing_linkable_changed`): prose
 typing, saving the indexed text, an identical rewrite and a repeated event for a known plain file do not bump; a new
 link, an outside change and a new file do, and a later rescan does not read the saved note again.
+
+A text whose links and headings only moved to other lines (Enter near the top of a note) keeps the generation too; the
+link generation rises when links moved, so the links view and backlinks show the new lines. First quick-open results
+after such a pause, 10 000 notes: 29.9 / 17.3 / 16.6 -> 26.1 / 5.0 / 3.3 ms (the same test with
+`state_with_many(10_000)`, test profile, 2027-01-01).
 
 The tag list is built once per generation and shared (`Index::all_tags`); quick-open's `#` mode used to rebuild it on
 every keystroke and the editor's tag completion after every edit pause (one hash-map pass over all notes plus a

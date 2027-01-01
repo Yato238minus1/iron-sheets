@@ -685,7 +685,7 @@ pub struct PaletteModel {
     ranker: Ranker,
     worker: Option<Worker>,
     seq: u64,
-    pending: Option<(u64, String)>,
+    pub(crate) pending: Option<(u64, String)>,
     large: bool,
     index_key: Option<u64>,
     index_key_at: Option<std::time::Instant>,

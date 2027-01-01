@@ -149,9 +149,15 @@ type BacklinkMap = FxHashMap<NoteId, Vec<Backlink>>;
 type TagList = Arc<[(String, u32)]>;
 
 fn same_scan(m: &NoteMeta, s: &NoteScan) -> bool {
+    m.headings == s.headings && m.links == s.links && same_but_lines(m, s)
+}
+
+fn same_but_lines(m: &NoteMeta, s: &NoteScan) -> bool {
     m.title == s.title
-        && m.headings == s.headings
-        && m.links == s.links
+        && (m.headings.iter().map(|h| (h.level, &h.text)))
+            .eq(s.headings.iter().map(|h| (h.level, &h.text)))
+        && (m.links.iter().map(|l| (l.embed, &l.target)))
+            .eq(s.links.iter().map(|l| (l.embed, &l.target)))
         && m.tags == s.tags
         && m.aliases == s.aliases
         && m.file_args == s.file_args
@@ -445,6 +451,17 @@ impl Index {
             slot.meta.mtime_ms = mtime_ms;
             slot.meta.size = size;
             self.changes += 1;
+        }
+    }
+
+    fn move_lines(&mut self, path: &Path, scan: NoteScan, mtime_ms: u64, size: u64) {
+        if let Some(id) = self.by_path(path)
+            && let Some(Some(slot)) = self.slots.get_mut(id as usize)
+        {
+            self.link_generation += u64::from(slot.meta.links != scan.links);
+            slot.meta.headings = scan.headings;
+            slot.meta.links = scan.links;
+            self.restamp(path, mtime_ms, size);
         }
     }
 
@@ -1686,6 +1703,7 @@ enum Op {
     Remove(Arc<Path>),
     Insert(Prepared),
     Restamp(PathBuf, u64, u64),
+    MoveLines(PathBuf, NoteData),
 }
 
 enum Found {
@@ -2273,7 +2291,7 @@ impl Worker {
     fn changes(&self, entries: Vec<Entry>) -> Vec<Op> {
         let guard = self.shared.index.read();
         let ix: &Index = &guard;
-        let change = |Entry { item, note }: Entry| {
+        let change = |Entry { item, mut note }: Entry| {
             let known = ix
                 .files
                 .get(item.path.as_path())
@@ -2287,6 +2305,11 @@ impl Worker {
                 {
                     return ((m.mtime_ms, m.size) != (nd.mtime_ms, nd.size))
                         .then_some(Op::Restamp(item.path, nd.mtime_ms, nd.size));
+                }
+                if let Some(m) = f.note.and_then(|id| ix.get(id))
+                    && let Some(nd) = note.take_if(|nd| same_but_lines(m, &nd.scan))
+                {
+                    return Some(Op::MoveLines(item.path, nd));
                 }
             }
             Some(Op::Insert(Prepared::new(
@@ -2313,6 +2336,11 @@ impl Worker {
                     }
                     Op::Restamp(p, mtime_ms, size) => {
                         g.restamp(&p, mtime_ms, size);
+                        false
+                    }
+                    Op::MoveLines(p, nd) => {
+                        g.move_lines(&p, nd.scan, nd.mtime_ms, nd.size);
+                        changed = true;
                         false
                     }
                 };
@@ -2614,11 +2642,13 @@ impl Worker {
             return false;
         };
         let scan = scan_text(kind, path, text);
-        let same = {
+        let (same, moved) = {
             let ix = self.shared.index.read();
             ix.by_path(path)
                 .and_then(|id| ix.get(id))
-                .is_some_and(|m| same_scan(m, &scan))
+                .map_or((false, false), |m| {
+                    (same_scan(m, &scan), same_but_lines(m, &scan))
+                })
         };
         if same {
             return false;
@@ -2628,6 +2658,12 @@ impl Worker {
             .by_path(path)
             .and_then(|id| ix.get(id))
             .map_or(0, |m| m.mtime_ms);
+        if moved {
+            ix.move_lines(path, scan, mtime_ms, text.len() as u64);
+            drop(ix);
+            self.overrides.insert(path.to_path_buf());
+            return true;
+        }
         ix.insert(
             path.to_path_buf(),
             root,
@@ -3048,6 +3084,19 @@ mod tests {
             g0,
             "prose typing must not invalidate the index caches"
         );
+
+        let links = || index.read().link_generation();
+        let line = || {
+            let g = index.read();
+            let m = g.get(g.by_path(&a).unwrap()).unwrap();
+            (m.headings[0].line, m.links[0].line)
+        };
+        let l0 = links();
+        ix.update_from_text(&a, "\n\n# Title\n\n\n[[b]] prose one\n");
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        assert_eq!(generation(), g0, "a shift of lines must not either");
+        assert_eq!(line(), (2, 5));
+        assert!(links() > l0, "backlinks show the new line");
 
         ix.update_from_text(&a, "# Title\n\n[[b]] [[c]]\n");
         assert!(ix.wait_idle(Duration::from_secs(10)));
