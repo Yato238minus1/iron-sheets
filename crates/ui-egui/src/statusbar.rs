@@ -210,6 +210,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         String::new()
     };
     let idx_w = if show_idx { text_w(ui, &idx_text) } else { 0.0 };
+    let notice = state.status.current().is_some();
     let msg = state
         .status
         .current()
@@ -608,6 +609,18 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         .selectable(false)
                         .sense(egui::Sense::hover()),
                 );
+                if notice {
+                    let live = match error {
+                        true => egui::accesskit::Live::Assertive,
+                        false => egui::accesskit::Live::Polite,
+                    };
+                    ui.ctx().accesskit_node_builder(resp.id, |b| {
+                        b.set_live(live);
+                        if elided {
+                            b.set_value(text.as_str());
+                        }
+                    });
+                }
                 if *error {
                     if elided {
                         resp.on_hover_text(text.as_str());
@@ -895,7 +908,10 @@ fn toast(ui: &Ui, state: &mut AppState, out: &mut Vec<Command>) {
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(&n.text);
+                    let label = ui.label(&n.text);
+                    ui.ctx().accesskit_node_builder(label.id, |b| {
+                        b.set_live(egui::accesskit::Live::Polite);
+                    });
                     if let Some((label, cmd)) = &n.action {
                         if ui.button(*label).clicked() {
                             out.push(cmd.clone());

@@ -1,6 +1,6 @@
 use crate::common::*;
 use egui::accesskit::{
-    Action, ActionData, ActionRequest, Role, TextPosition, TextSelection, TreeId,
+    Action, ActionData, ActionRequest, Live, Role, TextPosition, TextSelection, TreeId,
 };
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
@@ -196,4 +196,35 @@ fn f6_moves_the_keyboard_between_the_sidebar_and_the_note() {
         "a hidden sidebar stays hidden"
     );
     assert!(in_editor(&h));
+}
+
+fn messages_are_live_regions_and_progress_is_not() {
+    let fx = Fx::new();
+    let mut h = open(&fx, "A.md", "text\n");
+    let live = |h: &H, text: &str| {
+        h.get_all(egui_kittest::kittest::By::new().predicate(|n| {
+            n.value().as_deref() == Some(text) || n.label().as_deref() == Some(text)
+        }))
+        .next()
+        .expect("shown")
+        .accesskit_node()
+        .live()
+    };
+    h.state_mut().app().state.status.info("Note saved");
+    settle(&mut h);
+    assert_eq!(live(&h, "Note saved"), Live::Polite);
+    h.state_mut().app().state.status.error("no room");
+    settle(&mut h);
+    assert_eq!(live(&h, "Error: no room"), Live::Assertive);
+    let long = "long message ".repeat(30);
+    h.state_mut().app().state.status.info(long.clone());
+    settle(&mut h);
+    assert_eq!(live(&h, &long), Live::Polite);
+    h.state_mut().app().state.notify("Moved A.md", None, 30);
+    settle(&mut h);
+    assert_eq!(live(&h, "Moved A.md"), Live::Polite);
+    h.state_mut().app().state.status.msgs.clear();
+    h.state_mut().app().state.journal.restoring = 1;
+    h.step();
+    assert_eq!(live(&h, "Restoring from the trash…"), Live::Off);
 }
