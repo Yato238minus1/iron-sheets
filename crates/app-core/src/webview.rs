@@ -682,7 +682,7 @@ pub fn poll<U>(st: &mut AppState<U>) {
 pub(crate) fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> {
     if !st.config.module_webview {
         return match cmd {
-            Command::OpenWeb { url, .. } => {
+            Command::OpenWeb { url, .. } | Command::ShowRemote { url, .. } => {
                 protocol::is_web_url(&url).then_some(Command::OpenUrl(url))
             }
             Command::Web { .. } => None,

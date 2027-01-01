@@ -4150,6 +4150,11 @@ fn remote_content_asks_outside_trusted_folders_and_opens_at_once_inside() {
     load(&mut state);
     assert!(state.dialogs.current.is_none(), "trusted: no question");
     assert!(state.commands.iter().any(opens));
+    state.config.module_webview = false;
+    load(&mut state);
+    let outside = |c: &Command| matches!(c, Command::OpenUrl(u) if u == url);
+    assert!(state.commands.iter().any(outside), "browser tabs are off");
+    state.config.module_webview = true;
     let dir = state.vault_path("web");
     let _ = execute(
         &mut state,

@@ -261,7 +261,7 @@ Ctrl+. ("Fix spelling at the caret", palette and Settings > Keyboard, rebindable
 Every optional feature has its switch in Settings > Extensions (mermaid and D2 diagrams: Settings > Preview). Switched off, a feature is gone from the whole window, as in a build without it: menus and their entries, palette commands, shortcuts and their rows in Settings > Keyboard, sidebar views, toolbar and status bar buttons, marks in the editor and the file tree, and its other options. Switched on again it is back without a restart, with its options and shortcuts as they were.
 
 - Live collaboration: your shares end as with "Stop sharing"; a note you joined stays as a copy on this computer.
-- Terminal, browser tabs: their open tabs are closed; a terminal with a running program asks first. Links open in the system browser.
+- Terminal, browser tabs: their open tabs are closed; a terminal with a running program asks first. Links open in the system browser, and pages embedded in notes show the box with "Open in browser" again.
 - A view docked beside the notes comes back to its place when the feature is switched on again; after a restart it is in the sidebar.
 - Excalidraw drawings, PDF viewer, Office documents and tables, SVG pictures: open tabs stay and show what a build without the feature shows (`.excalidraw.md` files are plain notes). A file with unsaved changes stays as it is until it is opened again. Switching one of these reads the workspace again.
 - Mermaid, D2: the fences are shown as code. `.d2` files stay text files.

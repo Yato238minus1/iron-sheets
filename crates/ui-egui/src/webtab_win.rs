@@ -515,6 +515,10 @@ impl Win {
     ) {
         self.frame += 1;
         let wants = std::mem::take(&mut self.embed_wants);
+        if !st.config.module_webview {
+            self.embeds.clear();
+            return;
+        }
         let rg = st.runtime_gen;
         self.embeds.retain_mut(|v| {
             let k = &v.key;
@@ -663,7 +667,7 @@ fn covered(ctx: &egui::Context, layer: egui::LayerId, rect: egui::Rect) -> bool 
 
 impl Inline {
     pub fn new(ui: &egui::Ui, state: &AppState, path: &Path, tab: u64) -> Option<Inline> {
-        if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+        if ui.ctx().viewport_id() != egui::ViewportId::ROOT || !state.config.module_webview {
             return None;
         }
         WIN.with(|w| w.borrow_mut().embed_wants.retain(|e| e.key.tab != tab));

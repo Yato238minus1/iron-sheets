@@ -153,6 +153,13 @@ fn a_trusted_folder_shows_its_pages_without_a_click() {
         painted(h, "remote-page") == 1
     });
     assert!(h.query_by_label(LOAD).is_none());
+
+    h.state_mut().app().state.config.module_webview = false;
+    wait(&mut h, "no page while browser tabs are off", |h| {
+        painted(h, "remote-page") == 0 && h.query_by_label("Open in browser").is_some()
+    });
+    h.state_mut().app().state.config.module_webview = true;
+    wait(&mut h, "page again", |h| painted(h, "remote-page") == 1);
 }
 
 #[cfg(all(feature = "webview", any(windows, target_os = "linux")))]
