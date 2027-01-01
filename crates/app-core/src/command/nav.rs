@@ -153,6 +153,7 @@ pub(super) fn open_path_ex(
         }
     }
     state.tabs.tabs[o.index].pending_hit = None;
+    state.tabs.tabs[o.index].pending_block = None;
     state.tabs.tabs[o.index].load_error = failed;
     if let Some(l) = line {
         state.tabs.tabs[o.index].drop_restore();
@@ -369,6 +370,7 @@ pub(super) fn poll_open_inner(state: &mut CoreMut<'_>) -> bool {
     }
     state.tabs.tabs[i].replaced = None;
     state.tabs.tabs[i].replaced_hist = None;
+    jump_to_block(state, i);
     if let (Some(l), Some(doc)) = (
         state.tabs.tabs[i].pending_line.take(),
         state.docs.get(&path),
@@ -405,6 +407,10 @@ pub(super) fn open_link(
 ) {
     let mut found: Option<(PathBuf, Option<u32>)> = None;
     let mut missing = None;
+    let block = heading
+        .and_then(|h| h.trim().strip_prefix('^'))
+        .map(str::trim)
+        .filter(|b| !b.is_empty());
     if note.trim().is_empty() {
         found = from.clone().map(|f| (f, None));
     }
@@ -434,7 +440,7 @@ pub(super) fn open_link(
                 found = Some((p, None));
             }
         }
-        if let (Some((path, line)), Some(h)) = (found.as_mut(), heading) {
+        if let (Some((path, line)), Some(h), None) = (found.as_mut(), heading, block) {
             if let Some(meta) = g.by_path(path).and_then(|id| g.get(id)) {
                 let titles: Vec<&str> = meta.headings.iter().map(|x| x.text.as_str()).collect();
                 *line =
@@ -471,7 +477,15 @@ pub(super) fn open_link(
                 target.and_then(|t| t.selection),
             );
         }
-        Some((path, line)) => open_path(state, path, new_tab, line),
+        Some((path, line)) => {
+            let block = block.filter(|_| FileKind::from_path(&path) == FileKind::Markdown);
+            if let Some(i) = open_path_ex(state, path, new_tab, line, false)
+                && let Some(id) = block
+            {
+                state.tabs.tabs[i].pending_block = Some(id.to_string());
+                jump_to_block(state, i);
+            }
+        }
         None => {
             let name = note.rsplit(['/', '\\']).next().unwrap_or(note).trim();
             if name.is_empty() {
@@ -503,6 +517,29 @@ pub(super) fn open_link(
                     new_tab,
                 }],
             );
+        }
+    }
+}
+
+fn jump_to_block(state: &mut CoreMut<'_>, i: usize) {
+    let tab = &mut state.tabs.tabs[i];
+    let Some(doc) = state.docs.get(&tab.path) else {
+        return;
+    };
+    let Some(id) = tab.pending_block.take() else {
+        return;
+    };
+    match iron_sheets_md::model::block_line(&doc.text, &id) {
+        Some(l) => {
+            tab.drop_restore();
+            put_cursor_on_line(tab, &doc.text, l);
+        }
+        None => {
+            let name = tab.path.file_stem().unwrap_or_default().to_string_lossy();
+            state.status.info(fill(
+                tr("Block \"^{id}\" not found in {name}"),
+                &[("id", &id), ("name", &name)],
+            ));
         }
     }
 }

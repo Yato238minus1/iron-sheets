@@ -491,6 +491,7 @@ zoom-out = Verkleinern
 line-number-1-to-last = Zeilennummer (1 bis { $last })
 go-to-line-2 = Gehe zu Zeile
 iron-sheets-had-to-stop-error = iron sheets musste beendet werden: { $error }{"\u000A"}{"\u000A"}Wenn das bei jedem Start passiert, aktualisiere den Grafiktreiber. Einzelheiten stehen in { $path }
+block-id-not-found-in-name = Block „^{ $id }“ in { $name } nicht gefunden
 cannot-open-url-error = URL kann nicht geöffnet werden: { $error }
 create = Erstellen
 create-note = Notiz erstellen
@@ -948,6 +949,16 @@ read-only-2 = Schreibgeschützt
 save-failed = Speichern fehlgeschlagen
 saving-2 = Wird gespeichert …
 unsaved = Ungespeichert
+sel-of-n-chars =
+    { $n ->
+        [one] { $sel } von { $n } Zeichen
+       *[other] { $sel } von { $n } Zeichen
+    }
+sel-of-n-words =
+    { $n ->
+        [one] { $sel } von { $n } Wort
+       *[other] { $sel } von { $n } Wörtern
+    }
 
 ## crates/app-core/src/theme_load.rs
 

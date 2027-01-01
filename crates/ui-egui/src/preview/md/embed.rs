@@ -51,30 +51,7 @@ pub fn slice(doc: &Document, part: &Part) -> Range<usize> {
             let e = (s + 1..n).find(|&j| matches!(&doc.blocks[j].kind, BlockKind::Heading { level: l, .. } if l <= level)).unwrap_or(n);
             s..e
         }
-        Part::Block(id) => {
-            let tag = format!("^{id}");
-            let found = doc
-                .blocks
-                .iter()
-                .enumerate()
-                .position(|(k, b)| match &b.kind {
-                    BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => {
-                        i.text.trim_end().ends_with(&tag)
-                            && doc
-                                .blocks
-                                .get(k + 1)
-                                .is_none_or(|n| n.spacing != Spacing::None)
-                    }
-                    _ => false,
-                });
-            found.map_or(0..0, |i| {
-                let s = doc.blocks[..=i]
-                    .iter()
-                    .rposition(|b| b.spacing != Spacing::None)
-                    .unwrap_or(0);
-                s..i + 1
-            })
-        }
+        Part::Block(id) => doc.find_block(id).unwrap_or(0..0),
     }
 }
 

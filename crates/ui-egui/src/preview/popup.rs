@@ -32,9 +32,7 @@ impl LinkHover {
 
 pub fn internal_target(t: &LinkTarget) -> Option<(String, Option<String>)> {
     match t {
-        LinkTarget::Wiki { note, heading, .. } if !note.is_empty() => {
-            Some((note.clone(), heading.clone()))
-        }
+        LinkTarget::Wiki { note, .. } if !note.is_empty() => Some((note.clone(), t.fragment())),
         LinkTarget::Url(u) => {
             let l = u.to_ascii_lowercase();
             if u.starts_with('#')

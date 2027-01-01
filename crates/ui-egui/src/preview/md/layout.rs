@@ -1408,11 +1408,11 @@ fn link_tip(target: &LinkTarget, unresolved: bool) -> String {
     match target {
         LinkTarget::Url(u) if unresolved => format!("{u} (not found)"),
         LinkTarget::Url(u) => u.clone(),
-        LinkTarget::Wiki { note, heading, .. } => {
+        LinkTarget::Wiki { note, .. } => {
             let mut t = note.clone();
-            if let Some(h) = heading {
+            if let Some(h) = target.fragment() {
                 t.push('#');
-                t.push_str(h);
+                t.push_str(&h);
             }
             if unresolved {
                 format!("{t} (not found)")

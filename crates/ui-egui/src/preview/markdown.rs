@@ -1336,21 +1336,25 @@ impl Pc<'_> {
 
 fn scroll_heading(pc: &mut Pc, name: &str) {
     let name = percent_decode(name);
-    if let Some(p) = pc.embed.clone() {
-        let note = p
-            .file_stem()
-            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-        pc.cmds.push(Command::OpenLink {
-            note,
-            heading: Some(name),
-            from: Some(p.to_path_buf()),
-            new_tab: false,
-        });
-        return;
+    if pc.embed.is_none() {
+        if let Some(i) = pc.doc.find_fragment(&name) {
+            *pc.scroll_to = Some((pc.tops[i] - 8.0).max(0.0));
+            return;
+        }
+        if !name.starts_with('^') {
+            return;
+        }
     }
-    if let Some(i) = pc.doc.find_heading(&name) {
-        *pc.scroll_to = Some((pc.tops[i] - 8.0).max(0.0));
-    }
+    let p = pc.note().to_path_buf();
+    let note = p
+        .file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    pc.cmds.push(Command::OpenLink {
+        note,
+        heading: Some(name),
+        from: Some(p),
+        new_tab: false,
+    });
 }
 
 fn open_url(pc: &mut Pc, u: &str, new_tab: bool) {
@@ -1427,15 +1431,15 @@ fn click_link(pc: &mut Pc, l: &LinkSpan, new_tab: bool) {
     };
     match t {
         LinkTarget::Url(u) => open_url(pc, u, new_tab),
-        LinkTarget::Wiki { note, heading, .. } => {
+        LinkTarget::Wiki { note, .. } => {
             if note.is_empty() {
-                if let Some(h) = heading {
-                    scroll_heading(pc, h);
+                if let Some(h) = t.fragment() {
+                    scroll_heading(pc, &h);
                 }
             } else {
                 pc.cmds.push(Command::OpenLink {
                     note: note.clone(),
-                    heading: heading.clone(),
+                    heading: t.fragment(),
                     from: Some(pc.note().to_path_buf()),
                     new_tab,
                 });
@@ -5179,7 +5183,7 @@ fn follow_heading(
     scroll: &mut PaneScroll,
     slot: &mut Option<String>,
 ) {
-    if let Some(i) = slot.as_deref().and_then(|h| docp.find_heading(h)) {
+    if let Some(i) = slot.as_deref().and_then(|h| docp.find_fragment(h)) {
         if scroll.user_scrolled {
             *slot = None;
         } else {

@@ -555,6 +555,7 @@ zoom-out = Zoom out
 
 ## crates/app-core/src/command/nav.rs
 
+block-id-not-found-in-name = Block "^{ $id }" not found in { $name }
 cannot-open-url-error = Cannot open URL: { $error }
 create = Create
 create-note = Create note
@@ -1802,6 +1803,16 @@ opening-link = Opening link…
 read-only-2 = Read-only
 save-failed = Save failed
 saving-2 = Saving…
+sel-of-n-chars =
+    { $n ->
+        [one] { $sel } of { $n } char
+       *[other] { $sel } of { $n } chars
+    }
+sel-of-n-words =
+    { $n ->
+        [one] { $sel } of { $n } word
+       *[other] { $sel } of { $n } words
+    }
 some-changes-go-unnoticed-raise-fs = Some changes go unnoticed: raise fs.inotify.max_user_watches, then Rescan
 unsaved = Unsaved
 
