@@ -263,6 +263,7 @@ pub enum GitOp {
     Fetch(Option<String>),
     Hunk {
         rel: String,
+        orig: Option<String>,
         mark: DiffMark,
         text: String,
         stage: bool,

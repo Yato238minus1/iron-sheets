@@ -1,5 +1,5 @@
 use super::clash::Clash;
-use super::{save_path_inner, wait_for_saves};
+use super::{autosave_path_inner, save_path_inner, wait_for_saves};
 use crate::command::Command;
 use crate::dialogs::Dialog;
 use crate::docs::Doc;
@@ -141,7 +141,7 @@ pub(super) fn copy_into(
     how: CopyHow,
     link_into: Option<(PathBuf, usize)>,
 ) {
-    if paths.is_empty() {
+    if paths.is_empty() || (link_into.is_none() && !flush(state, &dir, &paths, &how)) {
         return;
     }
     let jobs = &mut *state.copies;
@@ -199,6 +199,23 @@ pub(super) fn copy_into(
             &[("error", &e.to_string())],
         ));
     }
+}
+
+fn flush(state: &mut CoreMut<'_>, dir: &Path, paths: &[PathBuf], how: &CopyHow) -> bool {
+    let again = Command::CopyInto {
+        dir: dir.to_path_buf(),
+        paths: paths.to_vec(),
+        how: how.clone(),
+    };
+    if paths
+        .iter()
+        .any(|p| wait_for_saves(state, p, again.clone()))
+    {
+        return false;
+    }
+    let mut dirty = state.docs.dirty_paths();
+    dirty.retain(|d| paths.iter().any(|p| d.starts_with(p)));
+    dirty.iter().all(|d| autosave_path_inner(state, d))
 }
 
 pub(super) fn duplicate(state: &mut CoreMut<'_>, path: PathBuf) {

@@ -376,6 +376,7 @@ impl GitModule {
                 repo.repo_root.clone(),
                 label,
                 GitOp::Hunk {
+                    orig: renamed_from(repo, &rel),
                     rel,
                     mark,
                     text,
@@ -607,6 +608,7 @@ impl GitModule {
             return (prev_marks, None);
         };
         let is_added = status == Some(GitFileStatus::Added) || (repo.unborn && status.is_some());
+        let head_rel = renamed_from(repo, &rel_posix).unwrap_or(rel_posix);
         let text_owned = text();
         ds.in_flight
             .insert(path.to_path_buf(), (version, head_oid.clone()));
@@ -615,7 +617,7 @@ impl GitModule {
             .send(WorkerCmd::ComputeDiff {
                 repo_root: repo.repo_root.clone(),
                 path: path.to_path_buf(),
-                rel_posix,
+                rel_posix: head_rel,
                 version,
                 head_oid,
                 is_added,
@@ -1016,6 +1018,13 @@ fn repo_rel(repo: &RepoSnapshot, path: &Path) -> Option<String> {
         .and_then(|p| path_to_posix_rel(&repo.repo_root, &p))
 }
 
+fn renamed_from(repo: &RepoSnapshot, rel: &str) -> Option<String> {
+    repo.changes
+        .iter()
+        .find(|c| c.rel == rel && (c.x == b'R' || c.y == b'R'))
+        .and_then(|c| c.orig.clone())
+}
+
 fn op_for(kind: &str, repo: &RepoSnapshot, path: &Path, payload: &str) -> Option<GitOp> {
     let rel = || repo_rel(repo, path);
     let (a, b) = payload.split_once('\0').unwrap_or((payload, ""));
@@ -1110,13 +1119,13 @@ pub fn report<U>(state: &mut AppState<U>) {
                 state.status.info(format!("{}: {t}", tr(o.op)));
             }
             Ok(t) if o.op == "Discard" => {
-                let stamp = backup_stamp(&t, &discard_backup_folder()).unwrap_or_default();
-                let undo = AppCommand::Module {
-                    id: "git.undo_discard",
-                    path: o.repo_root.clone(),
-                    arg: stamp,
-                };
-                state.notify(t, Some((tr("Undo"), undo)), 12);
+                let undo =
+                    backup_stamp(&t, &discard_backup_folder()).map(|stamp| AppCommand::Module {
+                        id: "git.undo_discard",
+                        path: o.repo_root.clone(),
+                        arg: stamp,
+                    });
+                state.notify(t, undo.map(|u| (tr("Undo"), u)), 12);
             }
             Ok(_) if is_quiet(o.op) => {}
             Ok(t) => state.status.info(t),
@@ -2554,5 +2563,91 @@ mod tests {
             m.take_dialog(),
             Some(GitDialog::History(repo.join("elsewhere/none.md")))
         );
+    }
+
+    #[test]
+    fn a_renamed_note_keeps_its_change_marks_and_hunk_staging() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run_git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        run_git(&["init", "-b", "main"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+        run_git(&["config", "core.autocrlf", "false"]);
+        let orig: String = (1..=9).map(|i| format!("line {i}\n")).collect();
+        let edited = orig.replace("line 2\n", "line two\n");
+        std::fs::write(repo.join("old.md"), &orig).unwrap();
+        run_git(&["add", "old.md"]);
+        run_git(&["commit", "--no-gpg-sign", "-m", "init"]);
+        run_git(&["mv", "old.md", "new.md"]);
+        let note = repo.join("new.md");
+        std::fs::write(&note, &edited).unwrap();
+
+        let waker: Arc<dyn Waker> = Arc::new(NoWake);
+        let mut cmds = Vec::new();
+        let mut cx = ModuleCx {
+            waker: &waker,
+            commands: &mut cmds,
+        };
+        let mut m = GitModule::new();
+        m.on_workspace_roots(std::slice::from_ref(&repo));
+        m.start(&mut cx);
+        let wait = |m: &mut GitModule, f: &dyn Fn(&GitModule) -> bool| {
+            let t0 = Instant::now();
+            while !f(m) && t0.elapsed() < Duration::from_secs(30) {
+                m.poll();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(&mut m, &|m| {
+            m.snapshot().availability == GitAvailability::Ready
+        });
+        let past = Instant::now() - Duration::from_secs(1);
+        let _ = m.diff_marks(&note, 1, edited.len(), false, past, || edited.clone());
+        wait(&mut m, &|m| m.pending_diffs.load(Ordering::Acquire) == 0);
+        m.poll();
+        let (marks, _) = m.diff_marks(&note, 1, edited.len(), false, past, || edited.clone());
+        assert_eq!(marks.len(), 1, "{marks:?}");
+
+        for (stage, want) in [(true, edited.as_str()), (false, orig.as_str())] {
+            m.hunk_op(&note, marks[0], edited.clone(), stage);
+            wait(&mut m, &|m| m.pending_ops.load(Ordering::Acquire) == 0);
+            m.poll();
+            let outcome = m.last_outcome().expect("ran").result.clone();
+            assert!(outcome.is_ok(), "stage {stage}: {outcome:?}");
+            assert_eq!(run_git(&["show", ":new.md"]), want, "stage {stage}");
+        }
+    }
+
+    #[test]
+    fn a_discard_without_a_backup_offers_no_undo() {
+        let (_d, mut state) = crate::test_support::state_with(&[]);
+        let kept = discard_backup_folder().join("0f").join("001").join("files");
+        for (text, undo) in [
+            (
+                format!("Discarded a.md. Backup: {}", kept.join("a.md").display()),
+                true,
+            ),
+            ("Discarded gone.md".to_string(), false),
+        ] {
+            state.notice = None;
+            let g = GitModule::of_mut(&mut state).expect("git on");
+            g.record(PathBuf::from("r"), "Discard", Ok(text));
+            report(&mut state);
+            let offered = state.notice.as_ref().is_some_and(|n| n.action.is_some());
+            assert_eq!(offered, undo);
+        }
     }
 }
