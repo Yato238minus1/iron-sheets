@@ -5017,6 +5017,35 @@ fn a_heading_link_to_another_note_accepts_slugs_and_tells_of_a_missing_one() {
 }
 
 #[test]
+fn a_nested_heading_link_picks_the_subheading_under_its_parent() {
+    let text = "# A\n## Tasks\n### Done\n# B\n## Tasks\n### Done\n";
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "links"), ("b.md", text)]);
+    let a = state.vault_path("a.md");
+    for (heading, line) in [
+        ("Tasks", 1),
+        ("A#Tasks", 1),
+        ("B#Tasks", 4),
+        ("B#Done", 5),
+        ("B#Tasks#Done", 5),
+    ] {
+        state.tabs.tabs.clear();
+        state.tabs.active = None;
+        let _ = execute(
+            &mut state,
+            &mut TestPlatform,
+            Command::OpenLink {
+                note: "b".into(),
+                heading: Some(heading.into()),
+                from: Some(a.clone()),
+                new_tab: false,
+            },
+        );
+        let tab = state.tabs.active_tab().expect("tab");
+        assert_eq!(tab.pending_line, Some(line), "{heading}");
+    }
+}
+
+#[test]
 fn block_links_go_to_the_blocks_line() {
     let target = "# Abc\n\ntext\n\n```\nfenced ^abc\n```\n\nhit ^abc\n";
     let (_d, mut state) = crate::test_support::state_with(&[("a.md", "a"), ("b.md", target)]);

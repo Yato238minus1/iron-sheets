@@ -2230,6 +2230,7 @@ the-paste-was-dropped-the-editor = The paste was dropped: the editor lost focus
 ## crates/ui-egui/src/editor/wiki.rs
 
 listing-files = Listing files...
+listing-headings = Listing headings...
 
 ## crates/ui-egui/src/file_check.rs
 
