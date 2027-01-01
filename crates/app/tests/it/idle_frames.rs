@@ -156,6 +156,7 @@ fn sidebar_views_paint_nothing_when_idle() {
         SidebarView::Outline,
         SidebarView::Search,
         SidebarView::Links,
+        SidebarView::Tags,
     ] {
         let state = &mut h.state_mut().app().state;
         state.commands.push(Command::SetSidebarView(view));

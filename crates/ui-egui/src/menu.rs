@@ -119,6 +119,7 @@ const SIDEBAR: &[E] = &[
     L("view.search", tr_noop!("Search")),
     L("view.outline", tr_noop!("Outline")),
     L("view.links", tr_noop!("Links")),
+    L("view.tags", tr_noop!("Tags")),
     L("view.symbols", tr_noop!("Symbols")),
     L("view.calendar", tr_noop!("Calendar")),
     L("view.history", tr_noop!("History")),
@@ -271,6 +272,7 @@ fn radio(id: &str) -> bool {
                 | "view.search"
                 | "view.outline"
                 | "view.links"
+                | "view.tags"
                 | "view.symbols"
                 | "view.git"
                 | "view.calendar"
@@ -710,6 +712,7 @@ fn checked(state: &AppState, fullscreen: bool, id: &str) -> Option<bool> {
         "view.search" => Some(state.sidebar_view == Search),
         "view.outline" => Some(state.sidebar_view == Outline),
         "view.links" => Some(state.sidebar_view == Links),
+        "view.tags" => Some(state.sidebar_view == Tags),
         "view.symbols" => Some(state.sidebar_view == Symbols),
         #[cfg(feature = "git")]
         "view.git" => Some(state.sidebar_view == Git),

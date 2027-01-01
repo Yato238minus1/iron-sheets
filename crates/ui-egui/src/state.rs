@@ -308,6 +308,7 @@ pub struct EguiUi {
     pub history: crate::sidebar::history::HistoryPanel,
     pub links: LinksPanel,
     pub symbols: SymbolsPanel,
+    pub tags: crate::sidebar::tags::TagsPanel,
     #[cfg(feature = "git")]
     pub git: crate::sidebar::git::GitPanel,
     #[cfg(feature = "git")]
