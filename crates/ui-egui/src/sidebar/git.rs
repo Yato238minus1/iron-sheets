@@ -1269,6 +1269,7 @@ mod tests {
             )],
             root_to_repo: at_root(&[0]),
             old_git: None,
+            unreadable: Vec::new(),
         };
         let rows = build_rows(&one, &[]);
         assert_eq!(
