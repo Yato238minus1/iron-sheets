@@ -327,6 +327,7 @@ pub struct ToMath {
     pub selected: Vec<usize>,
     drag: Vec<[f32; 2]>,
     run_when_ready: bool,
+    drawn: bool,
     pub open: bool,
     status: Status,
     rec_rx: Option<Receiver<Result<Formula, String>>>,
@@ -398,6 +399,7 @@ impl ToMath {
         }
         self.path = Some(path.to_path_buf());
         self.mode = Some(mode);
+        self.drawn = false;
         self.drag.clear();
         self.selected.clear();
         self.run_when_ready = mode == Mode::All;
@@ -505,8 +507,8 @@ impl ToMath {
                     self.parsed = Some(v);
                     self.parse_rx = None;
                     self.parse_error = Some(e);
-                    if self.run_when_ready {
-                        self.run_when_ready = false;
+                    if self.run_when_ready || self.drawn {
+                        (self.run_when_ready, self.drawn) = (false, false);
                         self.mode = None;
                         self.input = None;
                         self.open = true;
@@ -1195,6 +1197,7 @@ pub fn overlay(
                     .or(bg.interact_pointer_pos())
             {
                 tm.drag = vec![fr.to_scene(p)];
+                tm.drawn = false;
                 tm.selected.clear();
             }
             if bg.dragged()
@@ -1206,15 +1209,17 @@ pub fn overlay(
                 }
                 tm.drag.push(q);
             }
-            if bg.drag_stopped() && tm.drag.len() >= 2 {
-                if let Some(el) = &elems {
-                    tm.selected = if mode == Mode::Rect {
-                        let (a, b) = (tm.drag[0], tm.drag[tm.drag.len() - 1]);
-                        select_rect(el, [a[0], a[1], b[0], b[1]])
-                    } else {
-                        select_lasso(el, &tm.drag)
-                    };
-                }
+            tm.drawn |= bg.drag_stopped() && tm.drag.len() >= 2;
+            if tm.drawn
+                && let Some(el) = &elems
+            {
+                tm.drawn = false;
+                tm.selected = if mode == Mode::Rect {
+                    let (a, b) = (tm.drag[0], tm.drag[tm.drag.len() - 1]);
+                    select_rect(el, [a[0], a[1], b[0], b[1]])
+                } else {
+                    select_lasso(el, &tm.drag)
+                };
                 tm.drag.clear();
                 tm.run(ui.ctx());
                 return;

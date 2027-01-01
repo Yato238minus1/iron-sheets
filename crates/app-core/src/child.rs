@@ -245,7 +245,7 @@ mod fed {
             let mark = dir.path().join("late");
             let mut c = Command::new("cmd");
             c.current_dir(dir.path()).raw_arg(
-                r#"/c start /b cmd /c "ping -n 3 127.0.0.1 >nul & echo x >late" & ping -n 30 127.0.0.1 >nul"#,
+                r#"/c start /b cmd /c "ping -n 8 127.0.0.1 >nul & echo x >late" & ping -n 30 127.0.0.1 >nul"#,
             );
             let limits = Limits {
                 timeout: Duration::from_millis(500),
@@ -255,7 +255,7 @@ mod fed {
             let e = run(&mut c, limits, || false, |_| Ok(())).unwrap_err();
             assert!(e.contains("too long"), "{e}");
             assert!(t.elapsed() < Duration::from_secs(10));
-            std::thread::sleep(Duration::from_secs(4));
+            std::thread::sleep(Duration::from_secs(9).saturating_sub(t.elapsed()));
             assert!(!mark.exists());
         }
     }
