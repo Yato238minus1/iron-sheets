@@ -1728,7 +1728,7 @@ impl eframe::App for App {
         #[cfg(windows)]
         {
             let st = &mut self.state;
-            let unsaved = !st.docs.dirty_paths().is_empty() || st.has_pending_copies();
+            let unsaved = !st.docs.dirty_paths().is_empty() || st.writes_running();
             if crate::os_session::end_asked(unsaved) {
                 st.commands.push(Command::Quit);
                 ui.ctx().request_repaint();
