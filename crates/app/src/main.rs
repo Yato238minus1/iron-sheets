@@ -94,6 +94,7 @@ fn main() -> iron_sheets::RunResult {
         config_error,
         counts: interactive,
         system_animations: iron_sheets::os_motion::animations_enabled,
+        system_contrast: iron_sheets::os_motion::high_contrast,
     };
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         iron_sheets::run(RunArgs {

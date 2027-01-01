@@ -152,4 +152,4 @@ wl-clipboard-rs = { version = "0.9", optional = true }
 raw-window-handle = "0.6"
 wry = { version = "0.58.2", optional = true }
 # Explorer drops (cursor position while an OLE drag hovers) and dragging a tree item out to Explorer (src/os_drag.rs).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Ole", "Win32_System_Shutdown", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Ole", "Win32_System_Shutdown", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }

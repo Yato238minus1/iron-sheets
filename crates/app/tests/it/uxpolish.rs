@@ -284,6 +284,41 @@ fn the_system_setting_switches_animations_off_without_changing_the_config() {
     assert!(st(&mut h).config.animations);
 }
 
+static SYSTEM_CONTRAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+#[test]
+fn a_contrast_theme_of_the_system_gives_high_contrast_without_changing_the_config() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let fx = Fx::new();
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.system_contrast = || SYSTEM_CONTRAST.load(Relaxed);
+    let mut h = harness(o);
+    let text = |h: &H| {
+        h.ctx
+            .global_style()
+            .visuals
+            .widgets
+            .noninteractive
+            .fg_stroke
+    };
+    let strong = text(&h);
+    assert!(st(&mut h).ui.theme.high_contrast && !st(&mut h).config.high_contrast);
+
+    SYSTEM_CONTRAST.store(false, Relaxed);
+    for focused in [false, true] {
+        let views = &mut h.input_mut().viewports;
+        views.entry(egui::ViewportId::ROOT).or_default().focused = Some(focused);
+        h.step();
+    }
+    settle(&mut h);
+    assert!(!st(&mut h).ui.theme.high_contrast, "picked up on focus");
+    assert_ne!(text(&h), strong);
+    st(&mut h).config.high_contrast = true;
+    iron_sheets::settings_model::apply(st(&mut h), false);
+    settle(&mut h);
+    assert_eq!(text(&h), strong, "the app's own setting looks the same");
+}
+
 #[test]
 fn reduce_motion_makes_every_transition_instant() {
     let fx = Fx::new();

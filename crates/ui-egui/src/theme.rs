@@ -265,6 +265,7 @@ pub struct Theme {
     pub high_contrast: bool,
     pub zoom_instant: bool,
     pub system_animations: bool,
+    pub system_contrast: bool,
     animations: bool,
     zoom_to: f32,
     zoom_jump: bool,
@@ -289,6 +290,7 @@ impl Default for Theme {
             high_contrast: false,
             zoom_instant: false,
             system_animations: true,
+            system_contrast: false,
             animations: true,
             zoom_to: 1.0,
             zoom_jump: false,
@@ -381,7 +383,7 @@ impl Theme {
         if ctx.options(|o| o.theme_preference) != pref {
             ctx.set_theme(pref);
         }
-        self.high_contrast = config.high_contrast;
+        self.high_contrast = config.high_contrast || self.system_contrast;
         let target = config.ui_zoom.clamp(0.5, 3.0);
         if target != self.zoom_to {
             self.zoom_to = target;

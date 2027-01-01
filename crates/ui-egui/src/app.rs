@@ -492,6 +492,7 @@ impl App {
                 .and_then(|t| st.docs.get(&t.path))
                 .is_some_and(|d| d.text.len() > crate::theme::ZOOM_ANIM_MAX_BYTES);
         st.ui.theme.system_animations = st.system_animations;
+        st.ui.theme.system_contrast = st.system_contrast;
         let eff = st.ui.eff.get(
             &st.config,
             st.settings.theme.as_ref(),
@@ -964,9 +965,9 @@ impl App {
         }
         if focused && !st.had_focus {
             iron_sheets_app_core::instances::focused(st);
-            let system = (st.read_system_animations)();
-            if system != st.system_animations {
-                st.system_animations = system;
+            let system = ((st.read_system_animations)(), (st.read_system_contrast)());
+            if system != (st.system_animations, st.system_contrast) {
+                (st.system_animations, st.system_contrast) = system;
                 ctx.request_repaint();
             }
         }

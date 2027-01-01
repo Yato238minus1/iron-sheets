@@ -539,7 +539,8 @@ code-block scroll, copy target and drag auto-scroll (kittest `md_preview::two_le
 `config.animations` is combined with the system's setting in `AppConfig::animations_on` (`follow_system_animations`, default
 on); the saved value is never changed. Windows: `SPI_GETCLIENTAREAANIMATION`, the flag behind "Animation effects" (the one
 Chromium maps to `prefers-reduced-motion`), read at start and when the window gets the focus again, never polled
-(`os_motion.rs`). Linux: not read (zbus is only in the tree through AccessKit, which the minimal build leaves out).
+(`os_motion.rs`). `SPI_GETHIGHCONTRAST` is read at the same moments and combined with `config.high_contrast` in
+`Theme::refresh`. Linux: not read (zbus is only in the tree through AccessKit, which the minimal build leaves out).
 
 ### Frames with nothing going on
 
