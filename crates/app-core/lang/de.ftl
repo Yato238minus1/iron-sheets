@@ -588,19 +588,23 @@ bad-regex = ungültiger regulärer Ausdruck
 ## crates/app-core/src/git/backup.rs
 
 could-not-back-up-path-error = { $path } konnte nicht gesichert werden: { $error }; nichts wurde verworfen
+could-not-delete-path-error = { $path } konnte nicht gelöscht werden: { $error }
+could-not-delete-path-error-files = { $path } konnte nicht gelöscht werden: { $error }. Bereits gelöschte Dateien konnten nicht zurückgelegt werden; ihre Kopien liegen in { $backup }
 could-not-make-the-backup-folder = der Sicherungsordner konnte nicht angelegt werden: { $error }
 could-not-restore-path-error = { $path } konnte nicht wiederhergestellt werden: { $error }
 discarded-path = { $path } verworfen
 discarded-path-backup-backup = { $path } verworfen. Sicherung: { $backup }
-discarding-a-folder-is-not-supported = Ordner lassen sich nicht verwerfen; nutze dafür den Dateibaum
 no-discarded-file-to-restore = Keine verworfene Datei zum Wiederherstellen
 not-a-backup-of-this-repository = Keine Sicherung dieses Repositorys
 path-changed-since-it-was-discarded = { $path } wurde seit dem Verwerfen geändert und wird nicht überschrieben. Die Kopie liegt unter { $backup }
+path-contains-another-git-repository-use = { $path } enthält ein weiteres Git-Repository; bitte ein Terminal verwenden
+path-has-files-that-git-tracks = { $path } enthält Dateien, die Git verfolgt; bitte einzeln verwerfen
 path-is-not-a-path-inside = „{ $path }“ ist kein Pfad im Repository
 path-is-not-a-regular-file = { $path } ist keine normale Datei; nutze ein Terminal
 path-is-over-50-mb-too = { $path } ist größer als 50 MB und zu groß für eine Sicherung; verwirf die Datei in einem Terminal
 path-is-reached-through-a-symbolic = { $path } liegt hinter einem symbolischen Link; nutze ein Terminal
 restored-path = { $path } wiederhergestellt
+that-folder-has-no-files-to = Dieser Ordner enthält keine Dateien zum Verwerfen
 
 ## crates/app-core/src/git/lists.rs
 
@@ -2010,7 +2014,13 @@ commit-message-ctrl-enter-to-commit = Commit-Nachricht (Strg+Eingabe zum Committ
 commit-n = Committen ({ $n })
 commit-the-staged-files-ctrl-enter = Die gestagten Dateien committen (Strg+Eingabe im Nachrichtenfeld)
 delete-the-untracked-file-name = Die unversionierte Datei { $name } löschen?
+delete-the-untracked-folder-name-ignored = Den unversionierten Ordner { $name } löschen? Ignorierte Dateien darin bleiben.
 delete-this-untracked-file-a-copy = Diese unversionierte Datei löschen (eine Kopie bleibt)
+delete-this-untracked-folder-a-copy = Diesen unversionierten Ordner löschen (eine Kopie bleibt)
+bring-back-the-deleted-file = Gelöschte Datei zurückholen
+bring-back-the-deleted-file-name = Die gelöschte Datei { $name } zurückholen? Sie kehrt zur zuletzt vorgemerkten oder committeten Version zurück.
+bring-back = Zurückholen
+bring-back-deleted-file = Gelöschte Datei zurückholen
 discard-changes = Änderungen verwerfen
 discard-name = { $name } verwerfen
 discard-the-changes-a-copy-is = Die Änderungen verwerfen (eine Kopie bleibt)

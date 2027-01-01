@@ -3,6 +3,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use iron_sheets::command::Command;
 use iron_sheets::md::BlockKind;
+#[cfg(all(feature = "webview", windows))]
+use iron_sheets_app_core::layout::{Area, DockOp};
 use iron_sheets_core::config::ViewMode;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -149,6 +151,78 @@ fn a_trusted_folder_shows_its_pages_without_a_click() {
         painted(h, "remote-page") == 1
     });
     assert!(h.query_by_label(LOAD).is_none());
+}
+
+#[cfg(all(feature = "webview", windows))]
+#[test]
+fn an_embedded_page_in_a_second_window_offers_the_system_browser() {
+    let fx = Fx::new();
+    let p = note(&fx);
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    host_windows(&mut h);
+    open(&mut h, &p, ViewMode::Preview);
+    wait(&mut h, "placeholder", |h| h.query_by_label(LOAD).is_some());
+    let st = &mut h.state_mut().app().state;
+    let tab = st.tabs.active_tab().map(|t| t.id).expect("tab");
+    st.commands.push(Command::Dock(DockOp::NewWindow));
+    h.step();
+    let Some(Area::Window(id)) = area_of(&mut h, tab) else {
+        panic!("the note moved into a window");
+    };
+    let vid = egui::ViewportId::from_hash_of(("dock_window", id));
+    let pass = |h: &mut H, events: Vec<egui::Event>| {
+        let cb = h
+            .output()
+            .viewport_output
+            .get(&vid)
+            .and_then(|v| v.viewport_ui_cb.clone())
+            .expect("the window is a deferred viewport");
+        let input = window_input(vid, h.ctx.input(|i| i.time), events);
+        run_deferred(h, &cb, input)
+    };
+    let mut button = None;
+    wait(&mut h, "button in the window", |h| {
+        let out = pass(h, vec![]);
+        for (_, n) in out
+            .platform_output
+            .accesskit_update
+            .iter()
+            .flat_map(|u| &u.nodes)
+        {
+            assert_ne!(
+                n.label(),
+                Some(LOAD),
+                "nothing can load into a second window"
+            );
+            if n.label() == Some("Open in system browser") {
+                button = n.bounds();
+            }
+        }
+        button.is_some()
+    });
+    let b = button.expect("bounds");
+    let at = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    for pressed in [true, false] {
+        pass(
+            &mut h,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    let commands = &h.state_mut().app().state.commands;
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, Command::OpenUrl(u) if u == URL)),
+        "{commands:?}"
+    );
 }
 
 #[cfg(not(all(feature = "webview", windows)))]

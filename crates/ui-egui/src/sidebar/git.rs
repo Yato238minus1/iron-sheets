@@ -197,44 +197,56 @@ fn no_repo(
     state.commands.extend(out);
 }
 
-fn ask_discard(state: &mut AppState, path: PathBuf, untracked: bool) {
+fn ask_discard(state: &mut AppState, path: PathBuf, letter: char, is_dir: bool) {
     let name = path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let mut msg = fill(
-        if untracked {
-            tr("Delete the untracked file {name}?")
-        } else {
-            tr(
+        match letter {
+            '?' if is_dir => {
+                tr("Delete the untracked folder {name}? Ignored files inside it stay.")
+            }
+            '?' => tr("Delete the untracked file {name}?"),
+            'D' => tr(
+                "Bring back the deleted file {name}? It returns to its last staged or committed version.",
+            ),
+            _ => tr(
                 "Discard the changes in {name}? The file goes back to its last staged or committed version.",
-            )
+            ),
         },
         &[("name", &name)],
     );
-    msg.push('\n');
-    msg += &fill(
-        tr("A copy is kept first in {folder} (Undo is offered afterwards)."),
-        &[(
-            "folder",
-            &iron_sheets_app_core::git::discard_backup_folder()
-                .display()
-                .to_string(),
-        )],
-    );
+    if letter != 'D' {
+        msg.push('\n');
+        msg += &fill(
+            tr("A copy is kept first in {folder} (Undo is offered afterwards)."),
+            &[(
+                "folder",
+                &iron_sheets_app_core::git::discard_backup_folder()
+                    .display()
+                    .to_string(),
+            )],
+        );
+    }
     if state
         .docs
-        .get(&path)
-        .is_some_and(iron_sheets_app_core::docs::Doc::is_dirty)
+        .iter()
+        .any(|d| d.path.starts_with(&path) && d.is_dirty())
     {
         msg.push('\n');
         msg += tr(
             "The note has unsaved edits in the editor; it will report that the file changed on disk.",
         );
     }
+    let (title, ok) = if letter == 'D' {
+        (tr("Bring back deleted file"), tr("Bring back"))
+    } else {
+        (tr("Discard changes"), tr("Discard"))
+    };
     state.dialogs.confirm_safe(
-        tr("Discard changes"),
+        title,
         msg,
-        tr("Discard"),
+        ok,
         vec![Command::Module {
             id: "git.discard",
             path,
@@ -399,8 +411,8 @@ impl GitPanel {
                 &mut out,
             )
             .or(ask);
-        if let Some((path, untracked)) = ask {
-            ask_discard(state, path, untracked);
+        if let Some((path, letter, is_dir)) = ask {
+            ask_discard(state, path, letter, is_dir);
         }
         state.commands.extend(out);
     }
@@ -588,7 +600,7 @@ impl GitPanel {
         snap: &GitSnapshot,
         pid: Id,
         out: &mut Vec<Command>,
-    ) -> (bool, Option<(PathBuf, bool)>) {
+    ) -> (bool, Option<(PathBuf, char, bool)>) {
         let nav = panel_keys(ui, pid);
         let pid_focused = ui.memory(|m| m.has_focus(pid));
         let space = pid_focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space));
@@ -629,10 +641,9 @@ impl GitPanel {
                 out.push(toggle_cmd(snap, repo, entry, staged));
             }
             if del && can_discard(snap, repo, entry, staged) {
-                ask = Some((
-                    file_path(snap, repo, entry).0,
-                    snap.repos[repo].changes[entry].y == b'?',
-                ));
+                let (path, is_dir) = file_path(snap, repo, entry);
+                let letter = snap.repos[repo].changes[entry].letter(staged);
+                ask = Some((path, letter, is_dir));
             }
             if nav.enter {
                 let (path, is_dir) = file_path(snap, repo, entry);
@@ -659,7 +670,7 @@ impl GitPanel {
         pid: Id,
         pid_focused: bool,
         out: &mut Vec<Command>,
-    ) -> Option<(PathBuf, bool)> {
+    ) -> Option<(PathBuf, char, bool)> {
         let mut area = egui::ScrollArea::vertical()
             .id_salt("git_rows")
             .auto_shrink(false);
@@ -746,7 +757,9 @@ impl GitPanel {
                             continue;
                         };
                         match click {
-                            FileClick::Discard(path, untracked) => ask = Some((path, untracked)),
+                            FileClick::Discard(path, letter, is_dir) => {
+                                ask = Some((path, letter, is_dir));
+                            }
                             FileClick::Toggle => out.push(toggle_cmd(snap, repo, entry, staged)),
                             FileClick::Open(path) => {
                                 out.extend(path.map(|path| Command::OpenPath {
@@ -979,11 +992,11 @@ fn toggle_cmd(snap: &GitSnapshot, repo: usize, entry: usize, staged: bool) -> Co
 
 fn can_discard(snap: &GitSnapshot, repo: usize, entry: usize, staged: bool) -> bool {
     let c = &snap.repos[repo].changes[entry];
-    !staged && !c.rel.ends_with('/') && c.y != b'U'
+    !staged && (!c.rel.ends_with('/') || c.y == b'?') && c.y != b'U'
 }
 
 enum FileClick {
-    Discard(PathBuf, bool),
+    Discard(PathBuf, char, bool),
     Toggle,
     Open(Option<PathBuf>),
 }
@@ -1143,7 +1156,7 @@ fn file_row(
         );
     }
     let click = if dresp.as_ref().is_some_and(egui::Response::clicked) {
-        Some(FileClick::Discard(path, letter == '?'))
+        Some(FileClick::Discard(path, letter, is_dir))
     } else if bresp.clicked() {
         Some(FileClick::Toggle)
     } else if resp.clicked() {
@@ -1155,10 +1168,11 @@ fn file_row(
         bresp.on_hover_text(verb);
     }
     if let Some(d) = dresp.filter(egui::Response::hovered) {
-        d.on_hover_text(if letter == '?' {
-            tr("Delete this untracked file (a copy is kept)")
-        } else {
-            tr("Discard the changes (a copy is kept)")
+        d.on_hover_text(match letter {
+            '?' if is_dir => tr("Delete this untracked folder (a copy is kept)"),
+            '?' => tr("Delete this untracked file (a copy is kept)"),
+            'D' => tr("Bring back the deleted file"),
+            _ => tr("Discard the changes (a copy is kept)"),
         });
     }
     click
