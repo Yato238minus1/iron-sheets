@@ -3,7 +3,7 @@ use crate::editor::history::History;
 use crate::editor::selection::Selections;
 use crate::editor::transaction::{Assoc, EditError, Origin, Transaction};
 use crate::platform::Waker;
-use crate::saver::{self, Done, Expect, SaveDone, SaveJob, Saver, hash_text};
+use crate::saver::{self, Done, Expect, OnDisk, SaveDone, SaveJob, Saver, hash_text};
 use crossbeam_channel::TryRecvError;
 use iron_sheets_core::FileKind;
 use iron_sheets_core::textio::{self, LineEnding};
@@ -1072,6 +1072,8 @@ impl DocStore {
         match d.result {
             Ok(mtime) => {
                 doc.disk_mtime = mtime;
+                doc.line_ending = d.ending;
+                doc.bom = d.bom;
                 doc.mark_written(d.version, d.len, d.hash);
                 doc.external_change = false;
                 doc.deleted = false;
@@ -1157,7 +1159,7 @@ impl DocStore {
         self.checks.len()
     }
 
-    fn on_checked(&mut self, path: PathBuf, mtime: io::Result<SystemTime>, changed: bool) {
+    fn on_checked(&mut self, path: PathBuf, mtime: io::Result<SystemTime>, found: OnDisk) {
         let untitled = self.is_untitled(&path);
         let Some(doc) = self.docs.get_mut(&path) else {
             return;
@@ -1181,6 +1183,11 @@ impl DocStore {
             }
         };
         doc.deleted = false;
+        let changed = matches!(found, OnDisk::Changed);
+        if let OnDisk::Same(Some(style)) = found {
+            doc.line_ending = style.ending.unwrap_or(doc.line_ending);
+            doc.bom = style.bom;
+        }
         if !changed && doc.external_change {
             doc.external_change = false;
             doc.save_error = None;
@@ -1295,9 +1302,9 @@ impl DocStore {
         loop {
             match self.saver.try_recv() {
                 Ok(Done::Saved(d)) => self.finish_background(d),
-                Ok(Done::Checked(p, m, changed)) => {
+                Ok(Done::Checked(p, m, found)) => {
                     if self.checks.pop_front() == Some(self.sync_saves) {
-                        self.on_checked(p, m, changed);
+                        self.on_checked(p, m, found);
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -1326,6 +1333,8 @@ impl DocStore {
             version: 0,
             len: 0,
             hash: 0,
+            ending: LineEnding::Lf,
+            bom: false,
             hist_error: None,
             conflict: false,
             result: Err(io::Error::other(crate::i18n::tr(
@@ -2427,6 +2436,81 @@ mod tests {
             let doc = s.get(&note).expect("doc");
             assert!(doc.external_change && doc.is_dirty());
             assert_eq!(doc.text, "mine old");
+        }
+    }
+
+    fn check_now(s: &mut DocStore, p: &Path) {
+        s.verify(p);
+        let t0 = Instant::now();
+        while s.checks_pending() > 0 && t0.elapsed() < Duration::from_secs(10) {
+            s.poll_saves();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(s.checks_pending(), 0);
+    }
+
+    #[test]
+    fn an_outside_change_of_line_endings_or_bom_survives_the_next_save() {
+        let waker: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        let theirs: &[u8] = b"\xEF\xBB\xBFa\r\nb";
+        for (checked, background) in [(true, false), (false, false), (false, true)] {
+            for dirty in [false, true] {
+                if !checked && !dirty {
+                    continue;
+                }
+                std::fs::write(&p, "a\nb").unwrap();
+                let mut s = DocStore::default();
+                s.set_waker(&waker);
+                s.open(&p).unwrap();
+                if dirty {
+                    assert!(s.get_mut(&p).unwrap().apply_edit(3..3, "c"));
+                }
+                std::fs::write(&p, theirs).unwrap();
+                if checked {
+                    check_now(&mut s, &p);
+                    let d = s.get(&p).unwrap();
+                    assert!(!d.external_change && d.is_dirty() == dirty);
+                    assert_eq!((d.line_ending, d.bom), (LineEnding::Crlf, true));
+                }
+                if !dirty {
+                    assert!(s.get_mut(&p).unwrap().apply_edit(3..3, "c"));
+                }
+                if background {
+                    s.save_async(&p, false, false, &waker);
+                    s.flush();
+                } else {
+                    s.save(&p).unwrap();
+                }
+                let got = std::fs::read(&p).unwrap();
+                assert_eq!(
+                    got, b"\xEF\xBB\xBFa\r\nbc",
+                    "{checked} {background} {dirty}"
+                );
+                let d = s.get(&p).unwrap();
+                assert!(!d.is_dirty() && !d.external_change);
+                assert_eq!((d.line_ending, d.bom), (LineEnding::Crlf, true));
+            }
+        }
+    }
+
+    #[test]
+    fn one_line_keeps_crlf_and_mixed_line_endings_do_not_reload() {
+        let waker: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        for bytes in [&b"a\r\nb"[..], b"a\r\nb\nc\r\n"] {
+            std::fs::write(&p, bytes).unwrap();
+            let mut s = DocStore::default();
+            s.set_waker(&waker);
+            let len = s.open(&p).unwrap().text.len();
+            assert!(s.get_mut(&p).unwrap().apply_edit(1..len, ""));
+            s.save(&p).unwrap();
+            check_now(&mut s, &p);
+            check_now(&mut s, &p);
+            assert_eq!(s.reloading(), 0);
+            assert_eq!(s.get(&p).unwrap().line_ending, LineEnding::Crlf);
         }
     }
 

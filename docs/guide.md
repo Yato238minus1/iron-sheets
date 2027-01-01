@@ -395,8 +395,10 @@ window on the *same* workspace starts with an empty tab and shows "(second windo
 kept, and it asks about untitled notes when it closes. When the first window is gone it offers "Open its tabs". A note
 open in two windows is never overwritten unasked, not even with Ctrl+S: the later one shows "Changed on disk" with
 Reload and Keep mine. Neither loses a version: after both, Ctrl+Z shows the other one. An open note that another program
-changes reloads by itself and keeps its undo steps; Ctrl+Z goes back to the text before the change. Closing a note without
-saving while a save of it is still running drops the later edits; opened again, it shows the text that save writes. When another program
+changes reloads by itself and keeps its undo steps; Ctrl+Z goes back to the text before the change. A change of only the
+line endings (LF / CRLF) or of the byte order mark is taken over without a question, unsaved edits are then saved in the
+new style. Closing a note without saving while a save of it is still running drops the later edits; opened again, it shows
+the text that save writes. When another program
 renames or moves an open note, or a folder it is in, the tab follows and the status bar says so. Autosave writes when
 typing pauses (Settings > General > "Autosave delay"), and while you type on at the latest after 10 s. A note that is not
 saved any more (changed or deleted by another program, or the write failed) says so once, and its tab shows "!" instead

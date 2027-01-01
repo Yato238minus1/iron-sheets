@@ -29,17 +29,38 @@ pub(crate) struct Expect {
     pub hash: u64,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Style {
+    pub ending: Option<LineEnding>,
+    pub bom: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum OnDisk {
+    Changed,
+    Same(Option<Style>),
+}
+
 impl Expect {
-    fn changed(self, path: &Path) -> bool {
-        let missing = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+    fn compare(self, path: &Path) -> OnDisk {
+        let gone = |e: io::Error| match e.kind() {
+            io::ErrorKind::NotFound => OnDisk::Same(None),
+            _ => OnDisk::Changed,
+        };
         match std::fs::metadata(path).and_then(|m| m.modified()) {
-            Err(e) => !missing(&e),
-            Ok(now) if self.unreadable == Some(now) => false,
+            Err(e) => gone(e),
+            Ok(now) if self.unreadable == Some(now) => OnDisk::Same(None),
             Ok(_) => {
                 let most = (self.len as u64).saturating_mul(2).saturating_add(3);
                 match textio::load_text_capped(path, most).map_err(io::Error::from) {
-                    Ok(l) => l.text.len() != self.len || hash_text(&l.text) != self.hash,
-                    Err(e) => !missing(&e),
+                    Ok(l) if l.text.len() == self.len && hash_text(&l.text) == self.hash => {
+                        OnDisk::Same(Some(Style {
+                            ending: l.text.contains('\n').then_some(l.line_ending),
+                            bom: l.bom,
+                        }))
+                    }
+                    Ok(_) => OnDisk::Changed,
+                    Err(e) => gone(e),
                 }
             }
         }
@@ -51,6 +72,8 @@ pub(crate) struct SaveDone {
     pub version: u64,
     pub len: usize,
     pub hash: u64,
+    pub ending: LineEnding,
+    pub bom: bool,
     pub result: io::Result<Option<SystemTime>>,
     pub conflict: bool,
     pub hist_error: Option<String>,
@@ -63,13 +86,22 @@ pub(crate) fn hash_text(s: &str) -> u64 {
     h.finish()
 }
 
-fn write(job: &SaveJob, conflict: &Cell<bool>) -> io::Result<Option<SystemTime>> {
+fn changed_elsewhere() -> io::Error {
+    io::Error::other(crate::i18n::tr("the file was changed by another program"))
+}
+
+fn write(
+    job: &SaveJob,
+    conflict: &Cell<bool>,
+    style: &Cell<(LineEnding, bool)>,
+) -> io::Result<Option<SystemTime>> {
     let check = |file: &Path| {
-        conflict.set(job.expect.is_some_and(|e| e.changed(file)));
+        conflict.set(matches!(
+            job.expect.map(|e| e.compare(file)),
+            Some(OnDisk::Changed)
+        ));
         if conflict.get() {
-            return Err(io::Error::other(crate::i18n::tr(
-                "the file was changed by another program",
-            )));
+            return Err(changed_elsewhere());
         }
         Ok(())
     };
@@ -83,18 +115,45 @@ fn write(job: &SaveJob, conflict: &Cell<bool>) -> io::Result<Option<SystemTime>>
     if let Some(dir) = job.path.parent().filter(|_| job.mkdir) {
         std::fs::create_dir_all(dir)?;
     }
-    let bytes = textio::encode_text(&job.text, job.ending, job.bom);
-    textio::write_checked(&job.path, &bytes, check)
+    let restyled = Cell::new(false);
+    loop {
+        let (ending, bom) = style.get();
+        let bytes = textio::encode_text(&job.text, ending, bom);
+        let again = Cell::new(false);
+        let written = textio::write_checked(&job.path, &bytes, |file| {
+            match job.expect.map(|e| e.compare(file)) {
+                Some(OnDisk::Changed) => {
+                    conflict.set(true);
+                    Err(changed_elsewhere())
+                }
+                Some(OnDisk::Same(Some(disk))) if !restyled.get() => {
+                    let theirs = (disk.ending.unwrap_or(ending), disk.bom);
+                    if theirs == (ending, bom) {
+                        return Ok(());
+                    }
+                    style.set(theirs);
+                    again.set(true);
+                    Err(io::ErrorKind::Interrupted.into())
+                }
+                _ => Ok(()),
+            }
+        });
+        if !again.get() {
+            return written;
+        }
+        restyled.set(true);
+    }
 }
 
 pub(crate) fn run(job: SaveJob) -> SaveDone {
     let conflict = Cell::new(false);
+    let style = Cell::new((job.ending, job.bom));
     let result = match &job.locks {
         Some(dir) => {
             let file = textio::follow_links(&job.path).unwrap_or_else(|_| job.path.clone());
-            locked(&save_lock(dir, &file), || write(&job, &conflict))
+            locked(&save_lock(dir, &file), || write(&job, &conflict, &style))
         }
-        None => write(&job, &conflict),
+        None => write(&job, &conflict, &style),
     };
     let hist_error = match (&job.hist, &result) {
         (Some(h), Ok(mtime)) => crate::undo_store::write(h, &job.path, &job.text, *mtime)
@@ -107,6 +166,8 @@ pub(crate) fn run(job: SaveJob) -> SaveDone {
         conflict: conflict.get(),
         len: job.text.len(),
         hash: hash_text(&job.text),
+        ending: style.get().0,
+        bom: style.get().1,
         path: job.path,
         version: job.version,
         result,
@@ -120,7 +181,7 @@ pub(crate) enum Job {
 
 pub(crate) enum Done {
     Saved(SaveDone),
-    Checked(PathBuf, io::Result<SystemTime>, bool),
+    Checked(PathBuf, io::Result<SystemTime>, OnDisk),
 }
 
 #[derive(Default)]
@@ -162,8 +223,8 @@ impl Saver {
                             Job::Save(j) => Done::Saved(run(j)),
                             Job::Check(p, expect) => {
                                 let m = std::fs::metadata(&p).and_then(|m| m.modified());
-                                let changed = expect.is_none_or(|e| e.changed(&p));
-                                Done::Checked(p, m, changed)
+                                let found = expect.map_or(OnDisk::Changed, |e| e.compare(&p));
+                                Done::Checked(p, m, found)
                             }
                         };
                         if done_tx.send(done).is_err() {
@@ -211,6 +272,10 @@ impl Drop for Saver {
 mod tests {
     use super::*;
 
+    fn changed(e: Expect, p: &Path) -> bool {
+        matches!(e.compare(p), OnDisk::Changed)
+    }
+
     fn expect(text: &str) -> Expect {
         Expect {
             unreadable: None,
@@ -225,13 +290,13 @@ mod tests {
         let p = t.path().join("n.md");
         for text in ["", "\n\n\n", "a\0b\nc\n"] {
             std::fs::write(&p, textio::encode_text(text, LineEnding::Crlf, true)).unwrap();
-            assert!(!expect(text).changed(&p), "{text:?}");
+            assert!(!changed(expect(text), &p), "{text:?}");
         }
         std::fs::write(&p, "a\0b").unwrap();
-        assert!(expect("abc").changed(&p));
+        assert!(changed(expect("abc"), &p));
         let file = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
         file.set_len(crate::docs::MAX_TEXT_BYTES + 1).unwrap();
-        assert!(expect("abc").changed(&p));
+        assert!(changed(expect("abc"), &p));
     }
 
     #[test]
@@ -288,10 +353,10 @@ mod tests {
             len: 4,
             hash: hash_text("mine"),
         };
-        assert!(!e.changed(&p));
+        assert!(!changed(e, &p));
         std::fs::write(&p, "mine").unwrap();
-        assert!(!e.changed(&p), "the text we know");
+        assert!(!changed(e, &p), "the text we know");
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
-        assert!(e.changed(&p));
+        assert!(changed(e, &p));
     }
 }
